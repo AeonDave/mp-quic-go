@@ -12,6 +12,12 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
 
+// A pathAckFrameSource provides the ACK frames of IETF Multipath QUIC, which acknowledge the packets of one path.
+type pathAckFrameSource interface {
+	GetAckFrameForPath(_ protocol.PathID, now monotime.Time, onlyIfQueued bool) *wire.AckFrame
+	AckDuePaths(now monotime.Time) []protocol.PathID
+}
+
 // errPacketNumbersExhausted is returned when the next packet number reaches the largest packet number.
 // The connection is then closed without sending any further packets (section 12.3 of RFC 9000).
 var errPacketNumbersExhausted = &qerr.TransportError{
@@ -142,7 +148,7 @@ func (p *packetPacker) PackMultipathProbePacket(
 	if pl.length > maxPayloadSize {
 		return shortHeaderPacket{}, nil, errNothingToPack
 	}
-	if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, false, pathID); ack != nil {
+	if ack := p.acks.GetAckFrameForPath(pathID, now, false); ack != nil {
 		// Truncation keeps at least one ACK range, so the frame might still not fit.
 		ack.Truncate(maxPayloadSize-pl.length, v)
 		if l := ack.Length(v); pl.length+l <= maxPayloadSize {
@@ -221,7 +227,7 @@ func (p *packetPacker) appendExtraAcks(pl *payload, maxPayloadSize protocol.Byte
 		if maxPayloadSize-pl.length < maxTruncatedPathAckSize {
 			return
 		}
-		ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true, id)
+		ack := p.acks.GetAckFrameForPath(id, now, true)
 		if ack == nil {
 			continue
 		}

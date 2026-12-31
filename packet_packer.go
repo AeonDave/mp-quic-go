@@ -153,8 +153,8 @@ type frameSource interface {
 }
 
 type ackFrameSource interface {
-	GetAckFrame(_ protocol.EncryptionLevel, now monotime.Time, onlyIfQueued bool, pathID protocol.PathID) *wire.AckFrame
-	AckDuePaths(now monotime.Time) []protocol.PathID
+	GetAckFrame(_ protocol.EncryptionLevel, now monotime.Time, onlyIfQueued bool) *wire.AckFrame
+	pathAckFrameSource
 }
 
 type packetPacker struct {
@@ -600,7 +600,7 @@ func (p *packetPacker) maybeGetCryptoPacket(
 	v protocol.Version,
 ) (*wire.ExtendedHeader, payload) {
 	if onlyAck {
-		if ack := p.acks.GetAckFrame(encLevel, now, true, 0); ack != nil {
+		if ack := p.acks.GetAckFrame(encLevel, now, true); ack != nil {
 			hdr := p.getLongHeader(encLevel, v)
 			maxPacketSize -= hdr.GetLength(v)
 			ack.Truncate(maxPacketSize, v)
@@ -611,7 +611,7 @@ func (p *packetPacker) maybeGetCryptoPacket(
 
 	hasCryptoData := p.cryptoStreamManager.HasData(encLevel)
 
-	ack := p.acks.GetAckFrame(encLevel, now, !hasCryptoData, 0)
+	ack := p.acks.GetAckFrame(encLevel, now, !hasCryptoData)
 	var pl payload
 	if !hasCryptoData && ack == nil {
 		if !addPingIfEmpty {
@@ -707,7 +707,7 @@ func (p *packetPacker) composeNextPacket(
 ) payload {
 	if onlyAck {
 		var pl payload
-		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true, pathID); ack != nil {
+		if ack := p.acks.GetAckFrameForPath(pathID, now, true); ack != nil {
 			ack.Truncate(maxPayloadSize, v)
 			pl.ack = ack
 			pl.length = ack.Length(v)
@@ -726,7 +726,7 @@ func (p *packetPacker) composeNextPacket(
 
 	var pl payload
 	if ackAllowed {
-		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, !hasData && !hasCryptoData && !hasPathFrames && !hasObservedAddr, pathID); ack != nil {
+		if ack := p.acks.GetAckFrameForPath(pathID, now, !hasData && !hasCryptoData && !hasPathFrames && !hasObservedAddr); ack != nil {
 			ack.Truncate(maxPayloadSize, v)
 			pl.ack = ack
 			pl.length += ack.Length(v)

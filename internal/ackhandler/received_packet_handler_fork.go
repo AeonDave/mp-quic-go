@@ -6,6 +6,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
 
 // EnableMultipath enables IETF Multipath QUIC (draft-ietf-quic-multipath).
@@ -115,4 +116,52 @@ func (h *ReceivedPacketHandler) RemovePath(pathID protocol.PathID) {
 		return
 	}
 	h.deleteTracker(pathID)
+}
+
+// ReceivedPacketForPath registers a 1-RTT packet received on a path.
+func (h *ReceivedPacketHandler) ReceivedPacketForPath(pathID protocol.PathID, pn protocol.PacketNumber, ecn protocol.ECN, rcvTime monotime.Time, ackEliciting bool) error {
+	tracker := h.getOrCreateTracker(pathID)
+	if tracker == nil {
+		return nil
+	}
+	// 0-RTT and 1-RTT packets share the packet number space of path 0.
+	if pathID == 0 && (h.lowest1RTTPacket == protocol.InvalidPacketNumber || pn < h.lowest1RTTPacket) {
+		h.lowest1RTTPacket = pn
+	}
+	return tracker.ReceivedPacket(pn, ecn, rcvTime, ackEliciting)
+}
+
+// HandleImmediateAckFrameForPath queues an ACK for the packets received on a path.
+// pathID is the path that the IMMEDIATE_ACK frame was received on.
+func (h *ReceivedPacketHandler) HandleImmediateAckFrameForPath(pathID protocol.PathID) {
+	if tracker := h.getOrCreateTracker(pathID); tracker != nil {
+		tracker.QueueACK()
+	}
+}
+
+// GetAckFrameForPath returns the ACK frame for the 1-RTT packets received on a path.
+// With IETF Multipath QUIC, 1-RTT packets are acknowledged using PATH_ACK frames.
+func (h *ReceivedPacketHandler) GetAckFrameForPath(pathID protocol.PathID, now monotime.Time, onlyIfQueued bool) *wire.AckFrame {
+	tracker := h.tracker(pathID)
+	if tracker == nil {
+		return nil
+	}
+	ack := tracker.GetAckFrame(now, onlyIfQueued)
+	if ack != nil && h.multipath {
+		ack.PathID = pathID
+		ack.HasPathID = true
+	}
+	return ack
+}
+
+// IsPotentiallyDuplicateForPath is IsPotentiallyDuplicate for 1-RTT packets received on a path.
+// With IETF Multipath QUIC, packets received on a removed path are reported as duplicates.
+func (h *ReceivedPacketHandler) IsPotentiallyDuplicateForPath(pathID protocol.PathID, pn protocol.PacketNumber) bool {
+	if h.closedPaths.Contains(pathID) {
+		return true
+	}
+	if tracker := h.tracker(pathID); tracker != nil {
+		return tracker.IsPotentiallyDuplicate(pn)
+	}
+	return false
 }

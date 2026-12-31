@@ -171,7 +171,7 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 			}
 			var ack *wire.AckFrame
 			for id := range tc.conn.mp.paths {
-				if a := c.receivedPacketHandler.GetAckFrame(protocol.Encryption1RTT, now, true, id); a != nil {
+				if a := c.receivedPacketHandler.GetAckFrameForPath(id, now, true); a != nil {
 					ack = a
 				}
 			}
@@ -335,7 +335,7 @@ func TestMultipathServerNewPath(t *testing.T) {
 		require.Equal(t, []protocol.PathID{0}, c.mp.pathIDs)
 		require.Nil(t, c.sentPacketHandler.GetPathRTTStats(1))
 		require.Empty(t, c.receivedPacketHandler.AckDuePaths(monotime.Now()))
-		require.Nil(t, c.receivedPacketHandler.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false, 1))
+		require.Nil(t, c.receivedPacketHandler.GetAckFrameForPath(1, monotime.Now(), false))
 		// the bytes are counted nevertheless
 		require.Greater(t, c.connStats.BytesReceived.Load(), bytesReceived)
 		require.NoError(t, c.triggerSending(monotime.Now()))

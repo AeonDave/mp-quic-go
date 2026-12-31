@@ -1581,7 +1581,7 @@ func (c *Conn) handleShortHeaderPacket(
 		wire.LogShortHeader(c.logger, destConnID, pn, pnLen, keyPhase)
 	}
 
-	if c.receivedPacketHandler.IsPotentiallyDuplicate(pn, protocol.PacketNumberSpaceAppData, mpPathID) {
+	if c.receivedPacketHandler.IsPotentiallyDuplicateForPath(mpPathID, pn) {
 		c.logger.Debugf("Dropping (potentially) duplicate packet.")
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
@@ -1873,7 +1873,7 @@ func (c *Conn) handleLongHeaderPacket(
 		packet.hdr.Log(c.logger)
 	}
 
-	if pn := packet.hdr.PacketNumber; c.receivedPacketHandler.IsPotentiallyDuplicate(pn, packet.encryptionLevel.PacketNumberSpace(), 0) {
+	if pn := packet.hdr.PacketNumber; c.receivedPacketHandler.IsPotentiallyDuplicate(pn, packet.encryptionLevel.PacketNumberSpace()) {
 		c.logger.Debugf("Dropping (potentially) duplicate packet.")
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
@@ -2289,7 +2289,7 @@ func (c *Conn) handleUnpackedLongHeaderPacket(
 	// PATH_CHALLENGE frames are allowed in 0-RTT packets, which are sent on the path of the handshake.
 	c.queuePathResponses(0, pathChallenges)
 	c.sentPacketHandler.ReceivedPacket(packet.encryptionLevel, rcvTime)
-	return c.receivedPacketHandler.ReceivedPacket(packet.hdr.PacketNumber, ecn, packet.encryptionLevel, c.ackTime(rcvTime), isAckEliciting, 0)
+	return c.receivedPacketHandler.ReceivedPacket(packet.hdr.PacketNumber, ecn, packet.encryptionLevel, c.ackTime(rcvTime), isAckEliciting)
 }
 
 func (c *Conn) handleUnpackedShortHeaderPacket(
@@ -2310,7 +2310,7 @@ func (c *Conn) handleUnpackedShortHeaderPacket(
 		return false, nil, err
 	}
 	c.sentPacketHandler.ReceivedPacket(protocol.Encryption1RTT, rcvTime)
-	if err := c.receivedPacketHandler.ReceivedPacket(pn, ecn, protocol.Encryption1RTT, c.ackTime(rcvTime), isAckEliciting, pathID); err != nil {
+	if err := c.receivedPacketHandler.ReceivedPacketForPath(pathID, pn, ecn, c.ackTime(rcvTime), isAckEliciting); err != nil {
 		return false, nil, err
 	}
 	return isNonProbing, pathChallenges, nil
@@ -2564,7 +2564,7 @@ func (c *Conn) handleFrame(
 		if c.mp != nil {
 			pathID = c.mp.lastRcvdPathID
 		}
-		c.receivedPacketHandler.HandleImmediateAckFrame(pathID)
+		c.receivedPacketHandler.HandleImmediateAckFrameForPath(pathID)
 	default:
 		err = fmt.Errorf("unexpected frame type: %s", reflect.ValueOf(&frame).Elem().Type().Name())
 	}

@@ -2022,7 +2022,7 @@ func TestConnectionAckDelayExcludesQueueingDelay(t *testing.T) {
 		require.Equal(t, rcvTime, c.lastPacketReceivedTime)
 
 		time.Sleep(5 * time.Millisecond)
-		ack := c.receivedPacketHandler.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false, 0)
+		ack := c.receivedPacketHandler.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false)
 		require.NotNil(t, ack)
 		require.Equal(t, 5*time.Millisecond, ack.DelayTime)
 	})

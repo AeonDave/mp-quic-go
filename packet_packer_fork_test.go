@@ -37,7 +37,7 @@ func TestPack0RTTPacketUsingChosenVersion(t *testing.T) {
 	tp.sealingManager.EXPECT().Get0RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any()).Return(
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true).Return(
 		&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 2}}},
 	)
 	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
@@ -74,7 +74,7 @@ func TestPackPacketNumberExhaustion(t *testing.T) {
 	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.MaxPacketNumber, protocol.PacketNumberLen4)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), false)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, nil)
 	_, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
 	require.ErrorIs(t, err, errPacketNumbersExhausted)
@@ -112,7 +112,7 @@ func TestPack1RTTPacketWithObservedAddress(t *testing.T) {
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
 	// an ACK is only added if one is queued, since the packet is sent anyway
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), false)
 	p, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
 	require.NoError(t, err)
 	require.Len(t, p.Frames, 1)
@@ -123,7 +123,7 @@ func TestPack1RTTPacketWithObservedAddress(t *testing.T) {
 	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), true)
 	_, err = tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
 	require.ErrorIs(t, err, errNothingToPack)
 	require.Equal(t, 1, src.appends)
@@ -139,7 +139,7 @@ func TestPack0RTTPacketWithoutObservedAddress(t *testing.T) {
 	tp.sealingManager.EXPECT().Get0RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true)
 	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
 	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	cf := ackhandler.Frame{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}
@@ -161,7 +161,7 @@ func TestPackPathChallengeAndPathResponse(t *testing.T) {
 	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), false)
 	frames := []ackhandler.Frame{
 		{Frame: &wire.PathChallengeFrame{}},
 		{Frame: &wire.PathResponseFrame{}},
@@ -212,7 +212,7 @@ func packPathResponsePacket(t *testing.T, budget func(protocol.PathID) protocol.
 	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), false)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}}, nil)
 	buffer := udp.GetPacketBuffer()
 	p, err := tp.packer.AppendPacket(buffer, maxPacketSize, monotime.Now(), protocol.Version1, 0)
@@ -230,7 +230,7 @@ func TestPackNoPaddingWithoutPathResponse(t *testing.T) {
 	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), false)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.DataBlockedFrame{MaximumData: 1337}}}, nil)
 	buffer := udp.GetPacketBuffer()
 	_, err := tp.packer.AppendPacket(buffer, protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
@@ -264,8 +264,8 @@ func packCoalescedPathResponsePacket(t *testing.T, budget protocol.ByteCount) []
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionHandshake, gomock.Any(), false, gomock.Any())
-	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionHandshake, gomock.Any(), false)
+	tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), false)
 	require.NoError(t, tp.cryptoStreamManager.Write(protocol.EncryptionHandshake, []byte("handshake")))
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}}, nil)
 	p, err := tp.packer.PackCoalescedPacket(false, 1350, monotime.Now(), protocol.Version1, 0)
@@ -420,10 +420,14 @@ type goldenAckFrameSource struct {
 	acks map[protocol.EncryptionLevel]*wire.AckFrame
 }
 
-func (s *goldenAckFrameSource) GetAckFrame(encLevel protocol.EncryptionLevel, _ monotime.Time, _ bool, _ protocol.PathID) *wire.AckFrame {
+func (s *goldenAckFrameSource) GetAckFrame(encLevel protocol.EncryptionLevel, _ monotime.Time, _ bool) *wire.AckFrame {
 	ack := s.acks[encLevel]
 	delete(s.acks, encLevel)
 	return ack
+}
+
+func (s *goldenAckFrameSource) GetAckFrameForPath(_ protocol.PathID, now monotime.Time, onlyIfQueued bool) *wire.AckFrame {
+	return s.GetAckFrame(protocol.Encryption1RTT, now, onlyIfQueued)
 }
 
 func (s *goldenAckFrameSource) AckDuePaths(monotime.Time) []protocol.PathID { return nil }
@@ -686,10 +690,11 @@ type multipathAckFrameSource struct {
 	acks map[protocol.PathID]*wire.AckFrame
 }
 
-func (s *multipathAckFrameSource) GetAckFrame(encLevel protocol.EncryptionLevel, _ monotime.Time, _ bool, pathID protocol.PathID) *wire.AckFrame {
-	if encLevel != protocol.Encryption1RTT {
-		return nil
-	}
+func (s *multipathAckFrameSource) GetAckFrame(protocol.EncryptionLevel, monotime.Time, bool) *wire.AckFrame {
+	return nil
+}
+
+func (s *multipathAckFrameSource) GetAckFrameForPath(pathID protocol.PathID, _ monotime.Time, _ bool) *wire.AckFrame {
 	ack := s.acks[pathID]
 	delete(s.acks, pathID)
 	return ack
@@ -1115,7 +1120,7 @@ func TestPackPathPacket(t *testing.T) {
 func TestPackGreasedQUICBit(t *testing.T) {
 	t.Run("short header", func(t *testing.T) {
 		testPackGreasedQUICBit(t, func(t *testing.T, tp *testPacketPacker) []byte {
-			tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any()).Return(
+			tp.ackFramer.EXPECT().GetAckFrameForPath(gomock.Any(), gomock.Any(), true).Return(
 				&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}},
 			)
 			_, buffer, err := tp.packer.PackAckOnlyPacket(1300, monotime.Now(), protocol.Version1, 0)
@@ -1126,7 +1131,7 @@ func TestPackGreasedQUICBit(t *testing.T) {
 	})
 	t.Run("long header", func(t *testing.T) {
 		testPackGreasedQUICBit(t, func(t *testing.T, tp *testPacketPacker) []byte {
-			tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any()).Return(
+			tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true).Return(
 				&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}},
 			)
 			p, err := tp.packer.PackCoalescedPacket(true, 1300, monotime.Now(), protocol.Version1, 0)

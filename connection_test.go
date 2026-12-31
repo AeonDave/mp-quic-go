@@ -2376,7 +2376,7 @@ func TestConnectionACKTimer(t *testing.T) {
 		tc.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 		// Set initial alarm timeout far in the future
-		_ = tc.receivedPacketHandler().ReceivedPacket(1, protocol.ECNNon, protocol.Encryption1RTT, monotime.Now().Add(time.Hour), true, 0)
+		_ = tc.receivedPacketHandler().ReceivedPacket(1, protocol.ECNNon, protocol.Encryption1RTT, monotime.Now().Add(time.Hour), true)
 
 		var times []monotime.Time
 		done := make(chan struct{}, 5)
@@ -2391,13 +2391,13 @@ func TestConnectionACKTimer(t *testing.T) {
 					if len(times) == 1 {
 						// After first packet is sent, set alarm timeout for the next iteration
 						// Get the ACK frame to reset state, then receive a new packet to set alarm
-						_ = rph.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false, 0)
+						_ = rph.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false)
 						alarmRcvTime := monotime.Now().Add(alarmTimeout - ackhandler.MaxAckDelay)
-						_ = rph.ReceivedPacket(2, protocol.ECNNon, protocol.Encryption1RTT, alarmRcvTime, true, 0)
+						_ = rph.ReceivedPacket(2, protocol.ECNNon, protocol.Encryption1RTT, alarmRcvTime, true)
 					} else {
 						// After second packet is sent, set alarm timeout far in the future
-						_ = rph.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false, 0)
-						_ = rph.ReceivedPacket(3, protocol.ECNNon, protocol.Encryption1RTT, monotime.Now().Add(time.Hour), true, 0)
+						_ = rph.GetAckFrame(protocol.Encryption1RTT, monotime.Now(), false)
+						_ = rph.ReceivedPacket(3, protocol.ECNNon, protocol.Encryption1RTT, monotime.Now().Add(time.Hour), true)
 					}
 					return shortHeaderPacket{Frames: []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, Length: 6}, nil
 				},
@@ -3947,7 +3947,7 @@ func TestConnectionDatagramDroppedStillAcknowledged(t *testing.T) {
 	require.NoError(t, err)
 
 	// Dropping the DATAGRAM payload doesn't prevent acknowledging its packet.
-	ack := tc.receivedPacketHandler().GetAckFrame(protocol.Encryption1RTT, now, false, 0)
+	ack := tc.receivedPacketHandler().GetAckFrame(protocol.Encryption1RTT, now, false)
 	require.NotNil(t, ack)
 	require.Equal(t, []wire.AckRange{{Smallest: 42, Largest: 42}}, ack.AckRanges)
 }

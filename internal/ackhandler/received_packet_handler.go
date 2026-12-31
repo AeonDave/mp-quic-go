@@ -45,7 +45,6 @@ func (h *ReceivedPacketHandler) ReceivedPacket(
 	encLevel protocol.EncryptionLevel,
 	rcvTime monotime.Time,
 	ackEliciting bool,
-	pathID protocol.PathID,
 ) error {
 	switch encLevel {
 	case protocol.EncryptionInitial:
@@ -68,15 +67,7 @@ func (h *ReceivedPacketHandler) ReceivedPacket(
 		}
 		return tracker.ReceivedPacket(pn, ecn, rcvTime, ackEliciting)
 	case protocol.Encryption1RTT:
-		tracker := h.getOrCreateTracker(pathID)
-		if tracker == nil {
-			return nil
-		}
-		// 0-RTT and 1-RTT packets share the packet number space of path 0.
-		if pathID == 0 && (h.lowest1RTTPacket == protocol.InvalidPacketNumber || pn < h.lowest1RTTPacket) {
-			h.lowest1RTTPacket = pn
-		}
-		return tracker.ReceivedPacket(pn, ecn, rcvTime, ackEliciting)
+		return h.ReceivedPacketForPath(0, pn, ecn, rcvTime, ackEliciting)
 	default:
 		panic(fmt.Sprintf("received packet with unknown encryption level: %s", encLevel))
 	}
@@ -103,12 +94,8 @@ func (h *ReceivedPacketHandler) HandleAckFrequencyFrame(f *wire.AckFrequencyFram
 	return nil
 }
 
-// HandleImmediateAckFrame queues an ACK for the packets received on a path.
-// pathID is the path that the IMMEDIATE_ACK frame was received on.
-func (h *ReceivedPacketHandler) HandleImmediateAckFrame(pathID protocol.PathID) {
-	if tracker := h.getOrCreateTracker(pathID); tracker != nil {
-		tracker.QueueACK()
-	}
+func (h *ReceivedPacketHandler) HandleImmediateAckFrame() {
+	h.HandleImmediateAckFrameForPath(0)
 }
 
 func (h *ReceivedPacketHandler) DropPackets(encLevel protocol.EncryptionLevel) {
@@ -137,9 +124,7 @@ func (h *ReceivedPacketHandler) GetAlarmTimeout() monotime.Time {
 	return alarm
 }
 
-// GetAckFrame returns the ACK frame for the packets received on a path.
-// With IETF Multipath QUIC, 1-RTT packets are acknowledged using PATH_ACK frames.
-func (h *ReceivedPacketHandler) GetAckFrame(encLevel protocol.EncryptionLevel, now monotime.Time, onlyIfQueued bool, pathID protocol.PathID) *wire.AckFrame {
+func (h *ReceivedPacketHandler) GetAckFrame(encLevel protocol.EncryptionLevel, now monotime.Time, onlyIfQueued bool) *wire.AckFrame {
 	//nolint:exhaustive // 0-RTT packets can't contain ACK frames.
 	switch encLevel {
 	case protocol.EncryptionInitial:
@@ -153,25 +138,14 @@ func (h *ReceivedPacketHandler) GetAckFrame(encLevel protocol.EncryptionLevel, n
 		}
 		return nil
 	case protocol.Encryption1RTT:
-		tracker := h.tracker(pathID)
-		if tracker == nil {
-			return nil
-		}
-		ack := tracker.GetAckFrame(now, onlyIfQueued)
-		if ack != nil && h.multipath {
-			ack.PathID = pathID
-			ack.HasPathID = true
-		}
-		return ack
+		return h.GetAckFrameForPath(0, now, onlyIfQueued)
 	default:
 		// 0-RTT packets can't contain ACK frames
 		return nil
 	}
 }
 
-// IsPotentiallyDuplicate says if a packet might be a duplicate.
-// With IETF Multipath QUIC, packets received on a removed path are reported as duplicates.
-func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber, space protocol.PacketNumberSpace, pathID protocol.PathID) bool {
+func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber, space protocol.PacketNumberSpace) bool {
 	switch space {
 	case protocol.PacketNumberSpaceInitial:
 		if h.initialPackets != nil {
@@ -182,13 +156,7 @@ func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber,
 			return h.handshakePackets.IsPotentiallyDuplicate(pn)
 		}
 	case protocol.PacketNumberSpaceAppData:
-		if h.closedPaths.Contains(pathID) {
-			return true
-		}
-		if tracker := h.tracker(pathID); tracker != nil {
-			return tracker.IsPotentiallyDuplicate(pn)
-		}
-		return false
+		return h.IsPotentiallyDuplicateForPath(0, pn)
 	}
 	panic("unexpected packet number space")
 }
