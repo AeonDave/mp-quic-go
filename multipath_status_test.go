@@ -324,6 +324,38 @@ func TestMultipathAckOnlyPacketPath(t *testing.T) {
 	})
 }
 
+// If an ACK is due for a path that potentially failed, and no path can send data, the ACK-only packet is sent on a path
+// that didn't potentially fail.
+func TestMultipathAckOnlyPacketPathPotentiallyFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
+		c := tc.conn.Conn
+		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
+		tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})))
+		queuedFrames(c)
+		_, pns := tc.sendTestDataPackets(t, 4)
+		require.NoError(t, handleTestFrame(t, c, &wire.AckFrame{PathID: 1, HasPathID: true, AckRanges: ackRangesFor(pns[1])}, protocol.Encryption1RTT))
+		tc.advanceToNextMultipathTimeout(t)
+		require.True(t, c.mp.failures.potentiallyFailed(0))
+		require.False(t, c.mp.failures.potentiallyFailed(1))
+		require.NoError(t, c.triggerSending(monotime.Now()))
+		queuedFrames(c)
+
+		// path 1 is congestion limited
+		for c.sentPacketHandler.SendModeForPath(1, monotime.Now()) != ackhandler.SendAck {
+			tc.sendTestPacket(1, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, nil)
+		}
+		tc.packAckOnly = true
+		for range 2 {
+			_, err := tc.receivePacket(t, 0, tc.remoteAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
+			require.NoError(t, err)
+		}
+		tc.ackOnlyPaths = nil
+		require.NoError(t, c.triggerSending(monotime.Now()))
+		require.Equal(t, []protocol.PathID{1}, tc.ackOnlyPaths)
+	})
+}
+
 // Several paths fail at the same time. The PING frames that probe them are only sent as long as there's space in the
 // send queue, the remaining ones are sent once there's space again.
 func TestMultipathPotentiallyFailedPathsSendQueueFull(t *testing.T) {
