@@ -150,6 +150,12 @@ func pathFirstRTTSampleTime(sph *testSentPacketHandler, id protocol.PathID) mono
 	return sph.path(id).persistentCongestion.firstRTTSampleTime
 }
 
+// numAckedRanges returns the number of ranges of acknowledged packets that the detection of persistent congestion
+// keeps for a path.
+func numAckedRanges(sph *testSentPacketHandler, id protocol.PathID) int {
+	return len(sph.path(id).persistentCongestion.acked)
+}
+
 func pathPacketThresholdDisabled(sph *testSentPacketHandler, id protocol.PathID) bool {
 	return sph.path(id).packetThresholdDisabled
 }

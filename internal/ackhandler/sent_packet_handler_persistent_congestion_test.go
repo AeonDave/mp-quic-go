@@ -611,3 +611,148 @@ func TestSentPacketHandlerPersistentCongestionAbandonedPath0(t *testing.T) {
 	// Persistent congestion reduces the window to 2 packets. Without another loss, slow start continues from there.
 	require.Equal(t, 3*pcTestPacketSize, pathCongestion(sph, 0).GetCongestionWindow())
 }
+
+// If the packet threshold is disabled, it isn't used for packets whose frames were retransmitted in a PTO probe
+// packet either.
+func TestSentPacketHandlerPersistentCongestionPacketThreshold(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disabled: %t", disabled), func(t *testing.T) {
+			sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
+			disableSkipping(sph, 0)
+			receiveAck := func(t0 monotime.Time, pns ...protocol.PacketNumber) {
+				_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pns...)}, protocol.Encryption1RTT, t0)
+				require.NoError(t, err)
+			}
+			if disabled {
+				// the loss of the first packet was spurious
+				var pns []protocol.PacketNumber
+				for range 4 {
+					pns = append(pns, sendPCTestPacket(sph, packets, start))
+				}
+				start = start.Add(pcTestRTT)
+				receiveAck(start, pns[3])
+				receiveAck(start, pns...)
+				packets.Reset()
+				start = start.Add(time.Millisecond)
+			}
+			require.Equal(t, disabled, pathPacketThresholdDisabled(sph, 0))
+
+			sendPCTestPacket(sph, packets, start)
+			sendPCTestPacket(sph, packets, start.Add(1200*time.Millisecond))
+			require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+			require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+			var last protocol.PacketNumber
+			for range 4 {
+				last = sendPCTestPacket(sph, packets, start.Add(1205*time.Millisecond))
+			}
+			cwnd := pathCongestion(sph, 0).GetCongestionWindow()
+			receiveAck(start.Add(1205*time.Millisecond+pcTestRTT), last)
+			// Only the first packet is lost according to the time threshold.
+			// The second packet is lost according to the packet threshold.
+			if disabled {
+				require.GreaterOrEqual(t, pathCongestion(sph, 0).GetCongestionWindow(), cwnd)
+			} else {
+				requirePersistentCongestion(t, pathCongestion(sph, 0), true)
+			}
+		})
+	}
+}
+
+// Initial and Handshake packets don't count for the packet threshold of 1-RTT packets.
+// This also applies to packets whose frames were retransmitted in a PTO probe packet,
+// after the sent packet history forgot about the Handshake packets.
+func TestSentPacketHandlerPersistentCongestionPacketThresholdHandshakePackets(t *testing.T) {
+	for _, encLevel := range []protocol.EncryptionLevel{protocol.EncryptionHandshake, protocol.Encryption1RTT} {
+		t.Run(encLevel.String(), func(t *testing.T) {
+			sph, send, start := newHandshakePersistentCongestionTestHandler(t)
+			send(protocol.Encryption1RTT, start)
+			send(protocol.Encryption1RTT, start.Add(1200*time.Millisecond))
+			for range 3 {
+				send(encLevel, start.Add(1201*time.Millisecond))
+			}
+			sph.DropPackets(protocol.EncryptionHandshake, start.Add(1202*time.Millisecond))
+			require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+			require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+			last := send(protocol.Encryption1RTT, start.Add(1205*time.Millisecond))
+
+			cwnd := pathCongestion(sph, 0).GetCongestionWindow()
+			_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(last)}, protocol.Encryption1RTT, start.Add(1205*time.Millisecond+pcTestRTT))
+			require.NoError(t, err)
+			// Only the first packet is lost according to the time threshold.
+			// The second packet is lost according to the packet threshold, if the packets sent after it count.
+			if encLevel == protocol.EncryptionHandshake {
+				require.GreaterOrEqual(t, pathCongestion(sph, 0).GetCongestionWindow(), cwnd)
+			} else {
+				requirePersistentCongestion(t, pathCongestion(sph, 0), true)
+			}
+		})
+	}
+}
+
+// Acknowledged packets are forgotten once all packets sent before them were acknowledged or lost.
+// Initial packets that were dropped before they were acknowledged don't prevent this, even if a PTO expired before.
+func TestSentPacketHandlerPersistentCongestionForgetsAckedPackets(t *testing.T) {
+	sph := NewMultipathSentPacketHandler(0, pcTestPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger).(*testSentPacketHandler)
+	var packets packetTracker
+	now := monotime.Now()
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceInitial))
+	confirmHandshake(sph, now)
+
+	for range 100 {
+		sendPCTestPacket(sph, &packets, now) // lost
+		acked := sendPCTestPacket(sph, &packets, now)
+		now = now.Add(pcTestRTT)
+		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(acked)}, protocol.Encryption1RTT, now)
+		require.NoError(t, err)
+		require.LessOrEqual(t, numAckedRanges(sph, 0), 3)
+	}
+	require.Greater(t, len(packets.Lost), 90)
+}
+
+// Packets sent before a migration don't count for persistent congestion on the new network path,
+// even if their frames were retransmitted in a PTO probe packet.
+func TestSentPacketHandlerPersistentCongestionProbedPacketsMigration(t *testing.T) {
+	sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
+	sendPCTestPacket(sph, packets, start)
+	sendPCTestPacket(sph, packets, start.Add(1200*time.Millisecond))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+	sph.MigratedPath(start.Add(1200*time.Millisecond), pcTestPacketSize, false)
+	for i := range 2 {
+		sentAt := start.Add(time.Duration(1300+1000*i) * time.Millisecond)
+		pn := sendPCTestPacket(sph, packets, sentAt)
+		cwnd := pathCongestion(sph, 0).GetCongestionWindow()
+		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, sentAt.Add(pcTestRTT))
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, pathCongestion(sph, 0).GetCongestionWindow(), cwnd)
+	}
+}
+
+// Packets sent before a Retry don't count for persistent congestion,
+// even if their frames were retransmitted in a PTO probe packet.
+func TestSentPacketHandlerPersistentCongestionProbedPacketsRetry(t *testing.T) {
+	sph := NewMultipathSentPacketHandler(0, pcTestPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
+	var packets packetTracker
+	send := func(now monotime.Time) protocol.PacketNumber {
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
+		return pn
+	}
+	now := monotime.Now()
+	send(now)
+	now = now.Add(5 * time.Second)
+	send(now)
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceInitial))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceInitial))
+	sph.ResetForRetry(now)
+	for range 2 {
+		now = now.Add(time.Second)
+		pn := send(now)
+		cwnd := pathCongestion(sph, 0).GetCongestionWindow()
+		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, now.Add(pcTestRTT))
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, pathCongestion(sph, 0).GetCongestionWindow(), cwnd)
+	}
+}

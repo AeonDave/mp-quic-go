@@ -2816,3 +2816,81 @@ func TestSentPacketHandlerMultipathCongestionWindowStats(t *testing.T) {
 	require.Equal(t, reducedWindow, reported())
 	require.Equal(t, uint64(reducedWindow), handlerConnStats(sph).PrimaryPathCongestionWindow.Load())
 }
+
+// DeclareOutstandingLost also declares the packet lost that the loss timer was set for.
+// The timer of the packets sent afterwards is a PTO.
+func TestSentPacketHandlerMultipathDeclareOutstandingLostLossTimer(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	tracker := newPathPacketTracker()
+	sendPathPacket(sph, tracker, 1, now, 1000)
+	pn := sendPathPacket(sph, tracker, 1, now, 1000)
+	now = now.Add(100 * time.Millisecond)
+	_, err := sph.ReceivedAck(pathAck(1, pn), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	require.Equal(t, qlog.TimerTypeACK, handlerAlarm(sph).TimerType)
+
+	sph.DeclareOutstandingLost(1, now)
+	require.Zero(t, sph.GetLossDetectionTimeout())
+	sendPathPacket(sph, tracker, 1, now, 1000)
+	requireAlarm(t, sph, 1, alarmTimer{
+		Time:            now.Add(pathRTTStats(sph, 1).PTO(true)),
+		TimerType:       qlog.TimerTypePTO,
+		EncryptionLevel: protocol.Encryption1RTT,
+	})
+}
+
+// A path that is congestion limited can't send, even if its pacer allows it.
+func TestSentPacketHandlerMultipathPacingCongestionLimited(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	tracker := newPathPacketTracker()
+	for sph.SendModeForPath(1, now) != SendAck {
+		sendPathPacket(sph, tracker, 1, now, 1200)
+		now = now.Add(100 * time.Millisecond)
+	}
+	for sph.SendModeForPath(0, now) == SendAny {
+		sendPathPacket(sph, tracker, 0, now, 1200)
+	}
+	require.Equal(t, SendPacingLimited, sph.SendMode(now))
+	require.False(t, sph.TimeUntilSendForPath(1).After(now))
+	require.True(t, sph.TimeUntilSendForPath(0).After(now))
+	require.Equal(t, sph.TimeUntilSendForPath(0), sph.TimeUntilSend())
+}
+
+// The metrics of path 0 are logged when an ACK for another path reveals a spurious loss,
+// even if it doesn't newly acknowledge any packet.
+func TestSentPacketHandlerMultipathMetricsAfterSpuriousLoss(t *testing.T) {
+	var eventRecorder events.Recorder
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger).(*testSentPacketHandler)
+	sph.EnableMultipath(nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	disableSkipping(sph, 1)
+	tracker := newPathPacketTracker()
+	var pns []protocol.PacketNumber
+	for range 4 {
+		pns = append(pns, sendPathPacket(sph, tracker, 1, now, 1000))
+	}
+	sendPathPacket(sph, tracker, 0, now, 1000)
+	now = now.Add(100 * time.Millisecond)
+	_, err := sph.ReceivedAck(pathAck(1, pns[1:]...), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	require.Equal(t, pns[:1], tracker.Lost(1))
+
+	// Queueing a probe packet removes a packet from the bytes in flight. This is not logged right away.
+	eventRecorder.Clear()
+	require.True(t, sph.QueueProbePacketForPath(0))
+	require.Empty(t, eventRecorder.Events(qlog.MetricsUpdated{}))
+	_, err = sph.ReceivedAck(pathAck(1, pns...), protocol.Encryption1RTT, now.Add(time.Millisecond))
+	require.NoError(t, err)
+	require.Len(t, eventRecorder.Events(qlog.SpuriousLoss{}), 1)
+	metrics := eventRecorder.Events(qlog.MetricsUpdated{})
+	require.Len(t, metrics, 1)
+	require.Zero(t, metrics[0].(qlog.MetricsUpdated).BytesInFlight)
+}
