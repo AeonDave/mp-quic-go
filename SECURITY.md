@@ -7,7 +7,7 @@ if you discover a security issue, please report it right away.
 ## Reporting a Vulnerability
 
 If you find a vulnerability that may affect live deployments -- for example, by exposing
-a remote execution exploit -- please [**report it privately**](https://github.com/qoke/mp-quic-go/security/advisories/new).
+a remote execution exploit -- please [**report it privately**](https://github.com/AeonDave/mp-quic-go/security/advisories/new).
 Please **do not file a public issue**.
 
 If the issue is an implementation weakness that cannot be immediately exploited, or affects
@@ -18,4 +18,4 @@ reported to the quic-go project.
 
 ## Reporting a non-security bug
 
-For non-security bugs, please file a GitHub [issue](https://github.com/qoke/mp-quic-go/issues/new).
+For non-security bugs, please file a GitHub [issue](https://github.com/AeonDave/mp-quic-go/issues/new).

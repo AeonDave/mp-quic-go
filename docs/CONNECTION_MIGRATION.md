@@ -14,13 +14,15 @@ When the server receives a packet from a new client address:
 
 - It validates the path: it sends a PATH_CHALLENGE frame in a probe packet, using a connection ID of the client that
   wasn't used before (section 9.5). The probe packet is sent from the local address the packet was received on, if the
-  socket reports it. It also answers every PATH_CHALLENGE frame of the packet (section 8.2.2). All these frames are
-  sent in one probe packet, unless they don't fit.
+  socket reports it. It also answers every PATH_CHALLENGE frame of the packet (section 8.2.2), within the limits
+  described below. All these frames are sent in one probe packet, unless they don't fit.
 - Until the client's address is validated, the probe packets sent in response to a datagram are limited to 3 times
   its size (sections 8 and 9.3.1). They are expanded to 1200 bytes if the limit allows it (sections 8.2.1 and 8.2.2).
   For a validated address that isn't the current one, e.g. the previous path, the limit is 3 times the size of the
   datagram, but at least 1200 bytes: an attacker spoofing an address that was validated before can't make the server
-  send more than that. Probe packets aren't congestion controlled.
+  send more than that. Probe packets aren't congestion controlled, but the number of bytes of probe packets that are
+  neither acknowledged nor declared lost is limited to the congestion window: beyond that, PATH_CHALLENGE frames are not
+  answered. The limit doesn't apply to the PATH_CHALLENGE frames that the server sends to validate the path.
   If the datagram with the PATH_CHALLENGE couldn't be expanded, its PATH_RESPONSE only validates the client's address:
   the server then sends a second PATH_CHALLENGE in a datagram of 1200 bytes, and the path is only validated once that
   one is answered (section 8.2.1).
@@ -39,7 +41,12 @@ When the server receives a packet from a new client address:
 - It keeps track of at most 3 paths, as quic-go does. A PATH_CHALLENGE received on one of these paths is always
   answered.
 
-A PATH_CHALLENGE frame received on the current path, also in a 0-RTT packet, is answered in the next packet sent.
+A PATH_CHALLENGE frame received on the current path, also in a 0-RTT packet, is answered in the next packet sent. The
+response is delayed while the path is congestion limited (section 8.2.2). The PATH_CHALLENGE frames of a packet are
+answered in a single packet, up to 100 of them: the remaining ones are ignored. At most 256 PATH_RESPONSE frames are
+queued. These limits are a deliberate deviation from section 8.2.2, which requires an answer to every PATH_CHALLENGE
+frame: without them, a peer could make the endpoint send many times the number of bytes it received. Endpoints
+validating a path send one PATH_CHALLENGE frame per packet.
 Datagrams containing PATH_CHALLENGE or PATH_RESPONSE frames are expanded to 1200 bytes, unless the anti-amplification
 limit of the handshake doesn't allow sending a datagram of 1200 bytes (section 8.2.2).
 
@@ -47,9 +54,11 @@ limit of the handshake doesn't allow sending a datagram of 1200 bytes (section 8
 
 - `Path.Probe` sends PATH_CHALLENGE frames from the path's `Transport`, in datagrams of 1200 bytes, using a connection
   ID that wasn't used before.
-- A PATH_CHALLENGE frame received on the `Transport` of a path that isn't the active path is answered on that path:
-  the PATH_RESPONSE is sent from that `Transport`, using the path's connection ID (section 8.2.2). A PATH_CHALLENGE
-  received on the active path is answered in the next packet, expanded to 1200 bytes.
+- A PATH_CHALLENGE frame received on the `Transport` of a path that isn't the active path is answered on that path: the
+  PATH_RESPONSE is sent from that `Transport`, using the path's connection ID (section 8.2.2). A PATH_CHALLENGE
+  received on the active path is answered in the next packet, expanded to 1200 bytes. The limits described above (100
+  PATH_CHALLENGE frames per packet, and the congestion window) apply on both paths, and to the server's preferred
+  address.
 - After switching away from the path used for the handshake, a PATH_CHALLENGE received on the `Transport` used for the
   handshake, e.g. when the server validates the previous path (section 9.3.3), is answered from that `Transport` as
   well. Since the connection ID used on that path was retired, the PATH_RESPONSE is sent with a connection ID that
@@ -63,10 +72,12 @@ limit of the handshake doesn't allow sending a datagram of 1200 bytes (section 8
 - The client discards packets from server addresses other than the one it dialed and, once it started validating it,
   the server's preferred address (section 9). If the client dialed an unspecified IP address (e.g. the address of a
   listener on `0.0.0.0` or `::`), the operating system chooses the address the packets go to, usually a loopback
-  address. The client then accepts packets from the dialed port until it processed the first packet, and from then on
-  only packets from the address that packet came from. A server with multiple IP addresses has to answer from the
-  address the client sent its packets to, which requires a socket that sets the source address of packets (packet
-  info), or listening on a specific IP address.
+  address. On Windows, FreeBSD, OpenBSD and AIX, packets can't be sent to an unspecified address: there, the client
+  uses the loopback address of the same address family, as the net package does. On the other platforms, the client
+  accepts packets from the dialed port until it processed the first packet, and from then on only packets from the
+  address that packet came from. A server with multiple IP addresses has to answer from the address the client sent its
+  packets to, which requires a socket that sets the source address of packets (packet info), or listening on a specific
+  IP address.
 
 ### Wrapped connections
 

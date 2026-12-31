@@ -1,7 +1,7 @@
 # Multipath QUIC Examples
 
 These examples show how to use IETF Multipath QUIC
-([draft-ietf-quic-multipath-21](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-21)) with mp-quic-go.
+([RFC 10069](https://datatracker.ietf.org/doc/html/rfc10069)) with mp-quic-go.
 [example/multipath](../example/multipath) is a complete program: a server and a client that opens a second path and
 uploads data on both paths. [MP_QUIC_README.md](MP_QUIC_README.md) describes the implementation.
 
@@ -259,7 +259,7 @@ selects how the controllers of the paths relate to each other:
 - `quic.MultipathCongestionControlReno` (the default): every path has its own controller, the Reno controller that
   quic-go uses for single-path connections (slow start, an increase of one datagram per window in congestion
   avoidance, a multiplicative decrease of 0.7, persistent congestion). The controllers are not coupled
-  (section 5.3 of the draft): a connection using two paths can send about twice as fast as a single-path connection
+  (section 5.3 of RFC 10069): a connection using two paths can send about twice as fast as a single-path connection
   on a shared bottleneck.
 - `quic.MultipathCongestionControlOLIA`: the controllers are coupled with OLIA (opportunistic linked increases),
   so that the paths together are not more aggressive than a single connection on a shared bottleneck, and traffic

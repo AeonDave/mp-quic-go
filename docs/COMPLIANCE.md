@@ -14,14 +14,17 @@ The documents covered are:
   [RFC 9369](https://www.rfc-editor.org/rfc/rfc9369) (QUIC version 2),
   [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287) (greasing the QUIC Bit) and
   [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) (datagrams)
+- Multipath QUIC: [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069), which matches draft-ietf-quic-multipath-21
+  on the wire
 - HTTP/3: [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)
   (QPACK) and [RFC 9297](https://www.rfc-editor.org/rfc/rfc9297) (HTTP Datagrams and the Capsule Protocol)
 - Extensions in the RFC Editor queue or in progress:
-  [draft-ietf-quic-multipath-21](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-21),
   [draft-ietf-quic-address-discovery-01](https://datatracker.ietf.org/doc/html/draft-ietf-quic-address-discovery-01)
   and [draft-ietf-quic-reliable-stream-reset-11](https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-11)
 
-The state described is that of the v0.3.0 development (the `next` branch, October 2026).
+The state described is that of the v0.3.0 development (October 2026). The conformance tests were not repeated after
+quic-go v0.64.1 and later were merged (see [MAINTAINING.md](MAINTAINING.md)). Most commit hashes in this
+document are not in this repository: they predate 8de27086, which brought in that development as a single commit.
 
 ## How the requirements were collected
 
@@ -54,7 +57,7 @@ decisions of their areas in more detail: [MP_QUIC_README.md](MP_QUIC_README.md),
 | Document | MUST statements | Implemented and tested | Not applicable | Left to the application or deployment | Not met or partly met | SHOULD / MAY not followed |
 |---|---|---|---|---|---|---|
 | RFC 8999 | 5 | 5 | 0 | 0 | 0 | 0 |
-| RFC 9000 | 296 | 276 | 17 | 3 | 0 | 40 |
+| RFC 9000 | 296 | 275 | 17 | 3 | 1 | 40 |
 | RFC 9001 | 78 | 75 | 3 | 0 | 0 | 7 |
 | RFC 9002 | 30 | 30 | 0 | 0 | 0 | 10 |
 | RFC 9114 | 139 | 108 | 31 | 0 | 0 | 13 |
@@ -64,7 +67,7 @@ decisions of their areas in more detail: [MP_QUIC_README.md](MP_QUIC_README.md),
 | RFC 9368 | 35 | 31 | 4 | 0 | 0 | 3 |
 | RFC 9369 | 12 | 12 | 0 | 0 | 0 | 1 |
 | RFC 9287 | 7 | 6 | 1 | 0 | 0 | 2 |
-| draft-ietf-quic-multipath-21 | 36 | 36 | 0 | 0 | 0 | 5 |
+| RFC 10069 | 36 | 36 | 0 | 0 | 0 | 5 |
 | draft-ietf-quic-address-discovery-01 | 9 | 9 | 0 | 0 | 0 | 3 |
 | draft-ietf-quic-reliable-stream-reset-11 | 17 | 17 | 0 | 0 | 0 | 2 |
 
@@ -75,7 +78,14 @@ them. The interop results below show this with implementations that don't suppor
 
 ## Open points
 
-All MUST statements in scope are met.
+All MUST statements in scope are met, with one deliberate exception:
+
+- RFC 9000, section 8.2.2: an endpoint must respond to every PATH_CHALLENGE frame. Here, only the first 100
+  PATH_CHALLENGE frames of a packet received on the current path are answered, at most 256 PATH_RESPONSE frames are
+  queued, and PATH_CHALLENGE frames received on another path are not answered while the outstanding path probe packets
+  fill the congestion window. Since a datagram with a PATH_RESPONSE frame is expanded to 1200 bytes, a peer could
+  otherwise make the endpoint send many times the number of bytes it received. Endpoints validating a path send one
+  PATH_CHALLENGE frame per packet, and send another one if it is not answered.
 
 Interpretations where the specification can be read in more than one way:
 
@@ -279,7 +289,7 @@ code, or without an error where the frame or setting is allowed. The other three
 ### Multipath interoperability with picoquic
 
 picoquic 01e124ebdf9f (built against picotls bfa67875982a), which implements the code points of
-draft-ietf-quic-multipath-21.
+draft-ietf-quic-multipath-21, which are those of RFC 10069.
 
 **Scenarios** (2026-10-06, commit 2c2d2e7b): an HTTP/0.9 client and server built on this module, run against
 `picoquicdemo` on loopback, with path 0 from 127.0.0.1 and further paths from 127.0.0.2 (or another port). Each
@@ -296,8 +306,8 @@ scenario checks the qlogs of both endpoints.
 | Fallback to a single path when either endpoint doesn't offer multipath (no multipath transport parameter, frame or nonce on the wire) | Pass | Pass |
 | `Config.MaxPaths` 1 (`initial_max_path_id` 0) | Single path: picoquic's server doesn't send the transport parameter | Fails: see below |
 
-92 checks passed in 25 runs. With `MaxPaths` 1, mp-quic-go sends `initial_max_path_id` 0, which section 2.1 of the
-draft defines as enabling the extension without extra paths. picoquic only enables the extension when both values are
+92 checks passed in 25 runs. With `MaxPaths` 1, mp-quic-go sends `initial_max_path_id` 0, which section 2.1 of
+RFC 10069 defines as enabling the extension without extra paths. picoquic only enables the extension when both values are
 greater than 0, and closes the connection with PROTOCOL_VIOLATION when the mp-quic-go server sends the PATH_ACK frames
 of the negotiated extension. This is a picoquic issue, described in
 [interop/multipath/README.md](../interop/multipath/README.md), together with the configuration that avoids it.
@@ -439,10 +449,10 @@ of server push.
 | 8.1.4 | Limit the replay of tokens | `internal/handshake/token_generator.go`: `DecodeToken`; `server.go`: `validateToken` (tokens expire: Transport.MaxTokenAge, Retry tokens after 5 s) | `server_test.go`: `TestServerTokenValidation` |
 | 8.2.1 | Unpredictable data in every PATH_CHALLENGE | `path_manager.go`: `HandlePacketOnLocalAddr`; `path_manager_outgoing.go`: `NextPathToProbe`; `multipath_path.go`: `startPathValidation` (crypto/rand) | `path_manager_test.go`: `TestPathManagerIntentionalMigration`; `path_manager_outgoing_test.go`: `TestPathManagerOutgoingPathProbing` |
 | 8.2.1 | Expand datagrams with PATH_CHALLENGE to 1200 bytes (unless amplification-limited, then validate again with 1200 bytes); don't discard small probing datagrams | `packet_packer.go`: `PackPathProbePacket`, `pathValidationPadding`; `path_manager.go`: `ChallengeNotExpanded`, `PopDueChallenge` | `path_manager_test.go`: `TestPathManagerChallengeNotExpanded`; `packet_packer_test.go`: `TestPackPathProbePacket`; `connection_test.go`: `TestConnectionServerPathProbeAmplificationLimit` |
-| 8.2.2, 19.17 | Echo the PATH_CHALLENGE data in a PATH_RESPONSE, without delay | `connection.go`: `queuePathResponses`; `path_manager.go`: `HandlePacketOnLocalAddr` | `connection_test.go`: `TestConnectionServerPathChallengeOnCurrentPath`, `TestConnectionPathChallengesInOnePacket` |
+| 8.2.2, 19.17 | Echo the PATH_CHALLENGE data in a PATH_RESPONSE, without delay (unless constrained by congestion control) | `connection.go`: `queuePathResponses`; `path_manager.go`: `HandlePacketOnLocalAddr`; `multipath_send.go`: `canSendPathFrames` | `connection_test.go`: `TestConnectionServerPathChallengeOnCurrentPath`, `TestConnectionPathChallengesInOnePacket`; `path_challenge_flood_test.go`: `TestMultipathPathResponseCongestionLimited`, `TestMultipathPathResponsePacingLimited` |
 | 8.2.2 | Send the PATH_RESPONSE on the path of the PATH_CHALLENGE; the initiator doesn't enforce it | `connection.go`: `respondOnProbedPath`, `handlePathResponseFrame` | `connection_test.go`: `TestConnectionClientPathResponseOnProbedPath`, `TestConnectionServerPathChallengesOnNewPath` |
 | 8.2.2 | Expand datagrams with PATH_RESPONSE to 1200 bytes, within the anti-amplification limit | `packet_packer.go`: `pathValidationPadding` | `packet_packer_test.go`: `TestPackPathResponsePadding`, `TestPackCoalescedPathResponsePadding`; `integrationtests/self/nat_rebinding_test.go`: `TestNATRebinding` |
-| 8.2.2 | One PATH_RESPONSE per PATH_CHALLENGE | `framer.go`: `QueuePathResponse` (PATH_RESPONSE frames are not retransmitted); `connection.go`: `queuePathResponses` | `framer_test.go`: `TestFramerPacksSinglePathResponsePerPacket`, `TestFramerDetectsFramePathResponseDoS` |
+| 8.2.2 | One PATH_RESPONSE per PATH_CHALLENGE. Partly met: their number is limited, see [Open points](#open-points) | `framer.go`: `QueuePathResponse` (PATH_RESPONSE frames are not retransmitted); `connection.go`: `queuePathResponses`, `pathResponseFrames`; `multipath_path.go`: `canSendPathProbeFrames` | `framer_test.go`: `TestFramerPacksSinglePathResponsePerPacket`, `TestFramerDetectsFramePathResponseDoS`; `path_challenge_flood_test.go`: `TestMultipathPathChallengeFlood`, `TestPathChallengeFloodFromOtherAddress`; `connection_test.go`: `TestConnectionClientPathChallengeFloodOnProbedPath` |
 | 8.2.3 | Validate again with an expanded datagram if the PATH_CHALLENGE wasn't expanded | `path_manager.go`: `HandlePathResponseFrame`, `ChallengeNotExpanded` | `path_manager_test.go`: `TestPathManagerChallengeNotExpanded`, `TestPathManagerChallengeNotExpandedLost` |
 | 9 | No migration before the handshake is confirmed | `connection.go`: `sendPackets` (path probes only after confirmation); `path_manager_outgoing.go`: `switchToPath` (only validated paths); `multipath_path.go` (paths only after confirmation) | `connection_test.go`: `TestConnectionMigration` |
 | 9, 18.2 | With disable_active_migration, no packets from a new local address to the handshake address, unless the client used the preferred address | `connection.go`: `addSinglePath`, `AddPath` | `connection_test.go`: `TestConnectionMigration`; `multipath_path_test.go`: `TestMultipathAddPath`; `preferred_address_test.go`: `TestConnectionServerPreferredAddressMigration` |
@@ -667,7 +677,7 @@ SHOULD and MAY statements that are not followed, or not followed in all cases:
 | 4.6.2 | After 0-RTT rejection, SHOULD treat an ACK of a 0-RTT packet as a PROTOCOL_VIOLATION | Not done: the 0-RTT packets are removed from the sent packet history when 0-RTT is rejected, and acknowledgments for them are ignored. |
 | 4.8 | MAY use a generic error code for TLS alerts | Not done: the alert is sent as CRYPTO_ERROR (0x100 + alert). |
 | 4.9.3 | MAY discard 0-RTT keys once all 0-RTT packets were received | Not done: the server drops them 3 PTO after receiving the first 1-RTT packet. |
-| 6.5 | SHOULD wait 3 PTO after the previous key update was acknowledged before the next one | Followed with IETF Multipath QUIC (section 2.5 of the multipath draft). Without it, as in quic-go, key updates are spaced by a number of packets (protocol.KeyUpdateInterval, 100,000 packets, after a first update at 100 packets), and only after a packet of the current key phase was acknowledged. |
+| 6.5 | SHOULD wait 3 PTO after the previous key update was acknowledged before the next one | Followed with IETF Multipath QUIC (section 2.5 of RFC 10069). Without it, as in quic-go, key updates are spaced by a number of packets (protocol.KeyUpdateInterval, 100,000 packets, after a first update at 100 packets), and only after a packet of the current key phase was acknowledged. |
 | 6.6 | MAY use higher AEAD limits for smaller packets | Not done. |
 | 8.4 | Server SHOULD treat a ClientHello with a non-empty legacy_session_id as a PROTOCOL_VIOLATION | Followed: the server checks the first ClientHello, which it parses for compatible version negotiation (internal/handshake/version_negotiation.go). |
 
@@ -948,9 +958,11 @@ SHOULD and MAY statements that are not followed, or not followed in all cases:
 | 3.1 | Endpoints that receive grease_quic_bit SHOULD set the QUIC Bit to an unpredictable value | Followed if Config.EnableQUICBitGreasing is set. Without it, the QUIC Bit is never set to 0, even if the peer sent the transport parameter: greasing changes the wire image, and middleboxes or applications might demultiplex by the QUIC Bit, so it is opt-in. |
 | 3.1 | A client MAY clear the QUIC Bit before receiving the server's transport parameters, with a recent NEW_TOKEN token from a server that sent grease_quic_bit | Not implemented: it would require storing the transport parameter with the token. Servers accept Initial packets with the QUIC Bit set to 0. |
 
-### draft-ietf-quic-multipath-21: Multipath extension for QUIC
+### RFC 10069: Managing Multiple Paths for a QUIC Connection
 
-[draft-ietf-quic-multipath-21](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-21) has 36 MUST statements. Every one of them is covered by a row of this table.
+[RFC 10069](https://www.rfc-editor.org/rfc/rfc10069) has 36 MUST statements. Every one of them is covered by a row of
+this table. They were collected from draft-ietf-quic-multipath-21; the RFC differs from it only editorially, and has
+the same section numbers for them.
 
 | Section | Requirement | Implementation | Tests |
 |---|---|---|---|

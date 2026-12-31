@@ -4,41 +4,47 @@
 
 # mp-quic-go: QUIC with Multipath Support
 
-`github.com/qoke/mp-quic-go` is a maintained fork of [quic-go](https://github.com/quic-go/quic-go) with Multipath QUIC
-([draft-ietf-quic-multipath-21](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-21)).
-It continues the [original mp-quic-go](https://github.com/AeonDave/mp-quic-go) by AeonDave, which added multipath support to quic-go.
-All credit for the QUIC implementation goes to the quic-go authors, and for the original multipath work to the authors of mp-quic-go.
+`github.com/AeonDave/mp-quic-go` is a fork of [quic-go](https://github.com/quic-go/quic-go) with Multipath QUIC
+([RFC 10069](https://datatracker.ietf.org/doc/html/rfc10069), which matches draft-ietf-quic-multipath-21
+on the wire). The project started as AeonDave's addition of multipath support to quic-go. The IETF Multipath QUIC
+implementation is by Relihan Myburgh ([qoke](https://github.com/qoke)).
+All credit for the QUIC implementation goes to the quic-go authors.
 
 quic-go implements QUIC ([RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000), [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001), [RFC 9002](https://datatracker.ietf.org/doc/html/rfc9002)) in Go, with support for HTTP/3 ([RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)), QPACK ([RFC 9204](https://datatracker.ietf.org/doc/html/rfc9204)), the Extensible Prioritization Scheme for HTTP ([RFC 9218](https://datatracker.ietf.org/doc/html/rfc9218)), and HTTP Datagrams ([RFC 9297](https://datatracker.ietf.org/doc/html/rfc9297)).
 
-Multipath is opt-in. When it is not negotiated, a connection is standard single-path QUIC and behaves like quic-go.
+Multipath is opt-in. When it is not negotiated, a connection is standard single-path QUIC. The [changelog](CHANGELOG.md)
+lists the differences from quic-go, some of which also apply to these connections.
 
-[docs/COMPLIANCE.md](docs/COMPLIANCE.md) lists every MUST statement of the implemented RFCs and drafts with the code
-and the tests that cover it, the SHOULD and MAY statements that are not followed, and the results of the conformance
-tests (QUIC interop runner, h3spec, multipath interop with picoquic, fuzzing).
+[docs/COMPLIANCE.md](docs/COMPLIANCE.md) lists every MUST statement of the implemented RFCs and drafts, with the code
+and the tests that cover those that apply to this library, the SHOULD and MAY statements that are not followed, and the
+results of the conformance tests (QUIC interop runner, h3spec, multipath interop with picoquic, fuzzing). The recorded
+conformance runs date from October 2026, before quic-go v0.64.1 and later were merged.
 
 ## Installation
 
 ```bash
-go get github.com/qoke/mp-quic-go@latest
+go get github.com/AeonDave/mp-quic-go@master
 ```
+
+Until a release with RFC 10069 is tagged, use `@master`: `@latest` selects v0.1.3, which predates it.
 
 ```go
 import (
-	quic "github.com/qoke/mp-quic-go"
-	"github.com/qoke/mp-quic-go/http3"
+	quic "github.com/AeonDave/mp-quic-go"
+	"github.com/AeonDave/mp-quic-go/http3"
 )
 ```
 
-This module is based on quic-go v0.67.0.
+This module is based on the master branch of quic-go at
+[20b2c26e](https://github.com/quic-go/quic-go/commit/20b2c26e) (2026-12-30), after v0.67.0.
 Its API is that of quic-go, extended with multipath configuration fields and types. To switch from quic-go, replace the import paths.
 
 Go 1.26 or later is required.
 
 ## Multipath Features
 
-- IETF Multipath QUIC (draft-ietf-quic-multipath-21), negotiated with the `initial_max_path_id` transport parameter,
-  using the code points registered by IANA
+- IETF Multipath QUIC (RFC 10069), negotiated with the `initial_max_path_id` transport parameter, using the code
+  points registered by IANA (the same as in draft-21)
 - Paths opened by the client with `Conn.AddPath` or `Conn.AddPathFromAddr`, or automatically from all local addresses
 - Per-path packet number spaces, loss recovery, RTT estimation, congestion control, ECN validation and MTU discovery
 - Path status (available or backup), path abandonment and per-path migration of the client's address
@@ -125,7 +131,7 @@ mp-quic-go writes qlog files in the format of the current qlog drafts ([draft-ie
 ## Documentation
 
 - [Standards compliance](docs/COMPLIANCE.md): every MUST statement with its implementation and tests, the SHOULD and MAY statements that are not followed, and the conformance test results
-- [Multipath QUIC in mp-quic-go](docs/MP_QUIC_README.md): negotiation, paths, API, and the decisions for the SHOULD and MAY statements of the draft
+- [Multipath QUIC in mp-quic-go](docs/MP_QUIC_README.md): negotiation, paths, API, and the decisions for the SHOULD and MAY statements of RFC 10069
 - [Multipath usage examples](docs/MULTIPATH_EXAMPLES.md): paths, scheduling, congestion control, address advertisement and address discovery
 - [QUIC Address Discovery](docs/ADDRESS_DISCOVERY.md): negotiation, sending and receiving OBSERVED_ADDRESS frames, and the decisions for the SHOULD and MAY statements of the draft
 - [Version negotiation](docs/VERSION_NEGOTIATION.md): compatible version negotiation between QUIC version 1 and 2, and the decisions for the SHOULD and MAY statements of RFC 9368 and RFC 9369
@@ -136,7 +142,7 @@ mp-quic-go writes qlog files in the format of the current qlog drafts ([draft-ie
 - [Greasing the QUIC Bit](docs/GREASE_QUIC_BIT.md): sending and receiving packets with the QUIC Bit set to 0, and the decisions for the SHOULD and MAY statements of RFC 9287
 - [Changelog](CHANGELOG.md)
 - [Maintenance, upstream synchronization and conformance tests](docs/MAINTAINING.md)
-- API reference: https://pkg.go.dev/github.com/qoke/mp-quic-go
+- API reference: https://pkg.go.dev/github.com/AeonDave/mp-quic-go
 - quic-go documentation (applies to single-path usage): https://quic-go.net/docs/
 
 ## Testing
@@ -162,7 +168,7 @@ runner, h3spec and fuzzing.
 
 ## Supported by
 
-We are very grateful to the following organizations for supporting quic-go with free access to their tools:
+The following organizations support quic-go, the upstream project, with free access to their tools:
 
 * [Codecov](https://app.codecov.io/gh/quic-go/quic-go): code coverage
 * [CodeRabbit](https://www.coderabbit.ai/): AI code review

@@ -1,7 +1,8 @@
 # Maintaining mp-quic-go
 
 This module is a fork of [quic-go](https://github.com/quic-go/quic-go) with the module path
-`github.com/qoke/mp-quic-go`. It is maintained independently, and merges quic-go releases from time to time.
+`github.com/AeonDave/mp-quic-go`. It is maintained independently, and merges quic-go releases, or commits of its
+master branch, from time to time.
 This document describes how to do that.
 
 ## Overview
@@ -17,26 +18,42 @@ The merge base of a sync is always a quic-go commit with the original module pat
 mechanical commit of the previous sync. The mechanical commit of the previous sync is the same tree with the
 new module path, and it is used as the merge base when resolving conflicts (see below).
 
-| quic-go release | Merge base                              | Mechanical commit | Merge commit |
-|-----------------|-----------------------------------------|-------------------|--------------|
-| v0.63.0         | 29cb6ff5 (between v0.58.0 and v0.59.0)  | c7972e6a          | 9b74e614     |
+Each row of the table lists the parent of the sync's mechanical commit, which is the merge base of the next sync:
 
-Add a row for every sync.
+| quic-go release | Merge base for the next sync            | Mechanical commit | Merge commit |
+|-----------------|-----------------------------------------|-------------------|--------------|
+| v0.63.0         | 29cb6ff5 (between v0.58.0 and v0.59.0)  | -                 | 8de27086     |
+| v0.64.1         | ed905167                                | bf71c28f          | f6acadbc     |
+| v0.65.0         | aa265c3f                                | 83a3d86f          | ea78ddb1     |
+| v0.66.0         | d08d8667                                | a9d0c403          | 837fe79e     |
+| v0.67.0         | a5535ff8                                | cd506cb6          | bb6aa3c3     |
+| master 20b2c26e | 20b2c26e                                | 38756a9a          | 9e5c12e1     |
+
+v0.63.0 was merged in Relihan Myburgh's fork, and is in this repository as the single commit 8de27086. Add a row for
+every sync.
 
 ## Files
 
 The following files are maintained by this module, and conflicts are resolved in favor of this module's version
 (taking over relevant upstream changes by hand):
 
-- `README.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/` and `FIPS140.md` (which describes the packet protection of
-  multipath connections in addition to the text of quic-go)
+- `README.md`, `SECURITY.md`, `CHANGELOG.md`, `FUZZING.md`, `docs/` and `FIPS140.md` (which describes the packet
+  protection of multipath connections in addition to the text of quic-go)
 - the multipath code (`multipath*.go`, `multi_socket_manager.go`, the frames of the multipath and address
   advertisement extensions in `internal/wire`, `example/multipath` and their tests)
 
 The quic-go contribution policy and the quic-go issue and pull request templates describe the processes of the
 quic-go project. They are not part of this module, and are removed in the merge when quic-go adds or changes them.
-All other files, including `FUZZING.md`, the CI workflows and the fuzzing scripts, are taken from quic-go, with the
-module path rewritten. Most of the core files (`connection.go`, `packet_packer.go`, `internal/ackhandler`,
+All other files, including the CI workflows and the fuzzing scripts, are taken from quic-go, with the module path
+rewritten, except for the CI changes that are needed because this repository has none of quic-go's secrets, runners or
+storage:
+
+- `clusterfuzz-coverage.yml`, `clusterfuzz-lite-batch.yml`, `clusterfuzz-lite-prune.yml` and `codspeed.yml` (in
+  `.github/workflows`) are removed. Remove them again when quic-go changes them.
+- `clusterfuzz-lite-pr.yml` runs without corpus storage.
+- `build-interop-docker.yml` builds the image, without logging in or pushing.
+
+Most of the core files (`connection.go`, `packet_packer.go`, `internal/ackhandler`,
 `internal/handshake`, `internal/wire`, ...) are changed by this module; the sections below describe how.
 
 ## Multipath changes to the core files
@@ -148,8 +165,13 @@ The tests of quic-go stay, with the path ID 0 added where a signature changed. M
 In `connection.go`, the server's part of `handleShortHeaderPacket` answers every PATH_CHALLENGE frame of a packet,
 limits the probe packets by the anti-amplification limit (`sendPathProbe`), sends the due PATH_CHALLENGE frames
 (`sendDuePathChallenges`, called by `triggerSending`), and switches to the connection ID of the new path
-(`UseConnIDForPath`). `PackPathProbePacket` takes the maximum packet size. The packer expands 1-RTT packets with
-PATH_CHALLENGE or PATH_RESPONSE frames to 1200 bytes (`pathValidationPadding`).
+(`UseConnIDForPath`). Probe packets that only contain PATH_RESPONSE frames are not sent if the outstanding path probe
+packets fill the congestion window (`canSendPathProbeFrames`, `SentPacketHandler.CanSendPathProbe`); the client's
+`respondOnProbedPath` and `respondOnPreferredAddrPath` have the same limit. `queuePathResponses` and
+`pathResponseFrames` answer up to `maxPathResponsesPerPacket` PATH_CHALLENGE frames of a packet, and the framer packs
+the PATH_RESPONSE frames sent in response to a packet into a single packet (quic-go: one PATH_RESPONSE frame per
+packet). `PackPathProbePacket` takes the maximum packet size. The packer expands 1-RTT packets with PATH_CHALLENGE or
+PATH_RESPONSE frames to 1200 bytes (`pathValidationPadding`).
 
 `path_manager_outgoing.go`, the client's path manager, is quic-go's file, with two additions: `InactivePathConnID`
 returns the connection ID of the path that a PATH_CHALLENGE received on a `Transport` is answered on
@@ -251,10 +273,11 @@ replace them with quic-go's code if quic-go fixes the same problem:
   ID) and `transport.go` (`doDial`, `AddWithConnID`) use it as well. `newConnIDGenerator` replaces the built-in
   generator by a `connIDPermutation` (`conn_id_permutation.go`) for every connection, so that a connection never
   issues a connection ID twice, and never issues its initial connection IDs (`initialConnIDs`).
-- `internal/handshake`: session tickets contain an ID and the issue time (`sessionTicket`, revision 8);
-  `handleSessionTicket` only accepts 0-RTT once per ticket, using the `ZeroRTTReplayCache` (`zero_rtt_replay.go`)
-  passed to `NewCryptoSetupServer` (RFC 9001, section 9.2). `transport.go` (`createServer`) creates the default
-  cache, `server.go` passes it on to the configs returned by `GetConfigForClient`.
+- `internal/handshake`: session tickets contain an ID, the issue time, the cipher suite and the application protocol
+  (ALPN) (`sessionTicket`, revision 9); `handleSessionTicket` only accepts 0-RTT if the cipher suite and the
+  application protocol didn't change (RFC 8446, section 4.2.10), and only once per ticket, using the
+  `ZeroRTTReplayCache` (`zero_rtt_replay.go`) passed to `NewCryptoSetupServer` (RFC 9001, section 9.2). `transport.go`
+  (`createServer`) creates the default cache, `server.go` passes it on to the configs returned by `GetConfigForClient`.
 - `internal/ackhandler/received_packet_tracker.go`: no ACK frame is generated when all packets were removed from the
   history (`GetAckFrame`, `IgnoreBelow`); quic-go v0.63.0 panics in `AckFrame.Length`.
 - `closed_conn.go`: the CONNECTION_CLOSE packets of a closed connection are limited to 3 times the bytes received,
@@ -301,9 +324,9 @@ The following commands apply these rules to the checked out tree:
 
 ```sh
 git grep -l -I -F 'github.com/quic-go/quic-go' |
-  xargs perl -pi -e 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/qoke/mp-quic-go}g'
-git grep -l -E '^\s*(import\s+)?"github.com/qoke/mp-quic-go"$' -- '*.go' |
-  xargs perl -pi -e 's{^(\s*(?:import\s+)?)"github\.com/qoke/mp-quic-go"$}{$1quic "github.com/qoke/mp-quic-go"}'
+  xargs perl -pi -e 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/AeonDave/mp-quic-go}g'
+git grep -l -E '^\s*(import\s+)?"github.com/AeonDave/mp-quic-go"$' -- '*.go' |
+  xargs perl -pi -e 's{^(\s*(?:import\s+)?)"github\.com/AeonDave/mp-quic-go"$}{$1quic "github.com/AeonDave/mp-quic-go"}'
 gofmt -w .
 ```
 
@@ -311,7 +334,7 @@ The same commands can be used to backport a single quic-go commit between syncs:
 
 ```sh
 git format-patch -1 --stdout <commit> |
-  perl -pe 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/qoke/mp-quic-go}g' |
+  perl -pe 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/AeonDave/mp-quic-go}g' |
   git am -3
 ```
 
@@ -333,13 +356,16 @@ The following steps use quic-go vX.Y.Z and the development branch `next`.
    git ls-remote https://github.com/quic-go/quic-go 'refs/tags/vX.Y.Z^{}'
    ```
 
+   To sync with a commit of the quic-go master branch, fetch `refs/heads/master` instead, and use the abbreviated
+   commit hash instead of vX.Y.Z.
+
 2. In a separate worktree of the temporary branch, rewrite the module path (see above). Check that the result
    builds and passes the linters before committing it:
 
    ```sh
    go build ./... && go vet ./... && golangci-lint run ./...
    (cd integrationtests/fips && go vet ./...)
-   git commit -a -m "change the module path of quic-go vX.Y.Z to github.com/qoke/mp-quic-go"
+   git commit -a -m "rewrite module path to github.com/AeonDave/mp-quic-go (quic-go vX.Y.Z)"
    ```
 
    This commit only contains the mechanical rewrite. Don't make any other changes in it.
@@ -356,7 +382,7 @@ The following steps use quic-go vX.Y.Z and the development branch `next`.
    Check that its parent is the merge base reported by git first:
 
    ```sh
-   R=$(git log --format=%H -1 --grep '^change the module path of quic-go' HEAD)
+   R=$(git log --format=%H -1 --grep '^rewrite module path to github.com/AeonDave/mp-quic-go' HEAD)
    test "$(git rev-parse "$R^")" = "$(git merge-base HEAD upstream-sync-vX.Y.Z)"
 
    tmp=$(mktemp -d)
@@ -392,7 +418,7 @@ The following steps use quic-go vX.Y.Z and the development branch `next`.
 6. Run the checks below, and fix the problems they find. Changes that are needed to make the merged tree build and
    pass the tests belong to the merge commit. Unrelated fixes are separate commits after the merge.
 
-7. Commit the merge with the subject `Merge quic-go vX.Y.Z`, and describe how the conflicts were resolved in the
+7. Commit the merge with the subject `merge quic-go vX.Y.Z`, and describe how the conflicts were resolved in the
    commit message. Then delete the temporary branch and its worktree:
 
    ```sh
@@ -410,7 +436,7 @@ Before committing the merge:
 go build ./...
 go vet ./...
 go test -count=1 ./...
-go test -race -count=1 -skip '^TestFrameParserAllocs$' . ./internal/ackhandler ./internal/wire ./internal/handshake ./http3
+go test -race -count=1 . ./internal/ackhandler ./internal/wire ./internal/handshake ./http3
 golangci-lint run ./...
 for os in windows darwin freebsd openbsd solaris; do GOOS=$os golangci-lint run ./...; done
 (cd integrationtests/fips && go mod tidy -diff && go test ./...)
@@ -423,10 +449,11 @@ go fix -diff -slicesbackward=false ./internal/ackhandler
 go tool gcassert ./...
 ```
 
-`TestFrameParserAllocs` fails under the race detector, since the race instrumentation allocates.
+`TestFrameParserAllocs` is skipped under the race detector, since the race instrumentation allocates.
 
 `integrationtests/upstream` runs mp-quic-go against the upstream release that it is based on. Update the
-`github.com/quic-go/quic-go` version in its `go.mod` to vX.Y.Z.
+`github.com/quic-go/quic-go` version in its `go.mod` to vX.Y.Z. After a sync with the master branch, it stays at
+the last release.
 
 The multipath tests of `integrationtests/self` (`multipath_test.go`, and `multipath_linux_test.go` using
 127.0.0.2) transfer data over two paths with packet loss, key updates, path abandonment and NAT rebinding. Also run
@@ -454,7 +481,7 @@ docker build -f interop/Dockerfile -t mp-quic-go-interop:latest .
 Add the implementation to the runner's `implementations_quic.json`:
 
 ```json
-"mp-quic-go": {"image": "mp-quic-go-interop:latest", "url": "https://github.com/qoke/mp-quic-go", "role": "both"}
+"mp-quic-go": {"image": "mp-quic-go-interop:latest", "url": "https://github.com/AeonDave/mp-quic-go", "role": "both"}
 ```
 
 Then run all test cases against the other implementations in both roles, and against upstream quic-go for
@@ -506,4 +533,4 @@ The targets are `FuzzFrames`, `FuzzHeaderParser` and `FuzzTransportParameters` (
 and `FuzzClientHelloTransportParameters` (`internal/handshake`), `FuzzFrameParser`, `FuzzHeaderParsing`,
 `FuzzCheckFieldSection` and `FuzzParsePriority` (`http3`), `FuzzFrameSorter` and `FuzzFindSNI` (root package), and
 `FuzzEncoder` (`qlogwriter/jsontext`). Commit the inputs of crashes found as regression tests (`testdata/fuzz`).
-[FUZZING.md](../FUZZING.md) describes the OSS-Fuzz setup of quic-go.
+[FUZZING.md](../FUZZING.md) describes the ClusterFuzzLite setup.

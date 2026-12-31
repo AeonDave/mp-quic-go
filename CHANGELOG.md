@@ -2,8 +2,18 @@
 
 ## Unreleased
 
-This version is based on [quic-go v0.67.0](https://github.com/quic-go/quic-go/releases/tag/v0.67.0). The quic-go
-release notes for v0.64.0 to v0.67.0 list all upstream changes. How they apply to the features of this module:
+This version is based on the master branch of quic-go at
+[20b2c26e](https://github.com/quic-go/quic-go/commit/20b2c26e) (2026-12-30), after
+[v0.67.0](https://github.com/quic-go/quic-go/releases/tag/v0.67.0). The IETF Multipath QUIC implementation is by
+Relihan Myburgh ([qoke](https://github.com/qoke)).
+
+- The module path is `github.com/AeonDave/mp-quic-go`. The entries of v0.2.0 to v0.3.0 describe releases of Relihan
+  Myburgh's fork, which used the module path `github.com/qoke/mp-quic-go`: replace the import paths.
+- IETF Multipath QUIC was published as [RFC 10069](https://datatracker.ietf.org/doc/html/rfc10069), which matches
+  draft-ietf-quic-multipath-21 on the wire.
+
+The quic-go release notes for v0.64.0 to v0.67.0 list the upstream changes up to v0.67.0. How they apply to the
+features of this module:
 
 - Reordering: quic-go adapts the loss detection thresholds when packets were declared lost, but are acknowledged
   later, and NewReno undoes the reduction of its congestion window. With IETF Multipath QUIC, this happens per path,
@@ -57,10 +67,79 @@ Incompatible changes from quic-go:
 
 - The zero value of `ConnectionID` is invalid, and is not equal to a zero-length connection ID. A
   `ConnectionIDGenerator` that returns it still selects a zero-length connection ID.
-- `http3.HTTPStreamer.HTTPStream` returns an error.
+- `http3.HTTPStreamer.HTTPStream` doesn't send the response header anymore: flush the `ResponseWriter` to send it.
+  Writes to the stream fail until then.
 - `DefaultConnectionTracer` of `http3/qlog` was removed: `DefaultConnectionTracer` of `qlog` also logs HTTP/3 events.
 - The qlog events and types changed, see the quic-go release notes.
 - `ConnectionState.GSO` was removed.
+
+### Changes from quic-go after v0.67.0
+
+Merged from the quic-go master branch up to 20b2c26e:
+
+- ACK Frequency: quic-go added the code that sends ACK_FREQUENCY and IMMEDIATE_ACK frames, and applies the values of
+  received ones. With IETF Multipath QUIC, this applies to every path. As in quic-go, the extension is not enabled yet.
+- The exponential backoff of the PTO is limited, on every path, and very large handshake and idle timeouts are clamped,
+  so that they don't overflow.
+- Without an RTT sample, the PTO includes max_ack_delay. Anti-deadlock probes are also sent while 0-RTT packets are in
+  flight. Reporting ECN-CE marks received on ACK-only packets isn't delayed anymore.
+- Streams that were received completely are delivered after the connection was closed or the stream was reset.
+- No RESET_STREAM frame is sent for 0-RTT streams after 0-RTT was rejected.
+- A CONNECTION_CLOSE frame is sent if a TLS callback returns a QUIC error of the peer. Errors of
+  `tls.Config.WrapSession` aren't sent to the client anymore.
+- A client sends its ClientHello if it contains Encrypted Client Hello, but no SNI. Before, it was never sent.
+- The read deadline of the connection is reset after a `Listener` was closed.
+- `TransportError` and `ErrTransportClosed` don't unwrap to a nil error anymore.
+- The limit of the received packet queue depends on the size of the socket's receive buffer.
+- Using an error code or an HTTP/3 setting larger than 2^62-1 panics.
+- `OOBCapablePacketConn` doesn't require `ReadMsgUDP` anymore.
+- HTTP/3: `Server.Close` doesn't hang if the connection context is canceled, a stream is reset if sending the response
+  trailers fails, and responses to HEAD requests without a body don't have `Content-Length: 0`.
+
+### Other changes
+
+PATH_CHALLENGE frames:
+
+- At most 100 PATH_CHALLENGE frames of a packet are answered, in a single packet. Before, every PATH_RESPONSE frame was
+  sent in its own datagram of 1200 bytes, so a peer could make the endpoint send many times the number of bytes it
+  sent. This is a deliberate deviation from section 8.2.2 of RFC 9000, see
+  [docs/COMPLIANCE.md](docs/COMPLIANCE.md#open-points).
+- With IETF Multipath QUIC, PATH_RESPONSE frames are delayed while the path is congestion limited. If too many of them
+  are queued for a path, the oldest ones are dropped.
+- PATH_CHALLENGE frames received on another path than the current one (RFC 9000 connection migration, the server's
+  preferred address, and other 4-tuples of a path of IETF Multipath QUIC) are not answered while the outstanding path
+  probe packets fill the congestion window. The PATH_CHALLENGE frames that the endpoint sends itself are not limited.
+
+Session tickets and 0-RTT:
+
+- The server rejects 0-RTT if the cipher suite or the application protocol (ALPN) differs from that of the connection
+  that the session ticket was issued on (section 4.2.10 of RFC 8446). Session tickets contain both.
+- Resuming a session without using 0-RTT doesn't use up the session ticket for 0-RTT anymore.
+- Session tickets issued for another QUIC version are not used for resumption if `tls.Config.GetConfigForClient`
+  returns a config without an `UnwrapSession` callback either. Before, only 0-RTT was rejected.
+
+IETF Multipath QUIC:
+
+- The connection was closed with an INTERNAL_ERROR if the acknowledgments for several paths filled a packet that a PING
+  frame was added to, and the process panicked if several paths failed at the same time while the send queue was full.
+- Packets that only contain acknowledgments are sent on the path they acknowledge packets on, unless it can't be used
+  or potentially failed. Before, the scheduler selected the path: if that path failed, the peer didn't receive the
+  acknowledgments for the other paths. Every path now sends a PING frame after 19 packets that only contain
+  acknowledgments, so that its failure is detected.
+- Controllers learn the RTT of a path when it becomes active, also those created by `NewMultipathScheduler`. Before,
+  `LowLatencyScheduler` and `MinRTTScheduler` might never have used a path, even if it had a much lower RTT.
+- The CONNECTION_CLOSE frame is sent on every path that can be used. Before, the peer didn't receive it if the path
+  that the last packet was received on had failed.
+- A `MultipathController` without any fields can be used by several connections. Before, multipath was disabled for all
+  connections but the first one, also if `Config.MultipathControllerFactory` returned a new controller for each of
+  them.
+- Handling a PATH_RETIRE_CONNECTION_ID frame uses less CPU time if many paths are used.
+
+Other fixes:
+
+- A client that dials an unspecified IP address (`0.0.0.0` or `::`) uses the loopback address on Windows, FreeBSD,
+  OpenBSD and AIX, where packets can't be sent to an unspecified address.
+- Calling `Conn.ConnectionState` while IETF Multipath QUIC was negotiated was a data race.
 
 ## v0.3.0 (2026-10-08)
 
@@ -576,7 +655,7 @@ The fixes backported to v0.2.0 (quic-go #5538, #5539 and #5642) are replaced by 
 
 ## v0.2.0 (2026-10-05)
 
-First release under the module path `github.com/qoke/mp-quic-go`. It is based on
+First release of Relihan Myburgh's fork, under the module path `github.com/qoke/mp-quic-go`. It is based on
 [mp-quic-go v0.1.3](https://github.com/AeonDave/mp-quic-go/tree/v0.1.3) by AeonDave,
 which is based on quic-go v0.58.0 with upstream changes up to early January 2026.
 

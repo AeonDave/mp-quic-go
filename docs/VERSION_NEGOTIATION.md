@@ -116,8 +116,9 @@ Session tickets and address validation tokens are specific to the QUIC version o
   therefore doesn't resume the session on the next connection starting with version 1. It resumes it on a
   connection starting with version 2.
 - If the `tls.Config` of a server has a `GetConfigForClient` callback, and the returned config has no
-  `UnwrapSession` callback, crypto/tls decrypts the session ticket with keys that the server can't access. For such
-  configs, a ticket of another version is still used for resumption, but 0-RTT is rejected.
+  `UnwrapSession` callback, the server decrypts the session ticket in the same way as crypto/tls: with the session
+  ticket keys of the returned config if they were set, and with those of the original config otherwise. For such configs,
+  a ticket of another version is not used for resumption either.
 
 ## Validation of the Version Information (downgrade prevention)
 

@@ -1,12 +1,12 @@
 # Multipath QUIC in mp-quic-go
 
 mp-quic-go implements Multipath QUIC as specified in
-[draft-ietf-quic-multipath-21](https://datatracker.ietf.org/doc/html/draft-ietf-quic-multipath-21).
-The draft is in the RFC Editor queue, and IANA registered its code points permanently.
+[RFC 10069](https://datatracker.ietf.org/doc/html/rfc10069), which matches draft-ietf-quic-multipath-21
+on the wire. IANA registered its code points permanently.
 This document describes how the extension is negotiated and used, the public API, and the decisions taken where
-the draft leaves a choice (SHOULD and MAY). For usage examples, see [MULTIPATH_EXAMPLES.md](MULTIPATH_EXAMPLES.md)
-and [example/multipath](../example/multipath). [COMPLIANCE.md](COMPLIANCE.md#draft-ietf-quic-multipath-21-multipath-extension-for-quic)
-maps every MUST statement of the draft to the code and the tests.
+the RFC leaves a choice (SHOULD and MAY). For usage examples, see [MULTIPATH_EXAMPLES.md](MULTIPATH_EXAMPLES.md)
+and [example/multipath](../example/multipath). [COMPLIANCE.md](COMPLIANCE.md#rfc-10069-managing-multiple-paths-for-a-quic-connection)
+maps every MUST statement of the RFC to the code and the tests.
 
 ## Negotiation
 
@@ -32,7 +32,7 @@ quic-go connection.
 
 - `initial_max_path_id` is `Config.MaxPaths - 1`. `MaxPaths` is the number of paths that can be in use at the same
   time, including the path of the handshake. It defaults to 3, and values above 64 are reduced to 64.
-- The extension needs connection IDs with a non-zero length on both sides (section 2.1 of the draft).
+- The extension needs connection IDs with a non-zero length on both sides (section 2.1 of RFC 10069).
   `quic.Dial` and `quic.DialAddr` use 4-byte connection IDs when a controller is configured. A connection that would
   use zero-length connection IDs doesn't advertise the extension.
 - A peer advertising a value above 2^32-1 causes a TRANSPORT_PARAMETER_ERROR, and a peer advertising the parameter
@@ -67,7 +67,7 @@ quic-go connection.
 ### Packet protection
 
 All paths use the 1-RTT keys of the connection. The nonce of a packet combines the path ID and the packet number
-(section 2.4 of the draft), so packet numbers can be reused on different paths without reusing a nonce.
+(section 2.4 of RFC 10069), so packet numbers can be reused on different paths without reusing a nonce.
 mp-quic-go creates an AEAD instance per path, from the IV XORed with the path ID, and keeps using the packet number
 as the per-packet part of the nonce. The nonce of path 0 is the nonce of RFC 9001. This works in FIPS 140-3 mode,
 see [FIPS140.md](../FIPS140.md).
@@ -75,7 +75,7 @@ see [FIPS140.md](../FIPS140.md).
 - The key phase is shared by all paths. The AEAD confidentiality and integrity limits count the packets of all
   paths.
 - After a key update was confirmed, the next key update waits for 3 times the largest PTO of all paths
-  (section 2.5 of the draft), unless the confidentiality limit requires it earlier.
+  (section 2.5 of RFC 10069), unless the confidentiality limit requires it earlier.
 - Receivers choose the keys of a packet per path. If a packet needs the previous keys although a packet with a lower
   packet number on the same path was decrypted with the current keys, the connection is closed with a
   KEY_UPDATE_ERROR (RFC 9001, section 6.4).
@@ -92,7 +92,7 @@ the packet info; `remote` nil means the server address of path 0), followed by `
   maximum, so the context passed to `Probe` should have a deadline. If `MaxPaths` paths are in use,
   `Probe` returns `quic.ErrTooManyPaths`, unless an abandoned path is about to be closed.
 - `PATH_CHALLENGE` frames are sent in datagrams of at least 1200 bytes, so validation also checks the path MTU
-  (section 3.1 of the draft). They are retransmitted with exponential backoff. If a path isn't validated within
+  (section 3.1 of RFC 10069). They are retransmitted with exponential backoff. If a path isn't validated within
   3 times the PTO (RFC 9000, section 8.2.4), it is abandoned with `PATH_UNSTABLE_OR_POOR`, or with `NO_CID_AVAILABLE_FOR_PATH` if the
   server never provided a connection ID for it.
 - The server creates the path when it receives the first packet that decrypts. It validates the client's address
@@ -101,7 +101,7 @@ the packet info; `remote` nil means the server address of path 0), followed by `
   on it.
 - If the server sent `disable_active_migration`, the client doesn't open paths to the server's handshake address:
   `AddPath` and `AddPathFromAddr` return an error. Paths to other addresses of the server, for example its preferred
-  address, are allowed (section 2.2 of the draft).
+  address, are allowed (section 2.2 of RFC 10069).
 
 ### Path status and scheduling
 
@@ -131,28 +131,31 @@ instead.
   packet from a new 4-tuple on a path, it validates that 4-tuple with a connection ID of the same path, and then
   moves the path to it. The congestion controller, RTT estimate and MTU discovery of that path start
   again, and so does ECN validation once the packets sent to the old 4-tuple had time to arrive or get lost. The server validates the previous 4-tuple as well (RFC 9000, section 9.3.3).
-- The client doesn't migrate individual paths: it opens a new path and abandons the old one (section 5.1 of the
-  draft). It discards packets on a path that come from another server address than the path's.
-- The exception is the server's preferred address (section 2.2 of the draft): the connection ID of the
+- The client doesn't migrate individual paths: it opens a new path and abandons the old one (section 5.1 of RFC
+  10069). It discards packets on a path that come from another server address than the path's.
+- The exception is the server's preferred address (section 2.2 of RFC 10069): the connection ID of the
   `preferred_address` transport parameter belongs to path 0, and path 0 migrates to the preferred address once the
   client validated it. The server doesn't validate the previous 4-tuple of path 0, and drops packets received on it.
   The paths of `MultipathAutoPaths` are opened once the validation completed. See
   [PREFERRED_ADDRESS.md](PREFERRED_ADDRESS.md).
 - After validating a new client address, the server sends a `NEW_TOKEN` frame. Tokens are valid for up to 4 of the
-  client addresses that the server validated on the connection (section 3.1.3 of the draft).
+  client addresses that the server validated on the connection (section 3.1.3 of RFC 10069).
 
 ### Closing the connection
 
-The closing and draining periods last 3 times the largest PTO of all paths. The `CONNECTION_CLOSE` frame is sent on
-the path that the last packet was received on. In the closing state, packets received on another path that can be
-used are answered with a `CONNECTION_CLOSE` on that path.
+The closing and draining periods last 3 times the largest PTO of all paths. The `CONNECTION_CLOSE` frame is sent once on
+every path that can be used, since one of them might have failed. In the closing state, packets received on a path that
+can be used are answered with a `CONNECTION_CLOSE` on that path.
 
 ## Loss recovery and congestion control
 
 - Every path has its own packet number space, RTT estimate, congestion controller (with pacing), loss detection,
   PTO and ECN validation (RFC 9002 applied per path). The limit on the number of tracked packets applies per path.
-- Once the extension is active, 1-RTT packets are acknowledged with `PATH_ACK` frames, for path 0 as well. They are
-  sent on the acknowledged path if it can be used, and on another path otherwise.
+- Once the extension is active, 1-RTT packets are acknowledged with `PATH_ACK` frames, for path 0 as well. If
+  there's nothing else to send, they are sent on the path they acknowledge packets on (the one with the lowest path ID,
+  if acknowledgments are due for several paths), or on another path if that path can't be used or potentially failed.
+  Otherwise, they are added to the next packet, on the path selected by the scheduler. A packet contains the
+  acknowledgments that are due for all paths.
 - `MultipathCongestionControlReno` (the default) uses an uncoupled controller per path: the Reno controller that
   quic-go uses for single-path connections, with slow start, an increase of one datagram per window in congestion
   avoidance, a multiplicative decrease of 0.7 (as in CUBIC), and pacing. If `Config.CongestionControl` selects Prague,
@@ -165,7 +168,7 @@ used are answered with a `CONNECTION_CLOSE` on that path.
 - Generic segmentation offload (GSO) is only used while a single path can be used.
 - A path is potentially failed if no acknowledgment arrived for a packet sent longer than
   `max(500ms, 4 x smoothed RTT)` ago. Data moves to the other paths. If all available paths potentially failed and a
-  backup path works, the endpoint signals the failed paths as backup paths (section 3.3 of the draft), and as
+  backup path works, the endpoint signals the failed paths as backup paths (section 3.3 of RFC 10069), and as
   available once they recover. While another path works, the outstanding packets of a potentially failed path are
   declared lost and retransmitted elsewhere.
 
@@ -188,8 +191,8 @@ A controller can implement these optional methods to be informed about the paths
 - `RegisterPath(PathInfo)` and `ValidatePath(PathID)`: a path became active (path 0 when the extension becomes
   active).
 - `RemovePath(PathID)`: a path was abandoned.
-- `UpdatePathState(PathID, PathStateUpdate)`: a path potentially failed or recovered, and its congestion state and
-  RTT changed.
+- `UpdatePathState(PathID, PathStateUpdate)`: a path became active (with the RTT measured when validating it), a path
+  potentially failed or recovered, and its congestion state and RTT changed.
 - `OnPacketSent(PathID, ByteCount)`, `OnPacketAcked(PathID)` and `OnPacketLost(PathID)`, or the methods of
   `MultipathObserver`, which receive a `PathEvent` per packet. Packet numbers are per path, so identify packets by
   path ID and packet number.
@@ -206,8 +209,8 @@ Built-in controllers:
 
 A controller keeps per-connection state, so `Config.MultipathController` is used by one connection at a time.
 If it is already in use, the built-in controllers are cloned (without their state), and multipath is disabled for
-other controllers. Servers should use `Config.MultipathControllerFactory`. `Conn.MultipathController()` returns the
-controller of a connection.
+other controllers. A controller without any fields has no state, and can be used by several connections. Servers should
+use `Config.MultipathControllerFactory`. `Conn.MultipathController()` returns the controller of a connection.
 
 Other API:
 
@@ -260,14 +263,14 @@ address uses `preferred` until it migrates to it, and `original` for packets tha
 
 ## Decisions for SHOULD and MAY statements
 
-The draft (and RFC 9000, RFC 9001 where the draft refers to them) leaves these choices to the implementation.
+RFC 10069 (and RFC 9000 and RFC 9001 where it refers to them) leaves these choices to the implementation.
 
 | Statement | Decision | Reason |
 |---|---|---|
 | Validation of a 4-tuple that was validated before (section 3.1) | Every new path is validated | One code path, and the validation also checks the path MTU |
 | Sending data on a path that is being validated (section 3.1.2) | Only probing frames, acknowledgments and path status frames | No data sent into a path that might not work; the server is limited by the anti-amplification limit anyway |
 | Use PATH_ACK and the PATH_* connection ID frames for path 0 (sections 2.3 and 3.2) | Followed once the extension is active | One format for all paths |
-| Wait 3 x the largest PTO between key updates (section 2.5) | Followed with multipath; single-path connections keep the behavior of quic-go | The draft's rule applies to multipath connections |
+| Wait 3 x the largest PTO between key updates (section 2.5) | Followed with multipath; single-path connections keep the behavior of quic-go | The rule of RFC 10069 applies to multipath connections |
 | Keep the state of an abandoned path for 3 PTOs (section 3.4) | 3 x the largest PTO, from the later of PATH_ABANDON sent and received | Paths can have very different RTTs |
 | Allocate path resources only after validation (section 7.1) | Partly: the packet number space, congestion controller and keys are created before, MTU discovery, ECN validation, scheduling and the controller notifications after validation | Validation packets need a packet number space; the number of paths is limited by `MaxPaths` |
 | Limited by the own maximum path ID (section 3.2.1) | `ErrTooManyPaths`; MAX_PATH_ID is only sent when a path was closed | `MaxPaths` is the resource limit chosen by the application |
@@ -276,11 +279,11 @@ The draft (and RFC 9000, RFC 9001 where the draft refers to them) leaves these c
 | Bundle path status with PATH_NEW_CONNECTION_ID or PATH_RESPONSE (section 3.3) | A status set before validation is sent with the validation frames | Saves a packet |
 | Ignore the peer's path status (section 3.3) | Backup status from either endpoint is honored | Backup is often chosen for cost reasons (metered links) |
 | Disable active migration and peer address validation (RFC 9000, section 18.2) | A server whose client opens a path to its handshake address anyway validates the path and uses it | Allowed by RFC 9000 |
-| Restart the minimum RTT when ACKs move to another path (section 5.4) | Not done | Informational in the draft |
-| Per-path keep-alives (section 5.9) | Not sent; the keep-alive of the connection uses any path | The draft doesn't recommend them |
+| Restart the minimum RTT when ACKs move to another path (section 5.4) | Not done | Informational in RFC 10069 |
+| Per-path keep-alives (section 5.9) | Not sent; the keep-alive of the connection uses any path | RFC 10069 doesn't recommend them |
 | Coupled congestion control (section 5.3) | Uncoupled Reno controllers by default, OLIA on request | Uncoupled control is what single-path QUIC does on every path |
 | Retransmission path (sections 5.6 and 5.7) | Lost frames go to the next packet on any path; PTO probes go on the path whose PTO expired; the reinjection policy can choose a path | RFC 9002 per path, with an optional policy |
-| Path MTU (section 5.8) | Discovered per path; DATAGRAM frames use the minimum | The draft's simple option |
+| Path MTU (section 5.8) | Discovered per path; DATAGRAM frames use the minimum | The simple option of RFC 10069 |
 | Delay PATH_RESPONSE without a connection ID for the path (section 3.1) | The server waits up to the validation timeout for a connection ID, then abandons the path with NO_CID_AVAILABLE_FOR_PATH | Bounded wait |
 | Abandon persistently failing paths | Not automatic; the scheduler avoids them and their status is signaled. Write errors on a path's socket abandon the path with PATH_UNSTABLE_OR_POOR if another path is usable | Leaves the decision to the application |
 | PATH_CIDS_BLOCKED when rotating connection IDs (section 3.2.1) | Only sent when opening a path is blocked | Rotation is opportunistic |
@@ -288,7 +291,7 @@ The draft (and RFC 9000, RFC 9001 where the draft refers to them) leaves these c
 | Signal backup when falling back to a backup path (section 3.3) | Followed, at most once per PTO and path | |
 | Probing frequency and one PATH_CHALLENGE per packet (RFC 9000, section 8.2.1) | Followed | |
 | Keep the connection ID when the peer's address changes (RFC 9000, section 9.5) | Not done: every 4-tuple of a path gets its own connection ID of that path | Avoids linking 4-tuples |
-| Use of the preferred address and the initial server address at the same time (section 2.2) | The client migrates path 0 to the preferred address before it opens paths automatically, so that they go to the preferred address | The draft doesn't let clients assume that both addresses can be used together |
+| Use of the preferred address and the initial server address at the same time (section 2.2) | The client migrates path 0 to the preferred address before it opens paths automatically, so that they go to the preferred address | RFC 10069 doesn't let clients assume that both addresses can be used together |
 
 ## Address advertisement (ADD_ADDRESS)
 
@@ -335,7 +338,7 @@ ADD_ADDRESS Frame {
 - Only clients open paths (section 9 of RFC 9000). A client can open paths to the addresses advertised by the server,
   with `Conn.AddPathFromAddr(nil, addr)`, or automatically with `Config.MultipathAutoPaths`: a path is opened from the
   local address of path 0 to every advertised address of the address family of the server's handshake address, within
-  `Config.MaxPaths`. `disable_active_migration` doesn't apply to these addresses (section 2.2 of the draft).
+  `Config.MaxPaths`. `disable_active_migration` doesn't apply to these addresses (section 2.2 of RFC 10069).
   A server only records the addresses advertised by the client.
 
 API:

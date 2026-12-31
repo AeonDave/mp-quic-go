@@ -1,7 +1,7 @@
 # Multipath interop tests with picoquic
 
 These tests run mp-quic-go against [picoquic](https://github.com/private-octopus/picoquic), which implements
-draft-ietf-quic-multipath (the code points of drafts 20 and 21 are the same), over real UDP on the loopback
+RFC 10069 (the code points are those of drafts 20 and 21 of draft-ietf-quic-multipath), over real UDP on the loopback
 interface. picoquicdemo runs in a Docker container that uses the host network, built from a pinned picoquic commit
 (see `Dockerfile`; picotls is fetched at the commit pinned by picoquic). The application protocol is HTTP/0.9
 (`hq-interop`): picoquicdemo's server answers a request for `/<n>` with `n` bytes, and so does the test server.
@@ -60,7 +60,7 @@ Observations on picoquic (not caused by mp-quic-go):
   now switches connection IDs once the handshake is confirmed, which avoids the delay.
 - picoquicdemo's server crashes (NULL dereference in `picoquic_create_packet_header`) when it receives a
   `PATH_CHALLENGE` on a path ID for which it has no connection ID of the client. This happens after the drop
-  described above, since the client's `PATH_NEW_CONNECTION_ID` frames were lost. Section 3.1 of the draft lets the
+  described above, since the client's `PATH_NEW_CONNECTION_ID` frames were lost. Section 3.1 of RFC 10069 lets the
   server delay its `PATH_RESPONSE` in this case. The tests open the second path after a first request was answered.
 - picoquicdemo's HTTP/0.9 server doesn't handle the callback for a received `OBSERVED_ADDRESS` frame
   (`picoquic_callback_path_address_observed`): it treats it as an unexpected event on stream 0, resets that stream
@@ -70,7 +70,7 @@ Observations on picoquic (not caused by mp-quic-go):
   of `-p <port>:<local port>`, and the server then listens on both ports. Without it, the port is 0, and mp-quic-go
   ignores the address.
 - picoquic only enables multipath if both endpoints sent `initial_max_path_id` with a value larger than 0, and
-  doesn't send the transport parameter with the value 0. The draft also enables the extension with the value 0
+  doesn't send the transport parameter with the value 0. RFC 10069 also enables the extension with the value 0
   (only path 0, section 2.1). mp-quic-go sends 0 if `Config.MaxPaths` is 1. A picoquic client (`-M`) then doesn't
   enable the extension, while an mp-quic-go server configured this way does: the server's first 1-RTT packet after
   the handshake carries `PATH_ACK` and `PATH_RETIRE_CONNECTION_ID` frames, and picoquic closes the connection with a

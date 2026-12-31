@@ -52,7 +52,7 @@ Every connection sends the `preferred_address` transport parameter with:
   not sent. If both are left out this way, the transport parameter is not sent.
 - a new connection ID with sequence number 1, and its stateless reset token. It counts towards the client's
   `active_connection_id_limit`: the server issues one connection ID less in NEW_CONNECTION_ID frames. With IETF
-  Multipath QUIC, it is a connection ID of path 0 (section 2.2 of draft-ietf-quic-multipath-21).
+  Multipath QUIC, it is a connection ID of path 0 (section 2.2 of RFC 10069).
 
 The connection then handles the packets received on the preferred address (section 9.6.2 of RFC 9000):
 
@@ -107,7 +107,7 @@ The client migrates to the server's preferred address if it can send to one of t
 
 The connection ID of the transport parameter is the connection ID with sequence number 1 of path 0, and path 0
 migrates to the preferred address: this is a migration of the path, which keeps its path ID and packet number space
-(section 2.2 of draft-ietf-quic-multipath-21).
+(section 2.2 of RFC 10069).
 
 - The client sends the PATH_CHALLENGE frames in path 0's packet number space. While it validates the preferred address,
   it accepts packets on path 0 from that address. After the migration, it still accepts packets from the server's
@@ -116,11 +116,11 @@ migrates to the preferred address: this is a migration of the path, which keeps 
   [MP_QUIC_README.md](MP_QUIC_README.md)). When path 0 migrates to the preferred address, the server doesn't validate
   the previous 4-tuple: packets received on path 0 on the original address are dropped. Other paths are not affected.
 - Clients can't assume that the original address and the preferred address can be used at the same time (section 2.2
-  of the draft). The client opens the paths of `Config.MultipathAutoPaths` once the validation of the preferred address
+  of RFC 10069). The client opens the paths of `Config.MultipathAutoPaths` once the validation of the preferred address
   completed, to the server address of path 0: the preferred address if the migration succeeded. Paths that the
   application adds with `Conn.AddPath` go to the server address of path 0 at the time they are created.
 - If the server sent `disable_active_migration`, paths to the preferred address can be opened at any time, and paths to
-  the handshake address never (section 2.2 of the draft).
+  the handshake address never (section 2.2 of RFC 10069).
 
 ## Decisions for SHOULD and MAY statements
 
