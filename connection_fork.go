@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
@@ -19,6 +21,92 @@ import (
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/quicvarint"
 )
+
+// connExtension is the state that this module adds to the Conn.
+type connExtension struct {
+	// Only set for the server: the length of the destination connection ID of the client's Initial packets
+	// that carry the ClientHello. After a Retry, this is the source connection ID of the Retry.
+	clientDestConnIDLen int
+	// The client's Chosen Version, i.e. the version of the client's first flight. It is never modified.
+	// Conn.version is the version in use: after compatible version negotiation (RFC 9368), the Negotiated Version.
+	chosenVersion protocol.Version
+	// Only set for the client: the versions that the client's first flight is compatible with,
+	// other than the Chosen Version. The server can switch to one of them (compatible version negotiation).
+	compatibleVersions []protocol.Version
+	// Only used by the client: is the Negotiated Version known?
+	knowsNegotiatedVersion bool
+
+	multipathController         MultipathController
+	multipathObserver           MultipathObserver
+	extensionFrameHandler       ExtensionFrameHandler
+	multipathDuplicationPolicy  *MultipathDuplicationPolicy
+	multipathReinjectionManager *MultipathReinjectionManager
+	// the paths that the next packets carrying retransmissions are sent on, see handlePendingReinjections
+	reinjectionPathQueue   []protocol.PathID
+	reinjectionQueueCounts map[protocol.PathID]int
+	// the local addresses that paths were opened from, see maybeOpenAutoPaths
+	autoPathsStarted bool
+	autoAddedPaths   map[string]bool
+	// the addresses advertised by the server that paths were opened to, see maybeOpenPathToAdvertisedAddr
+	autoAdvertisedPaths map[netip.AddrPort]bool
+	// the number of paths opened automatically, limited by Config.MaxPaths
+	autoPathsOpened int
+	// the controller set in the Config is used by this connection, and needs to be released when it's closed
+	releaseMultipathControllerOnClose bool
+	// passed to the multipath controller in the PathSelectionContext, set when IETF Multipath QUIC becomes active
+	pathCongestionFunc func(PathID) (ByteCount, ByteCount, bool)
+	// the local IP that the peer sends packets to on the primary path
+	primaryLocalIP net.IP
+	// The address that the peer used during the handshake.
+	// For the client, it is the server address the connection was dialed to.
+	peerHandshakeAddr net.Addr
+	// the Transport used for the handshake (client only)
+	handshakeTransport *Transport
+	// If the client dialed an unspecified IP address (e.g. 0.0.0.0 or ::), the operating system chooses the
+	// address that the packets are sent to, usually a loopback address. This is the source address of the first
+	// packet received from the server that was processed, see isKnownServerAddr0.
+	unspecifiedServerAddr net.Addr
+
+	// Did we advertise the initial_max_path_id transport parameter of IETF Multipath QUIC?
+	advertisedMultipath bool
+	// The state of IETF Multipath QUIC. Only set if both endpoints advertised the extension.
+	mp *multipathState
+	// Did we advertise the add_address transport parameter of the address advertisement extension?
+	advertisedAddAddress bool
+	// The state of the address advertisement extension. Only set if both endpoints advertised the extension,
+	// and IETF Multipath QUIC is used.
+	addrAdv *addressAdvertisement
+	// The address_discovery transport parameter we sent.
+	advertisedAddressDiscovery wire.AddressDiscoveryMode
+	// The state of QUIC Address Discovery. Only set if OBSERVED_ADDRESS frames are sent or received.
+	addrDisc *addressDiscovery
+	// errors that occurred when sending on the sendConn of a path of IETF Multipath QUIC
+	pathWriteErrorsMx sync.Mutex
+	pathWriteErrors   []pathWriteError
+	// The path that LocalAddr, RemoteAddr and ConnectionStats refer to: path 0, until path 0 was abandoned
+	// (IETF Multipath QUIC), or until the client switched to a new path (RFC 9000 connection migration).
+	// It is set when the run loop starts. They refer to c.conn and c.rttStats as long as it is nil.
+	primaryPath atomic.Pointer[primaryPath]
+	// the paths returned by Paths (IETF Multipath QUIC)
+	mpPaths atomic.Pointer[[]PathInfo]
+
+	// The preferred address sent by the server (section 9.6 of RFC 9000), nil if none was sent.
+	prefAddr *preferredAddrServer
+	// The client's migration to the server's preferred address, nil if the client doesn't migrate.
+	prefAddrMigration *preferredAddrMigration
+	// The client migrated to the server's preferred address.
+	migratedToPreferredAddr atomic.Bool
+
+	// connection IDs provided by the peer for all paths, path 0 is the connIDManager
+	peerConnIDs *pathConnIDManagers
+	// registers the peer's stateless reset tokens with the Transports that the connection receives packets on
+	resetTokenRunners *resetTokenRunners
+	// receiver is the pathReceiver for the Transport that the connection was dialed or accepted on.
+	receiver *pathReceiver
+	// When the connection started processing the packets taken from the queue of received packets, see ackTime.
+	// It is zero while processing packets that were queued because their keys weren't available yet.
+	processingStartTime monotime.Time
+}
 
 // useTicketFor0RTT returns the function that the server's crypto setup calls when a client uses a session ticket for
 // 0-RTT. Without a cache, 0-RTT is rejected.

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -147,6 +146,7 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	connExtension // the state added by this module
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.
 	handshakeDestConnID protocol.ConnectionID
@@ -155,98 +155,22 @@ type Conn struct {
 	retrySrcConnID protocol.ConnectionID // only set for the client (and if a Retry was performed)
 
 	srcConnIDLen int
-	// Only set for the server: the length of the destination connection ID of the client's Initial packets
-	// that carry the ClientHello. After a Retry, this is the source connection ID of the Retry.
-	clientDestConnIDLen int
 
 	perspective protocol.Perspective
-	// The version in use for the connection.
-	// After compatible version negotiation (RFC 9368), this is the Negotiated Version.
-	version protocol.Version
-	// The client's Chosen Version, i.e. the version of the client's first flight. It is never modified.
-	chosenVersion protocol.Version
-	// Only set for the client: the versions that the client's first flight is compatible with,
-	// other than the Chosen Version. The server can switch to one of them (compatible version negotiation).
-	compatibleVersions []protocol.Version
-	// Only used by the client: is the Negotiated Version known?
-	knowsNegotiatedVersion bool
-	config                 *Config
+	version     protocol.Version
+	config      *Config
 
 	conn      sendConn // only replaced on the run loop, under connStateMutex
 	sendQueue sender
-
-	multipathController         MultipathController
-	multipathObserver           MultipathObserver
-	extensionFrameHandler       ExtensionFrameHandler
-	multipathDuplicationPolicy  *MultipathDuplicationPolicy
-	multipathReinjectionManager *MultipathReinjectionManager
-	// the paths that the next packets carrying retransmissions are sent on, see handlePendingReinjections
-	reinjectionPathQueue   []protocol.PathID
-	reinjectionQueueCounts map[protocol.PathID]int
-	// the local addresses that paths were opened from, see maybeOpenAutoPaths
-	autoPathsStarted bool
-	autoAddedPaths   map[string]bool
-	// the addresses advertised by the server that paths were opened to, see maybeOpenPathToAdvertisedAddr
-	autoAdvertisedPaths map[netip.AddrPort]bool
-	// the number of paths opened automatically, limited by Config.MaxPaths
-	autoPathsOpened int
-	// the controller set in the Config is used by this connection, and needs to be released when it's closed
-	releaseMultipathControllerOnClose bool
-	// passed to the multipath controller in the PathSelectionContext, set when IETF Multipath QUIC becomes active
-	pathCongestionFunc func(PathID) (ByteCount, ByteCount, bool)
-	// the local IP that the peer sends packets to on the primary path
-	primaryLocalIP net.IP
-	// The address that the peer used during the handshake.
-	// For the client, it is the server address the connection was dialed to.
-	peerHandshakeAddr net.Addr
-	// the Transport used for the handshake (client only)
-	handshakeTransport *Transport
-	// If the client dialed an unspecified IP address (e.g. 0.0.0.0 or ::), the operating system chooses the
-	// address that the packets are sent to, usually a loopback address. This is the source address of the first
-	// packet received from the server that was processed, see isKnownServerAddr0.
-	unspecifiedServerAddr net.Addr
-
-	// Did we advertise the initial_max_path_id transport parameter of IETF Multipath QUIC?
-	advertisedMultipath bool
-	// The state of IETF Multipath QUIC. Only set if both endpoints advertised the extension.
-	mp *multipathState
-	// Did we advertise the add_address transport parameter of the address advertisement extension?
-	advertisedAddAddress bool
-	// The state of the address advertisement extension. Only set if both endpoints advertised the extension,
-	// and IETF Multipath QUIC is used.
-	addrAdv *addressAdvertisement
-	// The address_discovery transport parameter we sent.
-	advertisedAddressDiscovery wire.AddressDiscoveryMode
-	// The state of QUIC Address Discovery. Only set if OBSERVED_ADDRESS frames are sent or received.
-	addrDisc *addressDiscovery
-	// errors that occurred when sending on the sendConn of a path of IETF Multipath QUIC
-	pathWriteErrorsMx sync.Mutex
-	pathWriteErrors   []pathWriteError
-	// The path that LocalAddr, RemoteAddr and ConnectionStats refer to: path 0, until path 0 was abandoned
-	// (IETF Multipath QUIC), or until the client switched to a new path (RFC 9000 connection migration).
-	// It is set when the run loop starts. They refer to c.conn and c.rttStats as long as it is nil.
-	primaryPath atomic.Pointer[primaryPath]
-	// the paths returned by Paths (IETF Multipath QUIC)
-	mpPaths atomic.Pointer[[]PathInfo]
 
 	// lazily initialzed: most connections never migrate
 	pathManager         *pathManager
 	largestRcvdAppData  protocol.PacketNumber
 	pathManagerOutgoing atomic.Pointer[pathManagerOutgoing]
 
-	// The preferred address sent by the server (section 9.6 of RFC 9000), nil if none was sent.
-	prefAddr *preferredAddrServer
-	// The client's migration to the server's preferred address, nil if the client doesn't migrate.
-	prefAddrMigration *preferredAddrMigration
-	// The client migrated to the server's preferred address.
-	migratedToPreferredAddr atomic.Bool
-
 	streamsMap      *streamsMap
-	connIDManager   *connIDManager      // connection IDs provided by the peer for path 0
-	peerConnIDs     *pathConnIDManagers // connection IDs provided by the peer for all paths, path 0 is the connIDManager
+	connIDManager   *connIDManager
 	connIDGenerator *connIDGenerator
-	// registers the peer's stateless reset tokens with the Transports that the connection receives packets on
-	resetTokenRunners *resetTokenRunners
 
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
@@ -271,8 +195,6 @@ type Conn struct {
 	notifyReceivedPacket chan struct{}
 	sendingScheduled     chan struct{}
 	receivedPackets      receivedPacketQueue
-	// receiver is the pathReceiver for the Transport that the connection was dialed or accepted on.
-	receiver *pathReceiver
 
 	// closeChan is used to notify the run loop that it should terminate
 	closeChan chan struct{}
@@ -302,9 +224,6 @@ type Conn struct {
 	creationTime monotime.Time
 	// The idle timeout is set based on the max of the time we received the last packet...
 	lastPacketReceivedTime monotime.Time
-	// When the connection started processing the packets taken from the queue of received packets, see ackTime.
-	// It is zero while processing packets that were queued because their keys weren't available yet.
-	processingStartTime monotime.Time
 	// ... and the time we sent a new ack-eliciting packet after receiving a packet.
 	firstAckElicitingPacketAfterIdleSentTime monotime.Time
 	// pacingDeadline is the time when the next packet should be sent
@@ -379,13 +298,12 @@ var newConnection = func(
 		config:              conf,
 		handshakeDestConnID: destConnID,
 		srcConnIDLen:        srcConnID.Len(),
-		clientDestConnIDLen: clientDestConnID.Len(),
 		tokenGenerator:      tokenGenerator,
 		perspective:         protocol.PerspectiveServer,
 		qlogTrace:           qlogTrace,
 		logger:              logger,
 		version:             v,
-		chosenVersion:       v,
+		connExtension:       connExtension{chosenVersion: v, clientDestConnIDLen: clientDestConnID.Len()},
 	}
 	w := &wrappedConn{pathReceiver: pathReceiver{Conn: s}}
 	if qlogTrace != nil {
@@ -524,14 +442,13 @@ var newClientConnection = func(
 		origDestConnID:      destConnID,
 		handshakeDestConnID: destConnID,
 		srcConnIDLen:        srcConnID.Len(),
-		peerHandshakeAddr:   conn.RemoteAddr(),
 		perspective:         protocol.PerspectiveClient,
 		logID:               destConnID.String(),
 		logger:              logger,
 		qlogTrace:           qlogTrace,
 		versionNegotiated:   hasNegotiatedVersion,
 		version:             v,
-		chosenVersion:       v,
+		connExtension:       connExtension{chosenVersion: v, peerHandshakeAddr: conn.RemoteAddr()},
 	}
 	if tr, ok := runner.(*packetHandlerMap); ok {
 		s.handshakeTransport = (*Transport)(tr)

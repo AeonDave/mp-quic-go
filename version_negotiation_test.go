@@ -336,7 +336,11 @@ func TestConnectionAcceptsOtherVersion(t *testing.T) {
 	}
 
 	t.Run("server, before switching", func(t *testing.T) {
-		c := &Conn{perspective: protocol.PerspectiveServer, version: protocol.Version1, chosenVersion: protocol.Version1}
+		c := &Conn{
+			perspective:   protocol.PerspectiveServer,
+			version:       protocol.Version1,
+			connExtension: connExtension{chosenVersion: protocol.Version1},
+		}
 		for _, typ := range []protocol.PacketType{protocol.PacketTypeInitial, protocol.PacketTypeHandshake, protocol.PacketType0RTT} {
 			require.True(t, c.acceptsVersion(hdr(typ, protocol.Version1)))
 			require.False(t, c.acceptsVersion(hdr(typ, protocol.Version2)))
@@ -345,10 +349,12 @@ func TestConnectionAcceptsOtherVersion(t *testing.T) {
 
 	t.Run("client", func(t *testing.T) {
 		c := &Conn{
-			perspective:        protocol.PerspectiveClient,
-			version:            protocol.Version1,
-			chosenVersion:      protocol.Version1,
-			compatibleVersions: []protocol.Version{protocol.Version2},
+			perspective: protocol.PerspectiveClient,
+			version:     protocol.Version1,
+			connExtension: connExtension{
+				chosenVersion:      protocol.Version1,
+				compatibleVersions: []protocol.Version{protocol.Version2},
+			},
 		}
 		require.True(t, c.acceptsVersion(hdr(protocol.PacketTypeInitial, protocol.Version1)))
 		require.True(t, c.acceptsVersion(hdr(protocol.PacketTypeHandshake, protocol.Version1)))
