@@ -534,7 +534,7 @@ func (c *Conn) sendPreferredAddrProbe(connID protocol.ConnectionID, frames []ack
 		info = path.info
 	}
 	frames = c.observedAddrProbeFrame(frames, 0, rfc9000ObservationTuple(conn.LocalAddr(), m.addr))
-	probe, buf, err := c.packer.PackPathProbePacket(connID, frames, protocol.MinInitialPacketSize, c.version, 0)
+	probe, buf, err := c.packer.PackPathProbe(connID, frames, protocol.MinInitialPacketSize, c.version)
 	if err == errNothingToPack {
 		c.logger.Debugf("Not sending a path probe packet to the preferred address: frames too large.")
 		return nil

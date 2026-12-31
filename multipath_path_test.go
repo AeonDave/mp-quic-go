@@ -156,16 +156,16 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 			return tc.packPacket(pathID, frames, size, true), getTestPacketBuffer(size), nil
 		},
 	).AnyTimes()
-	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, error) {
+	tc.packer.EXPECT().AppendPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(pathID protocol.PathID, buf *udp.PacketBuffer, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, error) {
 			if tc.appendPacket == nil {
 				return shortHeaderPacket{}, errNothingToPack
 			}
 			return tc.appendPacket(buf, maxSize, pathID)
 		},
 	).AnyTimes()
-	tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ protocol.ByteCount, now monotime.Time, _ protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	tc.packer.EXPECT().PackAckOnlyPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(pathID protocol.PathID, _ protocol.ByteCount, now monotime.Time, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			if !tc.packAckOnly {
 				return shortHeaderPacket{}, nil, errNothingToPack
 			}
@@ -1387,8 +1387,8 @@ func TestMultipathPTOProbesOnExpiringPath(t *testing.T) {
 		require.Equal(t, ackhandler.SendAny, c.sentPacketHandler.SendModeForPath(0, monotime.Now()))
 
 		var probePaths []protocol.PathID
-		tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), false, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackPTOProbePacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), protocol.Version1).DoAndReturn(
+			func(pathID protocol.PathID, maxSize protocol.ByteCount, _, _ bool, _ monotime.Time, _ protocol.Version) (*coalescedPacket, error) {
 				probePaths = append(probePaths, pathID)
 				p := tc.packPacket(pathID, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, 100, false)
 				return &coalescedPacket{buffer: getTestPacketBuffer(100), shortHdrPacket: &p}, nil
@@ -1548,8 +1548,8 @@ func TestMultipathPathMTUDiscoveryAndECN(t *testing.T) {
 
 		// an MTU probe is sent on the path after 5 RTTs
 		var mtuProbePaths []protocol.PathID
-		tc.packer.EXPECT().PackMTUProbePacket(gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(ping ackhandler.Frame, size protocol.ByteCount, _ protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+		tc.packer.EXPECT().PackMTUProbePacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(pathID protocol.PathID, ping ackhandler.Frame, size protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				mtuProbePaths = append(mtuProbePaths, pathID)
 				p := tc.packPacket(pathID, []ackhandler.Frame{ping}, size, false)
 				p.IsPathMTUProbePacket = true
@@ -1617,8 +1617,8 @@ func TestMultipathConnectionCloseECN(t *testing.T) {
 		require.Equal(t, protocol.ECT0, c.sentPacketHandler.ECNMode(true))
 
 		connClose := func(pathID protocol.PathID) {
-			tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1, pathID).DoAndReturn(
-				func(*qerr.TransportError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error) {
+			tc.packer.EXPECT().PackConnectionCloseForPath(pathID, gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+				func(protocol.PathID, *qerr.TransportError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error) {
 					buf := udp.GetPacketBuffer()
 					buf.Data = append(buf.Data, []byte("connection close")...)
 					return &coalescedPacket{buffer: buf, shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID), Length: buf.Len()}}, nil

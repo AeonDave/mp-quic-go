@@ -45,18 +45,18 @@ func (m *MockPacker) EXPECT() *MockPackerMockRecorder {
 }
 
 // AppendPacket mocks base method.
-func (m *MockPacker) AppendPacket(arg0 *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, error) {
+func (m *MockPacker) AppendPacket(arg0 *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AppendPacket", arg0, maxPacketSize, now, v, pathID)
+	ret := m.ctrl.Call(m, "AppendPacket", arg0, maxPacketSize, now, v)
 	ret0, _ := ret[0].(shortHeaderPacket)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // AppendPacket indicates an expected call of AppendPacket.
-func (mr *MockPackerMockRecorder) AppendPacket(arg0, maxPacketSize, now, v, pathID any) *MockPackerAppendPacketCall {
+func (mr *MockPackerMockRecorder) AppendPacket(arg0, maxPacketSize, now, v any) *MockPackerAppendPacketCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AppendPacket", reflect.TypeOf((*MockPacker)(nil).AppendPacket), arg0, maxPacketSize, now, v, pathID)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AppendPacket", reflect.TypeOf((*MockPacker)(nil).AppendPacket), arg0, maxPacketSize, now, v)
 	return &MockPackerAppendPacketCall{Call: call}
 }
 
@@ -72,13 +72,52 @@ func (c *MockPackerAppendPacketCall) Return(arg0 shortHeaderPacket, arg1 error) 
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerAppendPacketCall) Do(f func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
+func (c *MockPackerAppendPacketCall) Do(f func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerAppendPacketCall) DoAndReturn(f func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
+func (c *MockPackerAppendPacketCall) DoAndReturn(f func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// AppendPacketForPath mocks base method.
+func (m *MockPacker) AppendPacketForPath(arg0 protocol.PathID, arg1 *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AppendPacketForPath", arg0, arg1, maxPacketSize, now, v)
+	ret0, _ := ret[0].(shortHeaderPacket)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AppendPacketForPath indicates an expected call of AppendPacketForPath.
+func (mr *MockPackerMockRecorder) AppendPacketForPath(arg0, arg1, maxPacketSize, now, v any) *MockPackerAppendPacketForPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AppendPacketForPath", reflect.TypeOf((*MockPacker)(nil).AppendPacketForPath), arg0, arg1, maxPacketSize, now, v)
+	return &MockPackerAppendPacketForPathCall{Call: call}
+}
+
+// MockPackerAppendPacketForPathCall wrap *gomock.Call
+type MockPackerAppendPacketForPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerAppendPacketForPathCall) Return(arg0 shortHeaderPacket, arg1 error) *MockPackerAppendPacketForPathCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerAppendPacketForPathCall) Do(f func(protocol.PathID, *udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, error)) *MockPackerAppendPacketForPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerAppendPacketForPathCall) DoAndReturn(f func(protocol.PathID, *udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, error)) *MockPackerAppendPacketForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -192,9 +231,9 @@ func (c *MockPackerEnableQUICBitGreasingCall) DoAndReturn(f func()) *MockPackerE
 }
 
 // PackAckOnlyPacket mocks base method.
-func (m *MockPacker) PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+func (m *MockPacker) PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackAckOnlyPacket", maxPacketSize, now, v, pathID)
+	ret := m.ctrl.Call(m, "PackAckOnlyPacket", maxPacketSize, now, v)
 	ret0, _ := ret[0].(shortHeaderPacket)
 	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
@@ -202,9 +241,9 @@ func (m *MockPacker) PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now mon
 }
 
 // PackAckOnlyPacket indicates an expected call of PackAckOnlyPacket.
-func (mr *MockPackerMockRecorder) PackAckOnlyPacket(maxPacketSize, now, v, pathID any) *MockPackerPackAckOnlyPacketCall {
+func (mr *MockPackerMockRecorder) PackAckOnlyPacket(maxPacketSize, now, v any) *MockPackerPackAckOnlyPacketCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackAckOnlyPacket", reflect.TypeOf((*MockPacker)(nil).PackAckOnlyPacket), maxPacketSize, now, v, pathID)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackAckOnlyPacket", reflect.TypeOf((*MockPacker)(nil).PackAckOnlyPacket), maxPacketSize, now, v)
 	return &MockPackerPackAckOnlyPacketCall{Call: call}
 }
 
@@ -220,30 +259,70 @@ func (c *MockPackerPackAckOnlyPacketCall) Return(arg0 shortHeaderPacket, arg1 *u
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackAckOnlyPacketCall) Do(f func(protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketCall {
+func (c *MockPackerPackAckOnlyPacketCall) Do(f func(protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackAckOnlyPacketCall) DoAndReturn(f func(protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketCall {
+func (c *MockPackerPackAckOnlyPacketCall) DoAndReturn(f func(protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// PackAckOnlyPacketForPath mocks base method.
+func (m *MockPacker) PackAckOnlyPacketForPath(arg0 protocol.PathID, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackAckOnlyPacketForPath", arg0, maxPacketSize, now, v)
+	ret0, _ := ret[0].(shortHeaderPacket)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// PackAckOnlyPacketForPath indicates an expected call of PackAckOnlyPacketForPath.
+func (mr *MockPackerMockRecorder) PackAckOnlyPacketForPath(arg0, maxPacketSize, now, v any) *MockPackerPackAckOnlyPacketForPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackAckOnlyPacketForPath", reflect.TypeOf((*MockPacker)(nil).PackAckOnlyPacketForPath), arg0, maxPacketSize, now, v)
+	return &MockPackerPackAckOnlyPacketForPathCall{Call: call}
+}
+
+// MockPackerPackAckOnlyPacketForPathCall wrap *gomock.Call
+type MockPackerPackAckOnlyPacketForPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerPackAckOnlyPacketForPathCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackAckOnlyPacketForPathCall {
+	c.Call = c.Call.Return(arg0, arg1, arg2)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerPackAckOnlyPacketForPathCall) Do(f func(protocol.PathID, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketForPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerPackAckOnlyPacketForPathCall) DoAndReturn(f func(protocol.PathID, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PackApplicationClose mocks base method.
-func (m *MockPacker) PackApplicationClose(arg0 *qerr.ApplicationError, arg1 protocol.ByteCount, arg2 protocol.Version, arg3 protocol.PathID) (*coalescedPacket, error) {
+func (m *MockPacker) PackApplicationClose(arg0 *qerr.ApplicationError, arg1 protocol.ByteCount, arg2 protocol.Version) (*coalescedPacket, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackApplicationClose", arg0, arg1, arg2, arg3)
+	ret := m.ctrl.Call(m, "PackApplicationClose", arg0, arg1, arg2)
 	ret0, _ := ret[0].(*coalescedPacket)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // PackApplicationClose indicates an expected call of PackApplicationClose.
-func (mr *MockPackerMockRecorder) PackApplicationClose(arg0, arg1, arg2, arg3 any) *MockPackerPackApplicationCloseCall {
+func (mr *MockPackerMockRecorder) PackApplicationClose(arg0, arg1, arg2 any) *MockPackerPackApplicationCloseCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackApplicationClose", reflect.TypeOf((*MockPacker)(nil).PackApplicationClose), arg0, arg1, arg2, arg3)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackApplicationClose", reflect.TypeOf((*MockPacker)(nil).PackApplicationClose), arg0, arg1, arg2)
 	return &MockPackerPackApplicationCloseCall{Call: call}
 }
 
@@ -259,30 +338,69 @@ func (c *MockPackerPackApplicationCloseCall) Return(arg0 *coalescedPacket, arg1 
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackApplicationCloseCall) Do(f func(*qerr.ApplicationError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackApplicationCloseCall {
+func (c *MockPackerPackApplicationCloseCall) Do(f func(*qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackApplicationCloseCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackApplicationCloseCall) DoAndReturn(f func(*qerr.ApplicationError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackApplicationCloseCall {
+func (c *MockPackerPackApplicationCloseCall) DoAndReturn(f func(*qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackApplicationCloseCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// PackApplicationCloseForPath mocks base method.
+func (m *MockPacker) PackApplicationCloseForPath(arg0 protocol.PathID, arg1 *qerr.ApplicationError, arg2 protocol.ByteCount, arg3 protocol.Version) (*coalescedPacket, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackApplicationCloseForPath", arg0, arg1, arg2, arg3)
+	ret0, _ := ret[0].(*coalescedPacket)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PackApplicationCloseForPath indicates an expected call of PackApplicationCloseForPath.
+func (mr *MockPackerMockRecorder) PackApplicationCloseForPath(arg0, arg1, arg2, arg3 any) *MockPackerPackApplicationCloseForPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackApplicationCloseForPath", reflect.TypeOf((*MockPacker)(nil).PackApplicationCloseForPath), arg0, arg1, arg2, arg3)
+	return &MockPackerPackApplicationCloseForPathCall{Call: call}
+}
+
+// MockPackerPackApplicationCloseForPathCall wrap *gomock.Call
+type MockPackerPackApplicationCloseForPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerPackApplicationCloseForPathCall) Return(arg0 *coalescedPacket, arg1 error) *MockPackerPackApplicationCloseForPathCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerPackApplicationCloseForPathCall) Do(f func(protocol.PathID, *qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackApplicationCloseForPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerPackApplicationCloseForPathCall) DoAndReturn(f func(protocol.PathID, *qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackApplicationCloseForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PackCoalescedPacket mocks base method.
-func (m *MockPacker) PackCoalescedPacket(onlyAck bool, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+func (m *MockPacker) PackCoalescedPacket(onlyAck bool, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (*coalescedPacket, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackCoalescedPacket", onlyAck, maxPacketSize, now, v, pathID)
+	ret := m.ctrl.Call(m, "PackCoalescedPacket", onlyAck, maxPacketSize, now, v)
 	ret0, _ := ret[0].(*coalescedPacket)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // PackCoalescedPacket indicates an expected call of PackCoalescedPacket.
-func (mr *MockPackerMockRecorder) PackCoalescedPacket(onlyAck, maxPacketSize, now, v, pathID any) *MockPackerPackCoalescedPacketCall {
+func (mr *MockPackerMockRecorder) PackCoalescedPacket(onlyAck, maxPacketSize, now, v any) *MockPackerPackCoalescedPacketCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackCoalescedPacket", reflect.TypeOf((*MockPacker)(nil).PackCoalescedPacket), onlyAck, maxPacketSize, now, v, pathID)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackCoalescedPacket", reflect.TypeOf((*MockPacker)(nil).PackCoalescedPacket), onlyAck, maxPacketSize, now, v)
 	return &MockPackerPackCoalescedPacketCall{Call: call}
 }
 
@@ -298,30 +416,30 @@ func (c *MockPackerPackCoalescedPacketCall) Return(arg0 *coalescedPacket, arg1 e
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackCoalescedPacketCall) Do(f func(bool, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackCoalescedPacketCall {
+func (c *MockPackerPackCoalescedPacketCall) Do(f func(bool, protocol.ByteCount, monotime.Time, protocol.Version) (*coalescedPacket, error)) *MockPackerPackCoalescedPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackCoalescedPacketCall) DoAndReturn(f func(bool, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackCoalescedPacketCall {
+func (c *MockPackerPackCoalescedPacketCall) DoAndReturn(f func(bool, protocol.ByteCount, monotime.Time, protocol.Version) (*coalescedPacket, error)) *MockPackerPackCoalescedPacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PackConnectionClose mocks base method.
-func (m *MockPacker) PackConnectionClose(arg0 *qerr.TransportError, arg1 protocol.ByteCount, arg2 protocol.Version, arg3 protocol.PathID) (*coalescedPacket, error) {
+func (m *MockPacker) PackConnectionClose(arg0 *qerr.TransportError, arg1 protocol.ByteCount, arg2 protocol.Version) (*coalescedPacket, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackConnectionClose", arg0, arg1, arg2, arg3)
+	ret := m.ctrl.Call(m, "PackConnectionClose", arg0, arg1, arg2)
 	ret0, _ := ret[0].(*coalescedPacket)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // PackConnectionClose indicates an expected call of PackConnectionClose.
-func (mr *MockPackerMockRecorder) PackConnectionClose(arg0, arg1, arg2, arg3 any) *MockPackerPackConnectionCloseCall {
+func (mr *MockPackerMockRecorder) PackConnectionClose(arg0, arg1, arg2 any) *MockPackerPackConnectionCloseCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackConnectionClose", reflect.TypeOf((*MockPacker)(nil).PackConnectionClose), arg0, arg1, arg2, arg3)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackConnectionClose", reflect.TypeOf((*MockPacker)(nil).PackConnectionClose), arg0, arg1, arg2)
 	return &MockPackerPackConnectionCloseCall{Call: call}
 }
 
@@ -337,21 +455,60 @@ func (c *MockPackerPackConnectionCloseCall) Return(arg0 *coalescedPacket, arg1 e
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackConnectionCloseCall) Do(f func(*qerr.TransportError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackConnectionCloseCall {
+func (c *MockPackerPackConnectionCloseCall) Do(f func(*qerr.TransportError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackConnectionCloseCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackConnectionCloseCall) DoAndReturn(f func(*qerr.TransportError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackConnectionCloseCall {
+func (c *MockPackerPackConnectionCloseCall) DoAndReturn(f func(*qerr.TransportError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackConnectionCloseCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// PackConnectionCloseForPath mocks base method.
+func (m *MockPacker) PackConnectionCloseForPath(arg0 protocol.PathID, arg1 *qerr.TransportError, arg2 protocol.ByteCount, arg3 protocol.Version) (*coalescedPacket, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackConnectionCloseForPath", arg0, arg1, arg2, arg3)
+	ret0, _ := ret[0].(*coalescedPacket)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PackConnectionCloseForPath indicates an expected call of PackConnectionCloseForPath.
+func (mr *MockPackerMockRecorder) PackConnectionCloseForPath(arg0, arg1, arg2, arg3 any) *MockPackerPackConnectionCloseForPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackConnectionCloseForPath", reflect.TypeOf((*MockPacker)(nil).PackConnectionCloseForPath), arg0, arg1, arg2, arg3)
+	return &MockPackerPackConnectionCloseForPathCall{Call: call}
+}
+
+// MockPackerPackConnectionCloseForPathCall wrap *gomock.Call
+type MockPackerPackConnectionCloseForPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerPackConnectionCloseForPathCall) Return(arg0 *coalescedPacket, arg1 error) *MockPackerPackConnectionCloseForPathCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerPackConnectionCloseForPathCall) Do(f func(protocol.PathID, *qerr.TransportError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackConnectionCloseForPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerPackConnectionCloseForPathCall) DoAndReturn(f func(protocol.PathID, *qerr.TransportError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)) *MockPackerPackConnectionCloseForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PackMTUProbePacket mocks base method.
-func (m *MockPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+func (m *MockPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackMTUProbePacket", ping, size, v, pathID)
+	ret := m.ctrl.Call(m, "PackMTUProbePacket", ping, size, v)
 	ret0, _ := ret[0].(shortHeaderPacket)
 	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
@@ -359,9 +516,9 @@ func (m *MockPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.Byt
 }
 
 // PackMTUProbePacket indicates an expected call of PackMTUProbePacket.
-func (mr *MockPackerMockRecorder) PackMTUProbePacket(ping, size, v, pathID any) *MockPackerPackMTUProbePacketCall {
+func (mr *MockPackerMockRecorder) PackMTUProbePacket(ping, size, v any) *MockPackerPackMTUProbePacketCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackMTUProbePacket", reflect.TypeOf((*MockPacker)(nil).PackMTUProbePacket), ping, size, v, pathID)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackMTUProbePacket", reflect.TypeOf((*MockPacker)(nil).PackMTUProbePacket), ping, size, v)
 	return &MockPackerPackMTUProbePacketCall{Call: call}
 }
 
@@ -377,13 +534,53 @@ func (c *MockPackerPackMTUProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackMTUProbePacketCall) Do(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketCall {
+func (c *MockPackerPackMTUProbePacketCall) Do(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackMTUProbePacketCall) DoAndReturn(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketCall {
+func (c *MockPackerPackMTUProbePacketCall) DoAndReturn(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// PackMTUProbePacketForPath mocks base method.
+func (m *MockPacker) PackMTUProbePacketForPath(arg0 protocol.PathID, ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackMTUProbePacketForPath", arg0, ping, size, v)
+	ret0, _ := ret[0].(shortHeaderPacket)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// PackMTUProbePacketForPath indicates an expected call of PackMTUProbePacketForPath.
+func (mr *MockPackerMockRecorder) PackMTUProbePacketForPath(arg0, ping, size, v any) *MockPackerPackMTUProbePacketForPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackMTUProbePacketForPath", reflect.TypeOf((*MockPacker)(nil).PackMTUProbePacketForPath), arg0, ping, size, v)
+	return &MockPackerPackMTUProbePacketForPathCall{Call: call}
+}
+
+// MockPackerPackMTUProbePacketForPathCall wrap *gomock.Call
+type MockPackerPackMTUProbePacketForPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerPackMTUProbePacketForPathCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackMTUProbePacketForPathCall {
+	c.Call = c.Call.Return(arg0, arg1, arg2)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerPackMTUProbePacketForPathCall) Do(f func(protocol.PathID, ackhandler.Frame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketForPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerPackMTUProbePacketForPathCall) DoAndReturn(f func(protocol.PathID, ackhandler.Frame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -429,18 +626,18 @@ func (c *MockPackerPackMultipathProbePacketCall) DoAndReturn(f func(protocol.Pat
 }
 
 // PackPTOProbePacket mocks base method.
-func (m *MockPacker) PackPTOProbePacket(arg0 protocol.EncryptionLevel, arg1 protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+func (m *MockPacker) PackPTOProbePacket(arg0 protocol.EncryptionLevel, arg1 protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version) (*coalescedPacket, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackPTOProbePacket", arg0, arg1, addPingIfEmpty, immediateAck, now, v, pathID)
+	ret := m.ctrl.Call(m, "PackPTOProbePacket", arg0, arg1, addPingIfEmpty, immediateAck, now, v)
 	ret0, _ := ret[0].(*coalescedPacket)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // PackPTOProbePacket indicates an expected call of PackPTOProbePacket.
-func (mr *MockPackerMockRecorder) PackPTOProbePacket(arg0, arg1, addPingIfEmpty, immediateAck, now, v, pathID any) *MockPackerPackPTOProbePacketCall {
+func (mr *MockPackerMockRecorder) PackPTOProbePacket(arg0, arg1, addPingIfEmpty, immediateAck, now, v any) *MockPackerPackPTOProbePacketCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackPTOProbePacket", reflect.TypeOf((*MockPacker)(nil).PackPTOProbePacket), arg0, arg1, addPingIfEmpty, immediateAck, now, v, pathID)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackPTOProbePacket", reflect.TypeOf((*MockPacker)(nil).PackPTOProbePacket), arg0, arg1, addPingIfEmpty, immediateAck, now, v)
 	return &MockPackerPackPTOProbePacketCall{Call: call}
 }
 
@@ -456,13 +653,52 @@ func (c *MockPackerPackPTOProbePacketCall) Return(arg0 *coalescedPacket, arg1 er
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackPTOProbePacketCall) Do(f func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackPTOProbePacketCall {
+func (c *MockPackerPackPTOProbePacketCall) Do(f func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version) (*coalescedPacket, error)) *MockPackerPackPTOProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackPTOProbePacketCall) DoAndReturn(f func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error)) *MockPackerPackPTOProbePacketCall {
+func (c *MockPackerPackPTOProbePacketCall) DoAndReturn(f func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version) (*coalescedPacket, error)) *MockPackerPackPTOProbePacketCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// PackPTOProbePacketForPath mocks base method.
+func (m *MockPacker) PackPTOProbePacketForPath(arg0 protocol.PathID, maxPacketSize protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version) (*coalescedPacket, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackPTOProbePacketForPath", arg0, maxPacketSize, addPingIfEmpty, immediateAck, now, v)
+	ret0, _ := ret[0].(*coalescedPacket)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PackPTOProbePacketForPath indicates an expected call of PackPTOProbePacketForPath.
+func (mr *MockPackerMockRecorder) PackPTOProbePacketForPath(arg0, maxPacketSize, addPingIfEmpty, immediateAck, now, v any) *MockPackerPackPTOProbePacketForPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackPTOProbePacketForPath", reflect.TypeOf((*MockPacker)(nil).PackPTOProbePacketForPath), arg0, maxPacketSize, addPingIfEmpty, immediateAck, now, v)
+	return &MockPackerPackPTOProbePacketForPathCall{Call: call}
+}
+
+// MockPackerPackPTOProbePacketForPathCall wrap *gomock.Call
+type MockPackerPackPTOProbePacketForPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerPackPTOProbePacketForPathCall) Return(arg0 *coalescedPacket, arg1 error) *MockPackerPackPTOProbePacketForPathCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerPackPTOProbePacketForPathCall) Do(f func(protocol.PathID, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version) (*coalescedPacket, error)) *MockPackerPackPTOProbePacketForPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerPackPTOProbePacketForPathCall) DoAndReturn(f func(protocol.PathID, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version) (*coalescedPacket, error)) *MockPackerPackPTOProbePacketForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -507,10 +743,50 @@ func (c *MockPackerPackPathPacketCall) DoAndReturn(f func(protocol.PathID, []ack
 	return c
 }
 
-// PackPathProbePacket mocks base method.
-func (m *MockPacker) PackPathProbePacket(arg0 protocol.ConnectionID, arg1 []ackhandler.Frame, maxPacketSize protocol.ByteCount, arg3 protocol.Version, arg4 protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+// PackPathProbe mocks base method.
+func (m *MockPacker) PackPathProbe(arg0 protocol.ConnectionID, arg1 []ackhandler.Frame, maxPacketSize protocol.ByteCount, arg3 protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackPathProbePacket", arg0, arg1, maxPacketSize, arg3, arg4)
+	ret := m.ctrl.Call(m, "PackPathProbe", arg0, arg1, maxPacketSize, arg3)
+	ret0, _ := ret[0].(shortHeaderPacket)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// PackPathProbe indicates an expected call of PackPathProbe.
+func (mr *MockPackerMockRecorder) PackPathProbe(arg0, arg1, maxPacketSize, arg3 any) *MockPackerPackPathProbeCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackPathProbe", reflect.TypeOf((*MockPacker)(nil).PackPathProbe), arg0, arg1, maxPacketSize, arg3)
+	return &MockPackerPackPathProbeCall{Call: call}
+}
+
+// MockPackerPackPathProbeCall wrap *gomock.Call
+type MockPackerPackPathProbeCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerPackPathProbeCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackPathProbeCall {
+	c.Call = c.Call.Return(arg0, arg1, arg2)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerPackPathProbeCall) Do(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbeCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerPackPathProbeCall) DoAndReturn(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbeCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// PackPathProbePacket mocks base method.
+func (m *MockPacker) PackPathProbePacket(arg0 protocol.ConnectionID, arg1 []ackhandler.Frame, arg2 protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackPathProbePacket", arg0, arg1, arg2)
 	ret0, _ := ret[0].(shortHeaderPacket)
 	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
@@ -518,9 +794,9 @@ func (m *MockPacker) PackPathProbePacket(arg0 protocol.ConnectionID, arg1 []ackh
 }
 
 // PackPathProbePacket indicates an expected call of PackPathProbePacket.
-func (mr *MockPackerMockRecorder) PackPathProbePacket(arg0, arg1, maxPacketSize, arg3, arg4 any) *MockPackerPackPathProbePacketCall {
+func (mr *MockPackerMockRecorder) PackPathProbePacket(arg0, arg1, arg2 any) *MockPackerPackPathProbePacketCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackPathProbePacket", reflect.TypeOf((*MockPacker)(nil).PackPathProbePacket), arg0, arg1, maxPacketSize, arg3, arg4)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackPathProbePacket", reflect.TypeOf((*MockPacker)(nil).PackPathProbePacket), arg0, arg1, arg2)
 	return &MockPackerPackPathProbePacketCall{Call: call}
 }
 
@@ -536,13 +812,13 @@ func (c *MockPackerPackPathProbePacketCall) Return(arg0 shortHeaderPacket, arg1 
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackPathProbePacketCall) Do(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbePacketCall {
+func (c *MockPackerPackPathProbePacketCall) Do(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackPathProbePacketCall) DoAndReturn(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbePacketCall {
+func (c *MockPackerPackPathProbePacketCall) DoAndReturn(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbePacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

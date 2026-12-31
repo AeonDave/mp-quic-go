@@ -419,8 +419,8 @@ func TestMultipathPrimaryPathAfterAbandoningPath0(t *testing.T) {
 		// the CONNECTION_CLOSE is sent on path 2
 		var closePath protocol.PathID
 		pathConn2.EXPECT().Write(gomock.Any(), uint16(0), gomock.Any())
-		tc.packer.EXPECT().PackApplicationClose(gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(_ *qerr.ApplicationError, _ protocol.ByteCount, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackApplicationCloseForPath(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(pathID protocol.PathID, _ *qerr.ApplicationError, _ protocol.ByteCount, _ protocol.Version) (*coalescedPacket, error) {
 				closePath = pathID
 				return &coalescedPacket{buffer: udp.GetPacketBuffer(), shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID)}}, nil
 			},
@@ -461,8 +461,8 @@ func TestMultipathConnectionClosePacketsForEveryPath(t *testing.T) {
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 2}, protocol.Encryption1RTT))
 		c.mp.lastRcvdPathID = 1
 
-		tc.packer.EXPECT().PackApplicationClose(gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(_ *qerr.ApplicationError, _ protocol.ByteCount, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackApplicationCloseForPath(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(pathID protocol.PathID, _ *qerr.ApplicationError, _ protocol.ByteCount, _ protocol.Version) (*coalescedPacket, error) {
 				buf := udp.GetPacketBuffer()
 				buf.Data = fmt.Appendf(buf.Data, "close on path %d", pathID)
 				return &coalescedPacket{buffer: buf, shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID)}}, nil

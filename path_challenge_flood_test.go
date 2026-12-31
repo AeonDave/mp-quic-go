@@ -255,8 +255,8 @@ func TestPathChallengeFloodFromOtherAddress(t *testing.T) {
 		// the client's address was validated during the handshake
 		c.sentPacketHandler.ReceivedPacket(protocol.EncryptionHandshake, monotime.Now())
 		var challenges, responses int
-		tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-			func(_ protocol.ConnectionID, frames []ackhandler.Frame, maxSize protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+		tc.packer.EXPECT().PackPathProbe(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(_ protocol.ConnectionID, frames []ackhandler.Frame, maxSize protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				var size protocol.ByteCount
 				for _, f := range frames {
 					size += f.Frame.Length(protocol.Version1)

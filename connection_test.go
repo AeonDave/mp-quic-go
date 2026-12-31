@@ -309,9 +309,9 @@ func testConnectionClose(t *testing.T, useApplicationClose bool, expectedErr err
 		b := udp.GetPacketBuffer()
 		b.Data = append(b.Data, []byte("connection close")...)
 		if useApplicationClose {
-			tc.packer.EXPECT().PackApplicationClose(expectedErr, gomock.Any(), protocol.Version1, gomock.Any()).Return(&coalescedPacket{buffer: b}, nil)
+			tc.packer.EXPECT().PackApplicationClose(expectedErr, gomock.Any(), protocol.Version1).Return(&coalescedPacket{buffer: b}, nil)
 		} else {
-			tc.packer.EXPECT().PackConnectionClose(expectedErr, gomock.Any(), protocol.Version1, gomock.Any()).Return(&coalescedPacket{buffer: b}, nil)
+			tc.packer.EXPECT().PackConnectionClose(expectedErr, gomock.Any(), protocol.Version1).Return(&coalescedPacket{buffer: b}, nil)
 		}
 		tc.sendConn.EXPECT().Write([]byte("connection close"), gomock.Any(), gomock.Any())
 		tc.connRunner.EXPECT().ReplaceWithClosed(gomock.Any(), gomock.Any(), 3*tc.conn.rttStats.PTO(true))
@@ -912,7 +912,7 @@ func testConnectionUnpackFailureFatal(t *testing.T, unpackErr error) error {
 
 	tc.connRunner.EXPECT().ReplaceWithClosed(gomock.Any(), gomock.Any(), gomock.Any())
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, unpackErr)
-	tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).Return(&coalescedPacket{buffer: udp.GetPacketBuffer()}, nil)
+	tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1).Return(&coalescedPacket{buffer: udp.GetPacketBuffer()}, nil)
 	errChan := make(chan error, 1)
 	go func() { errChan <- tc.conn.run() }()
 
@@ -1095,7 +1095,7 @@ func TestConnectionIdleTimeoutDuringHandshake(t *testing.T) {
 			false,
 			connectionOptTracer(&eventRecorder),
 		)
-		tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1).AnyTimes()
 		tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
 		start := monotime.Now()
 		errChan := make(chan error, 1)
@@ -1134,7 +1134,7 @@ func TestConnectionHandshakeIdleTimeout(t *testing.T) {
 			connectionOptTracer(&eventRecorder),
 			func(c *Conn) { c.creationTime = monotime.Now().Add(-20 * time.Second) },
 		)
-		tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1).AnyTimes()
 		tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
 		errChan := make(chan error, 1)
 		go func() { errChan <- tc.conn.run() }()
@@ -1480,7 +1480,7 @@ func TestConnectionHandshakeServer(t *testing.T) {
 		cs.EXPECT().SetHandshakeConfirmed(),
 		cs.EXPECT().GetSessionTicket().Return([]byte("session ticket"), nil),
 	)
-	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
+	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
 
 	errChan := make(chan error, 1)
 	go func() { errChan <- tc.conn.run() }()
@@ -1597,8 +1597,8 @@ func testConnectionHandshakeClient(t *testing.T, usePreferredAddress bool) {
 	gomock.InOrder(
 		cs.EXPECT().StartHandshake(gomock.Any()),
 		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventNoEvent}),
-		tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(b bool, bc protocol.ByteCount, t monotime.Time, v protocol.Version, _ protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(b bool, bc protocol.ByteCount, t monotime.Time, v protocol.Version) (*coalescedPacket, error) {
 				close(packedFirstPacket)
 				return &coalescedPacket{buffer: udp.GetPacketBuffer(), longHdrPackets: []*longHeaderPacket{{header: hdr}}}, nil
 			},
@@ -1614,7 +1614,7 @@ func testConnectionHandshakeClient(t *testing.T, usePreferredAddress bool) {
 		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventHandshakeComplete}),
 		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventNoEvent}),
 	)
-	tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).Return(nil, nil).AnyTimes()
+	tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1).Return(nil, nil).AnyTimes()
 	// The connection ID from the preferred_address transport parameter is used for migrating to the preferred
 	// address. Its stateless reset token is active.
 	if usePreferredAddress {
@@ -1647,28 +1647,28 @@ func testConnectionHandshakeClient(t *testing.T, usePreferredAddress bool) {
 	data, err = (&wire.HandshakeDoneFrame{}).Append(nil, protocol.Version1)
 	require.NoError(t, err)
 	done := make(chan struct{})
-	tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).Return(nil, nil).AnyTimes()
+	tc.packer.EXPECT().PackCoalescedPacket(false, gomock.Any(), gomock.Any(), protocol.Version1).Return(nil, nil).AnyTimes()
 	gomock.InOrder(
 		unpacker.EXPECT().UnpackLongHeader(gomock.Any(), gomock.Any()).Return(
 			&unpackedPacket{hdr: hdr, encryptionLevel: protocol.Encryption1RTT, data: data}, nil,
 		),
 		cs.EXPECT().DiscardInitialKeys(),
 		cs.EXPECT().SetHandshakeConfirmed(),
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, error) {
 				close(done)
 				return shortHeaderPacket{}, errNothingToPack
 			},
 		),
 	)
-	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
+	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
 	// Once the handshake is confirmed, the client validates the preferred address,
 	// using the connection ID from the preferred_address transport parameter.
 	probeSent := make(chan struct{})
 	if usePreferredAddress {
 		var probePN protocol.PacketNumber
-		tc.packer.EXPECT().PackPathProbePacket(preferredAddressConnID, gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-			func(_ protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+		tc.packer.EXPECT().PackPathProbe(preferredAddressConnID, gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(_ protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				require.IsType(t, &wire.PathChallengeFrame{}, frames[0].Frame)
 				// packet number 0 was used for the Handshake packet
 				probePN++
@@ -1751,8 +1751,8 @@ func testConnectionReceivePrioritization(t *testing.T, handshakeComplete bool, n
 	).Times(numPackets)
 	switch handshakeComplete {
 	case false:
-		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(b bool, bc protocol.ByteCount, t monotime.Time, v protocol.Version, _ protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(b bool, bc protocol.ByteCount, t monotime.Time, v protocol.Version) (*coalescedPacket, error) {
 				events = append(events, "pack")
 				if testDone {
 					close(done)
@@ -1761,8 +1761,8 @@ func testConnectionReceivePrioritization(t *testing.T, handshakeComplete bool, n
 			},
 		).AnyTimes()
 	case true:
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(b *udp.PacketBuffer, bc protocol.ByteCount, t monotime.Time, v protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(b *udp.PacketBuffer, bc protocol.ByteCount, t monotime.Time, v protocol.Version) (shortHeaderPacket, error) {
 				events = append(events, "pack")
 				if testDone {
 					close(done)
@@ -1878,7 +1878,7 @@ func TestConnectionPacketBuffering(t *testing.T) {
 		hdr3 := hdr1
 		hdr3.PacketNumber = 3
 		hdrs["packet3"] = &hdr3
-		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventReceived1RTTReadKeys})
 		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventNoEvent})
 
@@ -2067,15 +2067,15 @@ func TestConnectionPacketPacing(t *testing.T) {
 		)
 		sph.EXPECT().ECNMode(gomock.Any()).AnyTimes()
 		for i := range 3 {
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), Version1, gomock.Any()).DoAndReturn(
-				func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), Version1).DoAndReturn(
+				func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, error) {
 					buf.Data = append(buf.Data, []byte("packet"+strconv.Itoa(i+1))...)
 					return shortHeaderPacket{PacketNumber: protocol.PacketNumber(i + 1)}, nil
 				},
 			)
 		}
-		tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+		tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				buf := udp.GetPacketBuffer()
 				buf.Data = []byte("ack")
 				return shortHeaderPacket{PacketNumber: 1}, buf, nil
@@ -2170,7 +2170,7 @@ func TestConnectionPacingAndSendQueue(t *testing.T) {
 		sph.EXPECT().SendMode(gomock.Any()).Return(ackhandler.SendPacingLimited).AnyTimes()
 		sph.EXPECT().TimeUntilSend().Return(pacingDeadline).AnyTimes()
 		sph.EXPECT().ECNMode(gomock.Any()).Return(protocol.ECNNon).AnyTimes()
-		tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			shortHeaderPacket{}, nil, errNothingToPack,
 		)
 
@@ -2230,14 +2230,14 @@ func testConnectionIdleTimeout(t *testing.T, peerTimeout, expectedTimeout time.D
 		sph.EXPECT().SentPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
 		sph.EXPECT().ECNMode(gomock.Any()).AnyTimes()
 		var lastSendTime monotime.Time
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, error) {
 				buf.Data = append(buf.Data, []byte("foobar")...)
 				lastSendTime = monotime.Now()
 				return shortHeaderPacket{Frames: []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, Length: 6}, nil
 			},
 		)
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack)
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack)
 		tc.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), gomock.Any())
 		tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
 
@@ -2310,13 +2310,13 @@ func testConnectionKeepAlive(t *testing.T, enable, expectKeepAlive bool) {
 				return protocol.PacketNumber(1), protocol.PacketNumberLen1, protocol.KeyPhaseZero, []byte{0} /* PADDING */, nil
 			},
 		)
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack)
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack)
 
 		switch expectKeepAlive {
 		case true:
 			// record the time of the keep-alive is sent
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					packTime = monotime.Now()
 					close(done)
 					return shortHeaderPacket{}, errNothingToPack
@@ -2383,8 +2383,8 @@ func TestConnectionACKTimer(t *testing.T) {
 		var calls []any
 
 		for range 2 {
-			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buf *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, error) {
 					buf.Data = append(buf.Data, []byte("foobar")...)
 					times = append(times, monotime.Now())
 					rph := tc.receivedPacketHandler()
@@ -2402,8 +2402,8 @@ func TestConnectionACKTimer(t *testing.T) {
 					return shortHeaderPacket{Frames: []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, Length: 6}, nil
 				},
 			))
-			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, error) {
 					done <- struct{}{}
 					return shortHeaderPacket{}, errNothingToPack
 				},
@@ -2467,15 +2467,15 @@ func TestConnectionGSOBatch(t *testing.T) {
 			data := bytes.Repeat([]byte{byte(i)}, int(maxPacketSize))
 			expectedData = append(expectedData, data...)
 
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					buffer.Data = append(buffer.Data, data...)
 					return shortHeaderPacket{PacketNumber: protocol.PacketNumber(i)}, nil
 				},
 			)
 		}
 		done := make(chan struct{})
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack)
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack)
 		tc.sendConn.EXPECT().Write(expectedData, uint16(maxPacketSize), protocol.ECT1).DoAndReturn(
 			func([]byte, uint16, protocol.ECN) error { close(done); return nil },
 		)
@@ -2539,8 +2539,8 @@ func TestConnectionGSOBatchPacketSize(t *testing.T) {
 			}
 			expectedData = append(expectedData, data...)
 
-			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					buffer.Data = append(buffer.Data, data...)
 					return shortHeaderPacket{PacketNumber: protocol.PacketNumber(10 + i)}, nil
 				},
@@ -2549,15 +2549,15 @@ func TestConnectionGSOBatchPacketSize(t *testing.T) {
 		// The smaller (fourth) packet concluded this GSO batch, but the send loop will immediately start composing the next batch.
 		// We therefore send a "foobar", so we can check that we're actually generating two GSO batches.
 		calls = append(calls,
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					buffer.Data = append(buffer.Data, []byte("foobar")...)
 					return shortHeaderPacket{PacketNumber: protocol.PacketNumber(14)}, nil
 				},
 			),
 		)
 		calls = append(calls,
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack),
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack),
 		)
 		gomock.InOrder(calls...)
 
@@ -2623,8 +2623,8 @@ func TestConnectionGSOBatchECN(t *testing.T) {
 			data := bytes.Repeat([]byte{byte(i)}, int(maxPacketSize))
 			expectedData = append(expectedData, data...)
 
-			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			calls = append(calls, tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					buffer.Data = append(buffer.Data, data...)
 					if i == 2 {
 						ecnMode = protocol.ECNCE
@@ -2636,15 +2636,15 @@ func TestConnectionGSOBatchECN(t *testing.T) {
 		// The smaller (fourth) packet concluded this GSO batch, but the send loop will immediately start composing the next batch.
 		// We therefore send a "foobar", so we can check that we're actually generating two GSO batches.
 		calls = append(calls,
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					buffer.Data = append(buffer.Data, []byte("foobar")...)
 					return shortHeaderPacket{PacketNumber: protocol.PacketNumber(24)}, nil
 				},
 			),
 		)
 		calls = append(calls,
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack),
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack),
 		)
 		gomock.InOrder(calls...)
 
@@ -2722,8 +2722,8 @@ func testConnectionPTOProbePackets(t *testing.T, encLevel protocol.EncryptionLev
 		sph.EXPECT().QueueProbePacket(encLevel.PacketNumberSpace()).Return(false)
 		sph.EXPECT().SentPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
 
-		tc.packer.EXPECT().PackPTOProbePacket(encLevel, gomock.Any(), true, false, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackPTOProbePacket(encLevel, gomock.Any(), true, false, gomock.Any(), protocol.Version1).DoAndReturn(
+			func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version) (*coalescedPacket, error) {
 				return &coalescedPacket{
 					buffer:         udp.GetPacketBuffer(),
 					shortHdrPacket: &shortHeaderPacket{PacketNumber: 1},
@@ -2780,8 +2780,8 @@ func TestConnectionCongestionControl(t *testing.T) {
 		sph.EXPECT().SentPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2)
 		// Since we're already sending out packets, we don't expect any calls to PackAckOnlyPacket
 		for i := range 2 {
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(buffer *udp.PacketBuffer, count protocol.ByteCount, t monotime.Time, version protocol.Version) (shortHeaderPacket, error) {
 					buffer.Data = append(buffer.Data, []byte("foobar")...)
 					return shortHeaderPacket{PacketNumber: protocol.PacketNumber(i)}, nil
 				},
@@ -2807,8 +2807,8 @@ func TestConnectionCongestionControl(t *testing.T) {
 		// Now that we're congestion limited, we can only send an ack-only packet
 		done2 := make(chan struct{})
 		sph.EXPECT().SendMode(gomock.Any()).Return(ackhandler.SendAck)
-		tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+		tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				close(done2)
 				return shortHeaderPacket{}, nil, errNothingToPack
 			},
@@ -2882,7 +2882,7 @@ func testConnectionSendQueue(t *testing.T, enableGSO bool) {
 		sph.EXPECT().SentPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
 		sph.EXPECT().SendMode(gomock.Any()).Return(ackhandler.SendAny).AnyTimes()
 		sph.EXPECT().ECNMode(gomock.Any()).AnyTimes()
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			shortHeaderPacket{PacketNumber: protocol.PacketNumber(1)}, nil,
 		)
 		sender.EXPECT().Send(gomock.Any(), gomock.Any(), gomock.Any())
@@ -2903,8 +2903,8 @@ func testConnectionSendQueue(t *testing.T, enableGSO bool) {
 		// now make room in the send queue
 		sender.EXPECT().WouldBlock().AnyTimes()
 		unblocked := make(chan struct{})
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, error) {
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ *udp.PacketBuffer, _ protocol.ByteCount, _ monotime.Time, _ protocol.Version) (shortHeaderPacket, error) {
 				close(unblocked)
 				return shortHeaderPacket{}, errNothingToPack
 			},
@@ -2970,11 +2970,11 @@ func testConnectionSendQueueFreedBeforeCheck(t *testing.T, enableGSO bool) {
 		sph.EXPECT().SendMode(gomock.Any()).Return(ackhandler.SendAny).AnyTimes()
 		sph.EXPECT().ECNMode(gomock.Any()).AnyTimes()
 		sender.EXPECT().Send(gomock.Any(), gomock.Any(), gomock.Any())
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			shortHeaderPacket{PacketNumber: protocol.PacketNumber(1)}, nil,
 		)
 		// sending continues without another call to scheduleSending
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			shortHeaderPacket{}, errNothingToPack,
 		)
 
@@ -3022,7 +3022,7 @@ func TestConnectionVersionNegotiation(t *testing.T) {
 		// no CONNECTION_CLOSE is sent, even after sending the first Initial
 		tc.conn.sentFirstPacket = true
 
-		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 		tc.connRunner.EXPECT().Remove(gomock.Any())
 
 		errChan := make(chan error, 1)
@@ -3083,7 +3083,7 @@ func TestConnectionVersionNegotiationNoMatch(t *testing.T) {
 			connectionOptTracer(&eventRecorder),
 		)
 
-		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 		tc.connRunner.EXPECT().Remove(gomock.Any())
 
 		errChan := make(chan error, 1)
@@ -3354,7 +3354,7 @@ func testConnectionConnectionIDChanges(t *testing.T, sendRetry bool) {
 		newConnID := protocol.ParseConnectionID(b[:11])
 		newConnID2 := protocol.ParseConnectionID(b[11:20])
 
-		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 
 		errChan := make(chan error, 1)
 		go func() { errChan <- tc.conn.run() }()
@@ -3601,8 +3601,8 @@ func testConnectionPathValidation(t *testing.T, isNATRebinding, disableMTU, df b
 			unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 				protocol.PacketNumber(10), protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 			),
-			tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ protocol.ConnectionID, frames []ackhandler.Frame, maxSize protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+			tc.packer.EXPECT().PackPathProbe(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ protocol.ConnectionID, frames []ackhandler.Frame, maxSize protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 					require.Equal(t, protocol.ByteCount(protocol.MinInitialPacketSize), maxSize)
 					pathChallenge = frames[0].Frame.(*wire.PathChallengeFrame)
 					return shortHeaderPacket{IsPathProbePacket: true, Length: protocol.MinInitialPacketSize}, udp.GetPacketBuffer(), nil
@@ -3611,7 +3611,7 @@ func testConnectionPathValidation(t *testing.T, isNATRebinding, disableMTU, df b
 			tc.sendConn.EXPECT().WriteTo(gomock.Any(), newRemoteAddr, udp.PacketInfo{}).DoAndReturn(
 				func([]byte, net.Addr, udp.PacketInfo) error { close(probeSent); return nil },
 			),
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 				shortHeaderPacket{}, errNothingToPack,
 			),
 		)
@@ -3647,8 +3647,8 @@ func testConnectionPathValidation(t *testing.T, isNATRebinding, disableMTU, df b
 		var prevPathChallenge *wire.PathChallengeFrame
 		expectPrevPathValidation := func() []any {
 			return []any{
-				tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-					func(_ protocol.ConnectionID, frames []ackhandler.Frame, maxSize protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+				tc.packer.EXPECT().PackPathProbe(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+					func(_ protocol.ConnectionID, frames []ackhandler.Frame, maxSize protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 						require.Equal(t, protocol.ByteCount(protocol.MinInitialPacketSize), maxSize)
 						require.Len(t, frames, 1)
 						prevPathChallenge = frames[0].Frame.(*wire.PathChallengeFrame)
@@ -3667,7 +3667,7 @@ func testConnectionPathValidation(t *testing.T, isNATRebinding, disableMTU, df b
 			calls = append(calls, expectPrevPathValidation()...)
 		}
 		calls = append(calls,
-			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+			tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 				shortHeaderPacket{}, errNothingToPack,
 			).AnyTimes(),
 		)
@@ -3709,7 +3709,7 @@ func testConnectionPathValidation(t *testing.T, isNATRebinding, disableMTU, df b
 			}
 			calls = append(calls, expectPrevPathValidation()...)
 			calls = append(calls,
-				tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+				tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 					shortHeaderPacket{}, errNothingToPack,
 				).AnyTimes(),
 			)
@@ -3868,12 +3868,12 @@ func testConnectionMigration(t *testing.T, enabled bool) {
 	require.NoError(t, err)
 	require.NotNil(t, path)
 
-	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		shortHeaderPacket{}, errNothingToPack,
 	).AnyTimes()
 	packedProbe := make(chan struct{})
-	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ protocol.ConnectionID, _ []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(protocol.ConnectionID, []ackhandler.Frame, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			defer close(packedProbe)
 			return shortHeaderPacket{IsPathProbePacket: true}, udp.GetPacketBuffer(), nil
 		},

@@ -90,7 +90,7 @@ func (c *Conn) respondOnProbedPath(p receivedPacket, challenges []*wire.PathChal
 		c.logger.Debugf("Not answering PATH_CHALLENGE frames on path from %s: no connection ID available.", p.transport.conn.LocalAddr())
 		return true, nil
 	}
-	probe, buf, err := c.packer.PackPathProbePacket(connID, pathResponseFrames(challenges), protocol.MinInitialPacketSize, c.version, 0)
+	probe, buf, err := c.packer.PackPathProbe(connID, pathResponseFrames(challenges), protocol.MinInitialPacketSize, c.version)
 	if err != nil {
 		if err == errNothingToPack {
 			c.logger.Debugf("Not answering PATH_CHALLENGE frames on path from %s: frames too large.", p.transport.conn.LocalAddr())
@@ -217,7 +217,7 @@ func (c *Conn) sendPathProbe(
 	now monotime.Time,
 	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
 ) (_ protocol.ByteCount, ok bool, _ error) {
-	probe, buf, err := c.packer.PackPathProbePacket(connID, frames, min(budget, protocol.MinInitialPacketSize), c.version, 0)
+	probe, buf, err := c.packer.PackPathProbe(connID, frames, min(budget, protocol.MinInitialPacketSize), c.version)
 	if err != nil {
 		if err != errNothingToPack {
 			return 0, false, err
@@ -456,17 +456,26 @@ func (c *Conn) sentPacketAcks(p *shortHeaderPacket) (protocol.PacketNumber, []ac
 }
 
 // packConnectionClose packs a packet containing a CONNECTION_CLOSE frame for the error.
+// Without IETF Multipath QUIC, the path ID is 0.
 func (c *Conn) packConnectionClose(e error, maxPacketSize protocol.ByteCount, pathID protocol.PathID) (*coalescedPacket, error) {
-	if transportErr, ok := errors.AsType[*qerr.TransportError](e); ok {
-		return c.packer.PackConnectionClose(transportErr, maxPacketSize, c.version, pathID)
+	multipath := c.mp != nil && c.mp.active
+	transportErr, ok := errors.AsType[*qerr.TransportError](e)
+	if !ok {
+		if applicationErr, ok := errors.AsType[*qerr.ApplicationError](e); ok {
+			if multipath {
+				return c.packer.PackApplicationCloseForPath(pathID, applicationErr, maxPacketSize, c.version)
+			}
+			return c.packer.PackApplicationClose(applicationErr, maxPacketSize, c.version)
+		}
+		transportErr = &qerr.TransportError{
+			ErrorCode:    qerr.InternalError,
+			ErrorMessage: fmt.Sprintf("connection BUG: unspecified error type (msg: %s)", e.Error()),
+		}
 	}
-	if applicationErr, ok := errors.AsType[*qerr.ApplicationError](e); ok {
-		return c.packer.PackApplicationClose(applicationErr, maxPacketSize, c.version, pathID)
+	if multipath {
+		return c.packer.PackConnectionCloseForPath(pathID, transportErr, maxPacketSize, c.version)
 	}
-	return c.packer.PackConnectionClose(&qerr.TransportError{
-		ErrorCode:    qerr.InternalError,
-		ErrorMessage: fmt.Sprintf("connection BUG: unspecified error type (msg: %s)", e.Error()),
-	}, maxPacketSize, c.version, pathID)
+	return c.packer.PackConnectionClose(transportErr, maxPacketSize, c.version)
 }
 
 func (c *Conn) addPath(t *Transport) (*Path, error) {

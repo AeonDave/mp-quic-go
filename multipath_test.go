@@ -1412,10 +1412,10 @@ func TestMultipathPathAbandonOnlyPathClosesConnection(t *testing.T) {
 		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 		)
-		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
+		tc.packer.EXPECT().AppendPacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
 		var closeErr error
-		tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-			func(e *qerr.TransportError, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackConnectionCloseForPath(protocol.PathID(0), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(_ protocol.PathID, e *qerr.TransportError, _ protocol.ByteCount, _ protocol.Version) (*coalescedPacket, error) {
 				closeErr = e
 				b := udp.GetPacketBuffer()
 				b.Data = append(b.Data, []byte("connection close")...)

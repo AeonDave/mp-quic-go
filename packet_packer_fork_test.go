@@ -47,7 +47,7 @@ func TestPack0RTTPacketUsingChosenVersion(t *testing.T) {
 	cf := ackhandler.Frame{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}
 	tp.framer.EXPECT().HasData().Return(true)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{cf}, nil)
-	p, err := tp.packer.PackCoalescedPacket(false, 1250, monotime.Now(), protocol.Version2, 0)
+	p, err := tp.packer.PackCoalescedPacket(false, 1250, monotime.Now(), protocol.Version2)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.Len(t, p.longHdrPackets, 2)
@@ -71,12 +71,12 @@ func TestPack0RTTPacketUsingChosenVersion(t *testing.T) {
 func TestPackPacketNumberExhaustion(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.MaxPacketNumber, protocol.PacketNumberLen4)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.MaxPacketNumber, protocol.PacketNumberLen4)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), false)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, nil)
-	_, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
+	_, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.ErrorIs(t, err, errPacketNumbersExhausted)
 }
 
@@ -107,24 +107,24 @@ func TestPack1RTTPacketWithObservedAddress(t *testing.T) {
 	f := &wire.ObservedAddressFrame{SequenceNumber: 1, Address: netip.MustParseAddrPort("192.0.2.1:443")}
 	src := &testObservedAddressSource{frame: f}
 	tp.packer.EnableAddressDiscovery(src)
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
 	// an ACK is only added if one is queued, since the packet is sent anyway
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), false)
-	p, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false)
+	p, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Len(t, p.Frames, 1)
 	require.Equal(t, f, p.Frames[0].Frame)
 	require.Equal(t, 1, src.appends)
 
 	// nothing else to send
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), true)
-	_, err = tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true)
+	_, err = tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.ErrorIs(t, err, errNothingToPack)
 	require.Equal(t, 1, src.appends)
 }
@@ -145,7 +145,7 @@ func TestPack0RTTPacketWithoutObservedAddress(t *testing.T) {
 	cf := ackhandler.Frame{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}
 	tp.framer.EXPECT().HasData().Return(true)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{cf}, nil)
-	p, err := tp.packer.PackCoalescedPacket(false, protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
+	p, err := tp.packer.PackCoalescedPacket(false, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Len(t, p.longHdrPackets, 1)
 	require.Equal(t, protocol.PacketType0RTT, p.longHdrPackets[0].header.Type)
@@ -157,11 +157,11 @@ func TestPack0RTTPacketWithoutObservedAddress(t *testing.T) {
 func TestPackPathChallengeAndPathResponse(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), false)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false)
 	frames := []ackhandler.Frame{
 		{Frame: &wire.PathChallengeFrame{}},
 		{Frame: &wire.PathResponseFrame{}},
@@ -169,7 +169,7 @@ func TestPackPathChallengeAndPathResponse(t *testing.T) {
 	}
 	expectAppendFrames(tp.framer, frames, nil)
 	buffer := udp.GetPacketBuffer()
-	p, err := tp.packer.AppendPacket(buffer, protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
+	p, err := tp.packer.AppendPacket(buffer, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	// PATH_CHALLENGE and PATH_RESPONSE frames don't have a handler, so they won't be retransmitted.
 	// The order of the frames in the packet is random.
@@ -208,14 +208,14 @@ func packPathResponsePacket(t *testing.T, budget func(protocol.PathID) protocol.
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.packer.amplificationBudget = budget
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), false)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}}, nil)
 	buffer := udp.GetPacketBuffer()
-	p, err := tp.packer.AppendPacket(buffer, maxPacketSize, monotime.Now(), protocol.Version1, 0)
+	p, err := tp.packer.AppendPacket(buffer, maxPacketSize, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}}, p.Frames)
 	require.Equal(t, buffer.Len(), p.Length)
@@ -226,14 +226,14 @@ func packPathResponsePacket(t *testing.T, budget func(protocol.PathID) protocol.
 func TestPackNoPaddingWithoutPathResponse(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), false)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false)
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.DataBlockedFrame{MaximumData: 1337}}}, nil)
 	buffer := udp.GetPacketBuffer()
-	_, err := tp.packer.AppendPacket(buffer, protocol.MaxByteCount, monotime.Now(), protocol.Version1, 0)
+	_, err := tp.packer.AppendPacket(buffer, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Less(t, buffer.Len(), protocol.ByteCount(100))
 }
@@ -258,17 +258,17 @@ func packCoalescedPathResponsePacket(t *testing.T, budget protocol.ByteCount) []
 	tp.packer.amplificationBudget = func(protocol.PathID) protocol.ByteCount { return budget }
 	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
 	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x24))
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(nil, handshake.ErrKeysDropped)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionHandshake, gomock.Any(), false)
-	tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), false)
+	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false)
 	require.NoError(t, tp.cryptoStreamManager.Write(protocol.EncryptionHandshake, []byte("handshake")))
 	expectAppendFrames(tp.framer, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}}, nil)
-	p, err := tp.packer.PackCoalescedPacket(false, 1350, monotime.Now(), protocol.Version1, 0)
+	p, err := tp.packer.PackCoalescedPacket(false, 1350, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Len(t, p.longHdrPackets, 1)
 	require.NotNil(t, p.shortHdrPacket)
@@ -276,20 +276,60 @@ func packCoalescedPathResponsePacket(t *testing.T, budget protocol.ByteCount) []
 	return p.buffer.Data
 }
 
-func TestPackPathProbePacketTooLarge(t *testing.T) {
+func TestPackPathProbe(t *testing.T) {
+	t.Run("expanded to 1200 bytes", func(t *testing.T) {
+		testPackPathProbe(t, protocol.MaxByteCount, protocol.MinInitialPacketSize)
+	})
+	// The anti-amplification limit doesn't allow expanding the datagram to 1200 bytes (section 8.2.1 of RFC 9000).
+	t.Run("limited by the anti-amplification limit", func(t *testing.T) {
+		testPackPathProbe(t, 300, 300)
+	})
+}
+
+func testPackPathProbe(t *testing.T, maxPacketSize, expectedSize protocol.ByteCount) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43))
+
+	p, buf, err := tp.packer.PackPathProbe(
+		protocol.ParseConnectionID([]byte{1, 2, 3, 4}),
+		[]ackhandler.Frame{
+			{Frame: &wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}},
+			{Frame: &wire.PathResponseFrame{Data: [8]byte{8, 7, 6, 5, 4, 3, 2, 1}}},
+		},
+		maxPacketSize,
+		protocol.Version1,
+	)
+	require.NoError(t, err)
+	require.Equal(t, protocol.PacketNumber(0x43), p.PacketNumber)
+	require.Nil(t, p.Ack)
+	require.Empty(t, p.StreamFrames)
+	require.Len(t, p.Frames, 2)
+	// the frame order is randomized
+	frames := []wire.Frame{p.Frames[0].Frame, p.Frames[1].Frame}
+	require.Contains(t, frames, &wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}})
+	require.Contains(t, frames, &wire.PathResponseFrame{Data: [8]byte{8, 7, 6, 5, 4, 3, 2, 1}})
+	require.Len(t, buf.Data, int(expectedSize))
+	require.Equal(t, expectedSize, p.Length)
+	require.True(t, p.IsPathProbePacket)
+	require.False(t, p.IsPathMTUProbePacket)
+}
+
+func TestPackPathProbeTooLarge(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
+	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
 
 	// 1 byte for the first byte, 4 bytes for the connection ID, 2 bytes for the packet number,
 	// 9 bytes for the PATH_CHALLENGE frame, and 7 bytes for the AEAD overhead of the mock sealer
-	_, _, err := tp.packer.PackPathProbePacket(
+	_, _, err := tp.packer.PackPathProbe(
 		protocol.ParseConnectionID([]byte{1, 2, 3, 4}),
 		[]ackhandler.Frame{{Frame: &wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}}},
 		1+4+2+9+7-1,
 		protocol.Version1,
-		0,
 	)
 	require.ErrorIs(t, err, errNothingToPack)
 }
@@ -604,13 +644,13 @@ func packGoldenSinglePathPackets(t *testing.T, pers protocol.Perspective) []gold
 	if pers == protocol.PerspectiveClient {
 		framer.streamFrames = []ackhandler.StreamFrame{stream(0, 0, 50, true)}
 	}
-	p, err := packer.PackCoalescedPacket(false, maxPacketSize, now, v, 0)
+	p, err := packer.PackCoalescedPacket(false, maxPacketSize, now, v)
 	require.NoError(t, err)
 	add("initial", p.buffer.Data)
 
 	// Initial ACK-only packet
 	acks.acks[protocol.EncryptionInitial] = &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 5, Largest: 7}, {Smallest: 0, Largest: 3}}}
-	p, err = packer.PackCoalescedPacket(true, maxPacketSize, now, v, 0)
+	p, err = packer.PackCoalescedPacket(true, maxPacketSize, now, v)
 	require.NoError(t, err)
 	add("initial ack", p.buffer.Data)
 
@@ -624,11 +664,11 @@ func packGoldenSinglePathPackets(t *testing.T, pers protocol.Perspective) []gold
 	acks.acks[protocol.Encryption1RTT] = &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 0, Largest: 1}}, DelayTime: 2 * time.Millisecond}
 	framer.controlFrames = []ackhandler.Frame{{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}}
 	framer.streamFrames = []ackhandler.StreamFrame{stream(4, 100, 80, false)}
-	p, err = packer.PackCoalescedPacket(false, maxPacketSize, now, v, 0)
+	p, err = packer.PackCoalescedPacket(false, maxPacketSize, now, v)
 	require.NoError(t, err)
 	add("handshake and 1-RTT", p.buffer.Data)
 	handshakeStream.Write(bytes.Repeat([]byte{'h'}, 2300))
-	p, err = packer.PackCoalescedPacket(false, maxPacketSize, now, v, 0)
+	p, err = packer.PackCoalescedPacket(false, maxPacketSize, now, v)
 	require.NoError(t, err)
 	add("handshake", p.buffer.Data)
 	sealingManager.errs[protocol.EncryptionHandshake] = handshake.ErrKeysDropped
@@ -654,40 +694,40 @@ func packGoldenSinglePathPackets(t *testing.T, pers protocol.Perspective) []gold
 		{Frame: &wire.MaxStreamDataFrame{StreamID: 4, MaximumStreamData: 1000}},
 	}
 	framer.streamFrames = []ackhandler.StreamFrame{stream(0, 50, 100, true), stream(4, 180, 1100, false)}
-	_, err = packer.AppendPacket(buf, maxPacketSize, now, v, 0)
+	_, err = packer.AppendPacket(buf, maxPacketSize, now, v)
 	require.NoError(t, err)
-	_, err = packer.AppendPacket(buf, maxPacketSize, now, v, 0)
+	_, err = packer.AppendPacket(buf, maxPacketSize, now, v)
 	require.NoError(t, err)
 	add("1-RTT", buf.Data)
 
 	acks.acks[protocol.Encryption1RTT] = &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 0, Largest: 30}}}
-	_, buf, err = packer.PackAckOnlyPacket(maxPacketSize, now, v, 0)
+	_, buf, err = packer.PackAckOnlyPacket(maxPacketSize, now, v)
 	require.NoError(t, err)
 	add("1-RTT ack", buf.Data)
 
-	p, err = packer.PackPTOProbePacket(protocol.Encryption1RTT, maxPacketSize, true, false, now, v, 0)
+	p, err = packer.PackPTOProbePacket(protocol.Encryption1RTT, maxPacketSize, true, false, now, v)
 	require.NoError(t, err)
 	add("1-RTT probe", p.buffer.Data)
 
-	_, buf, err = packer.PackMTUProbePacket(ackhandler.Frame{Frame: &wire.PingFrame{}}, 1400, v, 0)
+	_, buf, err = packer.PackMTUProbePacket(ackhandler.Frame{Frame: &wire.PingFrame{}}, 1400, v)
 	require.NoError(t, err)
 	add("MTU probe", buf.Data)
 
-	_, buf, err = packer.PackPathProbePacket(
-		protocol.ParseConnectionID([]byte{5, 5, 5, 5}),
-		[]ackhandler.Frame{{Frame: &wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}}},
-		protocol.MinInitialPacketSize,
-		v,
-		0,
-	)
+	pathProbeConnID := protocol.ParseConnectionID([]byte{5, 5, 5, 5})
+	pathProbeFrames := []ackhandler.Frame{{Frame: &wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}}}
+	if pers == protocol.PerspectiveClient {
+		_, buf, err = packer.PackPathProbePacket(pathProbeConnID, pathProbeFrames, v)
+	} else {
+		_, buf, err = packer.PackPathProbe(pathProbeConnID, pathProbeFrames, protocol.MinInitialPacketSize, v)
+	}
 	require.NoError(t, err)
 	add("path probe", buf.Data)
 
-	p, err = packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.ProtocolViolation, ErrorMessage: "violation"}, maxPacketSize, v, 0)
+	p, err = packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.ProtocolViolation, ErrorMessage: "violation"}, maxPacketSize, v)
 	require.NoError(t, err)
 	add("CONNECTION_CLOSE", p.buffer.Data)
 
-	p, err = packer.PackApplicationClose(&qerr.ApplicationError{ErrorCode: 0x42, ErrorMessage: "bye"}, maxPacketSize, v, 0)
+	p, err = packer.PackApplicationClose(&qerr.ApplicationError{ErrorCode: 0x42, ErrorMessage: "bye"}, maxPacketSize, v)
 	require.NoError(t, err)
 	add("application CONNECTION_CLOSE", p.buffer.Data)
 	return packets
@@ -695,12 +735,16 @@ func packGoldenSinglePathPackets(t *testing.T, pers protocol.Perspective) []gold
 
 // multipathAckFrameSource returns the PATH_ACK frames queued for every path once.
 type multipathAckFrameSource struct {
-	acks map[protocol.PathID]*wire.AckFrame
+	acks         map[protocol.PathID]*wire.AckFrame
+	handshakeAck *wire.AckFrame // for the Handshake packet number space
 }
 
 func (s *multipathAckFrameSource) GetAckFrame(encLevel protocol.EncryptionLevel, now monotime.Time, onlyIfQueued bool) *wire.AckFrame {
 	if encLevel == protocol.Encryption1RTT {
 		return s.GetAckFrameForPath(0, now, onlyIfQueued)
+	}
+	if encLevel == protocol.EncryptionHandshake {
+		return s.handshakeAck
 	}
 	return nil
 }
@@ -901,7 +945,7 @@ func TestPackMultipathPacket(t *testing.T) {
 	tp.framer.controlFrames = []ackhandler.Frame{{Frame: &wire.MaxDataFrame{MaximumData: 1000}}}
 
 	buf := udp.GetPacketBuffer()
-	p, err := tp.packer.AppendPacket(buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, 2)
+	p, err := tp.packer.AppendPacketForPath(2, buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), p.PathID)
 	require.Equal(t, protocol.PacketNumber(0x300), p.PacketNumber)
@@ -923,7 +967,7 @@ func TestPackMultipathPacket(t *testing.T) {
 	// The extension uses the nonce of RFC 9001 for path 0.
 	tp.framer.controlFrames = []ackhandler.Frame{{Frame: &wire.PingFrame{}}}
 	buf = udp.GetPacketBuffer()
-	p, err = tp.packer.AppendPacket(buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, 0)
+	p, err = tp.packer.AppendPacket(buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Zero(t, p.PathID)
 	require.Equal(t, protocol.PacketNumber(0x100), p.PacketNumber)
@@ -937,11 +981,153 @@ func TestPackMultipathPacket(t *testing.T) {
 	require.Equal(t, append([]byte{0}, appendFrames(t, &wire.PingFrame{})...), payload)
 }
 
+// Packing a packet for a path must not have an effect on the path of the packets packed afterwards,
+// no matter if the packet could be packed.
+func TestPathPackerCursorDoesNotLeak(t *testing.T) {
+	const maxSize = protocol.MaxPacketBufferSize
+	v := protocol.Version1
+	now := monotime.Now()
+	ping := ackhandler.Frame{Frame: &wire.PingFrame{}}
+	calls := []struct {
+		name string
+		pack func(*packetPacker, protocol.PathID, protocol.ByteCount) error
+	}{
+		{"AppendPacketForPath", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, err := p.AppendPacketForPath(id, udp.GetPacketBuffer(), size, now, v)
+			return err
+		}},
+		{"PackAckOnlyPacketForPath", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, _, err := p.PackAckOnlyPacketForPath(id, size, now, v)
+			return err
+		}},
+		{"PackPTOProbePacketForPath", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, err := p.PackPTOProbePacketForPath(id, size, true, true, now, v)
+			return err
+		}},
+		{"PackMTUProbePacketForPath", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, _, err := p.PackMTUProbePacketForPath(id, ping, size, v)
+			return err
+		}},
+		{"PackConnectionCloseForPath", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, err := p.PackConnectionCloseForPath(id, &qerr.TransportError{ErrorCode: qerr.NoViablePathError}, size, v)
+			return err
+		}},
+		{"PackApplicationCloseForPath", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, err := p.PackApplicationCloseForPath(id, &qerr.ApplicationError{ErrorCode: 42}, size, v)
+			return err
+		}},
+		{"PackMultipathProbePacket", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, _, err := p.PackMultipathProbePacket(id, multipathTestDestConnIDs[id], []ackhandler.Frame{ping}, size, 0, now, v)
+			return err
+		}},
+		{"PackPathPacket", func(p *packetPacker, id protocol.PathID, size protocol.ByteCount) error {
+			_, _, err := p.PackPathPacket(id, []ackhandler.Frame{ping}, nil, size, v)
+			return err
+		}},
+	}
+	outcomes := []struct {
+		name    string
+		prepare func(*multipathTestPacker)
+		pathID  protocol.PathID
+		size    protocol.ByteCount
+	}{
+		{name: "success", pathID: 1, size: maxSize},
+		{name: "nothing to pack", pathID: 1, size: maxSize, prepare: func(tp *multipathTestPacker) {
+			clear(tp.acks.acks)
+			tp.framer.controlFrames = nil
+		}},
+		{name: "no connection ID", pathID: 3, size: maxSize},
+		{name: "packet numbers exhausted", pathID: 1, size: maxSize, prepare: func(tp *multipathTestPacker) {
+			tp.pnManager.next[1] = protocol.MaxPacketNumber
+		}},
+		{name: "no keys", pathID: 1, size: maxSize, prepare: func(tp *multipathTestPacker) {
+			tp.sealingManager.errs[protocol.Encryption1RTT] = handshake.ErrKeysNotYetAvailable
+		}},
+	}
+	for _, call := range calls {
+		for _, outcome := range outcomes {
+			t.Run(call.name+", "+outcome.name, func(t *testing.T) {
+				tp := newMultipathTestPacker(t)
+				ack := func(id protocol.PathID) *wire.AckFrame {
+					return &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 2}}, PathID: id, HasPathID: true}
+				}
+				tp.acks.acks[1] = ack(1)
+				tp.acks.acks[2] = ack(2)
+				tp.framer.controlFrames = []ackhandler.Frame{{Frame: &wire.MaxDataFrame{MaximumData: 1000}}}
+				if outcome.prepare != nil {
+					outcome.prepare(tp)
+				}
+				err := call.pack(tp.packer, outcome.pathID, outcome.size)
+				if outcome.name == "success" {
+					require.NoError(t, err)
+				}
+				delete(tp.sealingManager.errs, protocol.Encryption1RTT)
+				clear(tp.acks.acks)
+
+				check := func(p shortHeaderPacket, data []byte, expectedPN protocol.PacketNumber) {
+					t.Helper()
+					require.Zero(t, p.PathID)
+					require.Equal(t, ack(0), p.Ack)
+					require.Empty(t, p.ExtraAcks)
+					require.Equal(t, multipathTestDestConnIDs[0], p.DestConnID)
+					require.Equal(t, expectedPN, p.PacketNumber)
+					pn, payload := openGoldenShortHeaderPacket(t, tp.sealer, data, 4, 0)
+					require.Equal(t, expectedPN, pn)
+					require.True(t, bytes.HasPrefix(payload, appendFrames(t, ack(0))))
+				}
+				tp.acks.acks[0] = ack(0)
+				buf := udp.GetPacketBuffer()
+				p, err := tp.packer.AppendPacket(buf, maxSize, now, v)
+				require.NoError(t, err)
+				check(p, buf.Data, 0x100)
+
+				_ = call.pack(tp.packer, outcome.pathID, outcome.size)
+				clear(tp.acks.acks)
+				tp.acks.acks[0] = ack(0)
+				cp, err := tp.packer.PackCoalescedPacket(true, maxSize, now, v)
+				require.NoError(t, err)
+				check(*cp.shortHdrPacket, cp.buffer.Data, 0x101)
+			})
+		}
+	}
+}
+
+// The PATH_ACK frames for other paths are only contained in the 1-RTT packet of a coalesced packet.
+func TestPackMultipathCoalescedPacketExtraAcks(t *testing.T) {
+	tp := newMultipathTestPacker(t)
+	handshakeSealer := newGoldenSealer(t, 2)
+	tp.sealingManager.sealers[protocol.EncryptionHandshake] = handshakeSealer
+	delete(tp.sealingManager.errs, protocol.EncryptionHandshake)
+	handshakeData := bytes.Repeat([]byte{'h'}, 100)
+	tp.packer.cryptoStreamManager.handshakeStream.Write(handshakeData)
+	handshakeAck := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 3, Largest: 5}}}
+	tp.acks.handshakeAck = handshakeAck
+	ack1 := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 0, Largest: 20}}, PathID: 1, HasPathID: true}
+	tp.acks.acks[1] = ack1
+
+	p, err := tp.packer.PackCoalescedPacket(false, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
+	require.NoError(t, err)
+	require.Len(t, p.longHdrPackets, 1)
+	require.Equal(t, handshakeAck, p.longHdrPackets[0].ack)
+	hdr, data, rest, err := wire.ParsePacket(p.buffer.Data)
+	require.NoError(t, err)
+	_, payload := openGoldenLongHeaderPacket(t, handshakeSealer, hdr, data)
+	require.Equal(t, appendFrames(t, handshakeAck, &wire.CryptoFrame{Data: handshakeData}), payload)
+
+	require.NotNil(t, p.shortHdrPacket)
+	require.Nil(t, p.shortHdrPacket.Ack)
+	require.Equal(t, []*wire.AckFrame{ack1}, p.shortHdrPacket.ExtraAcks)
+	_, payload = openGoldenShortHeaderPacket(t, tp.sealer, rest, 4, 0)
+	require.Equal(t, appendFrames(t, ack1), payload)
+}
+
 // The 1-RTT packet of a coalesced packet uses the packet number space of the path.
 func TestPackMultipathCoalescedPacket(t *testing.T) {
 	tp := newMultipathTestPacker(t)
 	tp.framer.controlFrames = []ackhandler.Frame{{Frame: &wire.MaxDataFrame{MaximumData: 1000}}}
-	p, err := tp.packer.PackCoalescedPacket(false, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, 1)
+	// The connection only packs coalesced packets for path 0, so there is no method that takes a path.
+	tp.packer.selectPath(1)
+	p, err := tp.packer.PackCoalescedPacket(false, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Empty(t, p.longHdrPackets)
 	require.NotNil(t, p.shortHdrPacket)
@@ -958,7 +1144,9 @@ func TestPackMultipathPathProbePacket(t *testing.T) {
 	tp := newMultipathTestPacker(t)
 	connID := protocol.ParseConnectionID([]byte{5, 5, 5, 5})
 	challenge := &wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
-	p, buf, err := tp.packer.PackPathProbePacket(connID, []ackhandler.Frame{{Frame: challenge}}, protocol.MinInitialPacketSize, protocol.Version1, 1)
+	// Path 0 is the only path that is probed using these packets, so there is no method that takes a path.
+	tp.packer.selectPath(1)
+	p, buf, err := tp.packer.PackPathProbe(connID, []ackhandler.Frame{{Frame: challenge}}, protocol.MinInitialPacketSize, protocol.Version1)
 	require.NoError(t, err)
 	require.True(t, p.IsPathProbePacket)
 	require.Equal(t, uint64(1), p.PathID)
@@ -997,14 +1185,14 @@ func TestPackMultipathPacketAckSplit(t *testing.T) {
 				buf := udp.GetPacketBuffer()
 				var err error
 				if onlyAck {
-					p, buf, err = tp.packer.PackAckOnlyPacket(protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, 1)
+					p, buf, err = tp.packer.PackAckOnlyPacketForPath(1, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 					if len(tc.acks) == 0 {
 						require.ErrorIs(t, err, errNothingToPack)
 						return
 					}
 				} else {
 					tp.framer.controlFrames = []ackhandler.Frame{{Frame: &wire.MaxDataFrame{MaximumData: 1000}}}
-					p, err = tp.packer.AppendPacket(buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, 1)
+					p, err = tp.packer.AppendPacketForPath(1, buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 				}
 				require.NoError(t, err)
 				require.Equal(t, tc.own, p.Ack)
@@ -1034,7 +1222,7 @@ func TestPackMultipathPacketExtraAcksDontFit(t *testing.T) {
 	ack1 := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 3, Largest: 4}}, PathID: 1, HasPathID: true}
 	tp.acks.acks = map[protocol.PathID]*wire.AckFrame{0: ack0, 1: ack1}
 	// The packet only has space for a single PATH_ACK frame.
-	p, buf, err := tp.packer.PackAckOnlyPacket(40, monotime.Now(), protocol.Version1, 0)
+	p, buf, err := tp.packer.PackAckOnlyPacket(40, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.LessOrEqual(t, buf.Len(), protocol.ByteCount(40))
 	require.Equal(t, ack0, p.Ack)
@@ -1043,7 +1231,7 @@ func TestPackMultipathPacketExtraAcksDontFit(t *testing.T) {
 	require.Contains(t, tp.acks.acks, protocol.PathID(1))
 
 	// An ACK-only packet contains the PATH_ACK frames of all paths.
-	p, buf, err = tp.packer.PackAckOnlyPacket(protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, 2)
+	p, buf, err = tp.packer.PackAckOnlyPacketForPath(2, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Nil(t, p.Ack)
 	require.Equal(t, []*wire.AckFrame{ack1}, p.ExtraAcks)
@@ -1068,7 +1256,7 @@ func TestPackMultipathAckOnlyPacketPing(t *testing.T) {
 		for _, a := range acks {
 			tp.acks.acks[a.PathID] = a
 		}
-		p, buf, err := tp.packer.PackAckOnlyPacket(maxSize, monotime.Now(), protocol.Version1, pathID)
+		p, buf, err := tp.packer.PackAckOnlyPacketForPath(pathID, maxSize, monotime.Now(), protocol.Version1)
 		require.NoError(t, err)
 		require.LessOrEqual(t, buf.Len(), protocol.ByteCount(maxSize))
 		return p
@@ -1096,7 +1284,7 @@ func TestPackMultipathAckOnlyPacketPing(t *testing.T) {
 
 func TestPackMultipathConnectionClose(t *testing.T) {
 	tp := newMultipathTestPacker(t)
-	p, err := tp.packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1, 1)
+	p, err := tp.packer.PackConnectionCloseForPath(1, &qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1)
 	require.NoError(t, err)
 	require.Empty(t, p.longHdrPackets)
 	require.NotNil(t, p.shortHdrPacket)
@@ -1119,7 +1307,7 @@ func TestPackMultipathConnectionCloseCoalesced(t *testing.T) {
 	delete(tp.sealingManager.errs, protocol.EncryptionHandshake)
 	tp.pnManager.longHeader[protocol.PacketNumberSpaceHandshake] = 0x10
 
-	p, err := tp.packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1, 1)
+	p, err := tp.packer.PackConnectionCloseForPath(1, &qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1)
 	require.NoError(t, err)
 	connClose := appendFrames(t, &wire.ConnectionCloseFrame{ErrorCode: uint64(qerr.NoViablePathError)})
 
@@ -1230,7 +1418,7 @@ func TestPackMultipathProbePacket(t *testing.T) {
 func TestPackMultipathPTOProbePacketWithImmediateAck(t *testing.T) {
 	for pathID := range protocol.PathID(2) {
 		tp := newMultipathTestPacker(t)
-		p, err := tp.packer.PackPTOProbePacket(protocol.Encryption1RTT, protocol.MaxPacketBufferSize, true, true, monotime.Now(), protocol.Version1, pathID)
+		p, err := tp.packer.PackPTOProbePacketForPath(pathID, protocol.MaxPacketBufferSize, true, true, monotime.Now(), protocol.Version1)
 		require.NoError(t, err)
 		require.NotNil(t, p.shortHdrPacket)
 		require.Equal(t, uint64(pathID), p.shortHdrPacket.PathID)
@@ -1249,7 +1437,7 @@ func TestPackPTOProbePacketWithPathResponse(t *testing.T) {
 	tp := newMultipathTestPacker(t)
 	response := ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}
 	tp.framer.controlFrames = []ackhandler.Frame{response}
-	p, err := tp.packer.PackPTOProbePacket(protocol.Encryption1RTT, protocol.MaxPacketBufferSize, true, false, monotime.Now(), protocol.Version1, 0)
+	p, err := tp.packer.PackPTOProbePacket(protocol.Encryption1RTT, protocol.MaxPacketBufferSize, true, false, monotime.Now(), protocol.Version1)
 	require.NoError(t, err)
 	require.Contains(t, p.shortHdrPacket.Frames, response)
 	require.Equal(t, protocol.ByteCount(protocol.MinInitialPacketSize), p.buffer.Len())
@@ -1262,13 +1450,13 @@ func TestPackMultipathPacketWithoutConnectionID(t *testing.T) {
 	const pathID protocol.PathID = 3
 	require.NotContains(t, multipathTestDestConnIDs, pathID)
 
-	_, err := tp.packer.AppendPacket(udp.GetPacketBuffer(), protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1, pathID)
+	_, err := tp.packer.AppendPacketForPath(pathID, udp.GetPacketBuffer(), protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 	require.EqualError(t, err, "no connection ID available for path 3")
-	_, err = tp.packer.PackPTOProbePacket(protocol.Encryption1RTT, protocol.MaxPacketBufferSize, true, false, monotime.Now(), protocol.Version1, pathID)
+	_, err = tp.packer.PackPTOProbePacketForPath(pathID, protocol.MaxPacketBufferSize, true, false, monotime.Now(), protocol.Version1)
 	require.EqualError(t, err, "no connection ID available for path 3")
-	_, _, err = tp.packer.PackMTUProbePacket(ackhandler.Frame{Frame: &wire.PingFrame{}}, 1300, protocol.Version1, pathID)
+	_, _, err = tp.packer.PackMTUProbePacketForPath(pathID, ackhandler.Frame{Frame: &wire.PingFrame{}}, 1300, protocol.Version1)
 	require.EqualError(t, err, "no connection ID available for path 3")
-	_, err = tp.packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1, pathID)
+	_, err = tp.packer.PackConnectionCloseForPath(pathID, &qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1)
 	require.EqualError(t, err, "no connection ID available for path 3")
 	// no packet number was consumed
 	require.NotContains(t, tp.pnManager.next, pathID)
@@ -1320,10 +1508,10 @@ func TestPackPathPacket(t *testing.T) {
 func TestPackGreasedQUICBit(t *testing.T) {
 	t.Run("short header", func(t *testing.T) {
 		testPackGreasedQUICBit(t, func(t *testing.T, tp *testPacketPacker) []byte {
-			tp.ackFramer.EXPECT().GetAckFrameForPath(protocol.PathID(0), gomock.Any(), true).Return(
+			tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true).Return(
 				&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}},
 			)
-			_, buffer, err := tp.packer.PackAckOnlyPacket(1300, monotime.Now(), protocol.Version1, 0)
+			_, buffer, err := tp.packer.PackAckOnlyPacket(1300, monotime.Now(), protocol.Version1)
 			require.NoError(t, err)
 			require.False(t, wire.IsLongHeaderPacket(buffer.Data[0]))
 			return buffer.Data
@@ -1334,7 +1522,7 @@ func TestPackGreasedQUICBit(t *testing.T) {
 			tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true).Return(
 				&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}},
 			)
-			p, err := tp.packer.PackCoalescedPacket(true, 1300, monotime.Now(), protocol.Version1, 0)
+			p, err := tp.packer.PackCoalescedPacket(true, 1300, monotime.Now(), protocol.Version1)
 			require.NoError(t, err)
 			require.Len(t, p.longHdrPackets, 1)
 			require.True(t, wire.IsLongHeaderPacket(p.buffer.Data[0]))
@@ -1366,8 +1554,6 @@ func testPackGreasedQUICBit(t *testing.T, pack func(*testing.T, *testPacketPacke
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(sealer, nil).AnyTimes()
 	tp.pnManager.EXPECT().PeekPacketNumber(gomock.Any()).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2).AnyTimes()
 	tp.pnManager.EXPECT().PopPacketNumber(gomock.Any()).Return(protocol.PacketNumber(0x42)).AnyTimes()
-	tp.pnManager.EXPECT().PeekPacketNumberForPath(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2).AnyTimes()
-	tp.pnManager.EXPECT().PopPacketNumberForPath(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(0x42)).AnyTimes()
 
 	// without greasing, the QUIC Bit is always set
 	for range 100 {

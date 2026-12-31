@@ -3294,7 +3294,7 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 					0,
 					rfc9000ObservationTuple(tr.conn.LocalAddr(), c.conn.RemoteAddr()),
 				)
-				probe, buf, err := c.packer.PackPathProbePacket(connID, frames, protocol.MinInitialPacketSize, c.version, 0)
+				probe, buf, err := c.packer.PackPathProbePacket(connID, frames, c.version)
 				if err != nil {
 					return err
 				}
@@ -3321,7 +3321,7 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 	// MTU probe packets per connection.
 	if c.handshakeConfirmed && c.mtuDiscoverer != nil && c.mtuDiscoverer.ShouldSendProbe(now) {
 		ping, size := c.mtuDiscoverer.GetPing(now)
-		p, buf, err := c.packer.PackMTUProbePacket(ping, size, c.version, 0)
+		p, buf, err := c.packer.PackMTUProbePacket(ping, size, c.version)
 		if err != nil {
 			return err
 		}
@@ -3338,7 +3338,7 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		c.framer.QueueMaxData()
 	}
 	if !c.handshakeConfirmed {
-		packet, err := c.packer.PackCoalescedPacket(false, c.maxPacketSize(), now, c.version, 0)
+		packet, err := c.packer.PackCoalescedPacket(false, c.maxPacketSize(), now, c.version)
 		if err != nil || packet == nil {
 			return err
 		}
@@ -3376,7 +3376,7 @@ func (c *Conn) sendPacketsWithoutGSO(now monotime.Time) error {
 	for {
 		buf := udp.GetPacketBuffer()
 		ecn := c.sentPacketHandler.ECNMode(true)
-		if _, _, err := c.appendOneShortHeaderPacket(buf, c.maxPacketSize(), ecn, now, 0); err != nil {
+		if _, err := c.appendOneShortHeaderPacket(buf, c.maxPacketSize(), ecn, now); err != nil {
 			if err == errNothingToPack {
 				buf.Release()
 				return nil
@@ -3414,7 +3414,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 	ecn := c.sentPacketHandler.ECNMode(true)
 	for {
 		var dontSendMore bool
-		size, _, err := c.appendOneShortHeaderPacket(buf, maxSize, ecn, now, 0)
+		size, err := c.appendOneShortHeaderPacket(buf, maxSize, ecn, now)
 		if err != nil {
 			if err != errNothingToPack {
 				return err
@@ -3481,7 +3481,7 @@ func (c *Conn) resetPacingDeadline() {
 func (c *Conn) maybeSendAckOnlyPacket(now monotime.Time) error {
 	if !c.handshakeConfirmed {
 		ecn := c.sentPacketHandler.ECNMode(false)
-		packet, err := c.packer.PackCoalescedPacket(true, c.maxPacketSize(), now, c.version, 0)
+		packet, err := c.packer.PackCoalescedPacket(true, c.maxPacketSize(), now, c.version)
 		if err != nil {
 			return err
 		}
@@ -3492,7 +3492,7 @@ func (c *Conn) maybeSendAckOnlyPacket(now monotime.Time) error {
 	}
 
 	ecn := c.sentPacketHandler.ECNMode(true)
-	p, buf, err := c.packer.PackAckOnlyPacket(c.maxPacketSize(), now, c.version, 0)
+	p, buf, err := c.packer.PackAckOnlyPacket(c.maxPacketSize(), now, c.version)
 	if err != nil {
 		if err == errNothingToPack {
 			return nil
@@ -3528,14 +3528,14 @@ func (c *Conn) sendProbePacket(sendMode ackhandler.SendMode, now monotime.Time) 
 			break
 		}
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(encLevel, c.maxPacketSize(), false, immediateAck, now, c.version, 0)
+		packet, err = c.packer.PackPTOProbePacket(encLevel, c.maxPacketSize(), false, immediateAck, now, c.version)
 		if err != nil {
 			return err
 		}
 	}
 	if packet == nil {
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(encLevel, c.maxPacketSize(), true, immediateAck, now, c.version, 0)
+		packet, err = c.packer.PackPTOProbePacket(encLevel, c.maxPacketSize(), true, immediateAck, now, c.version)
 		if err != nil {
 			return err
 		}
@@ -3548,16 +3548,16 @@ func (c *Conn) sendProbePacket(sendMode ackhandler.SendMode, now monotime.Time) 
 
 // appendOneShortHeaderPacket appends a new packet to the given packetBuffer.
 // If there was nothing to pack, the returned size is 0.
-func (c *Conn) appendOneShortHeaderPacket(buf *udp.PacketBuffer, maxSize protocol.ByteCount, ecn protocol.ECN, now monotime.Time, pathID protocol.PathID) (protocol.ByteCount, shortHeaderPacket, error) {
+func (c *Conn) appendOneShortHeaderPacket(buf *udp.PacketBuffer, maxSize protocol.ByteCount, ecn protocol.ECN, now monotime.Time) (protocol.ByteCount, error) {
 	startLen := buf.Len()
-	p, err := c.packer.AppendPacket(buf, maxSize, now, c.version, pathID)
+	p, err := c.packer.AppendPacket(buf, maxSize, now, c.version)
 	if err != nil {
-		return 0, shortHeaderPacket{}, err
+		return 0, err
 	}
 	size := buf.Len() - startLen
 	c.logShortHeaderPacket(p, ecn, size)
 	c.registerPackedShortHeaderPacket(p, ecn, now)
-	return size, p, nil
+	return size, nil
 }
 
 func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol.ECN, now monotime.Time) {

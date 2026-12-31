@@ -293,14 +293,14 @@ func (c *Conn) sendMultipathPTOProbe(path *mpPath, now monotime.Time) error {
 			break
 		}
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(protocol.Encryption1RTT, maxSize, false, immediateAck, now, c.version, path.id)
+		packet, err = c.packer.PackPTOProbePacketForPath(path.id, maxSize, false, immediateAck, now, c.version)
 		if err != nil {
 			return err
 		}
 	}
 	if packet == nil {
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(protocol.Encryption1RTT, maxSize, true, immediateAck, now, c.version, path.id)
+		packet, err = c.packer.PackPTOProbePacketForPath(path.id, maxSize, true, immediateAck, now, c.version)
 		if err != nil {
 			return err
 		}
@@ -329,7 +329,7 @@ func (c *Conn) maybeSendMultipathMTUProbe(now monotime.Time) (bool, error) {
 			continue
 		}
 		ping, size := d.GetPing(now)
-		p, buf, err := c.packer.PackMTUProbePacket(ping, size, c.version, id)
+		p, buf, err := c.packer.PackMTUProbePacketForPath(id, ping, size, c.version)
 		if err != nil {
 			return false, err
 		}
@@ -379,7 +379,7 @@ func (c *Conn) sendMultipathPackets(now monotime.Time) error {
 		}
 		buf := udp.GetPacketBuffer()
 		ecn := c.pathECN(path)
-		_, p, err := c.appendOneShortHeaderPacket(buf, c.pathMaxPacketSize(path), ecn, now, path.id)
+		_, p, err := c.appendShortHeaderPacketOnPath(path, buf, c.pathMaxPacketSize(path), ecn, now)
 		if err != nil {
 			buf.Release()
 			if err == errNothingToPack {
@@ -402,6 +402,19 @@ func (c *Conn) sendMultipathPackets(now monotime.Time) error {
 	}
 }
 
+// appendShortHeaderPacketOnPath is appendOneShortHeaderPacket for a path. It also returns the packet.
+func (c *Conn) appendShortHeaderPacketOnPath(path *mpPath, buf *udp.PacketBuffer, maxSize protocol.ByteCount, ecn protocol.ECN, now monotime.Time) (protocol.ByteCount, shortHeaderPacket, error) {
+	startLen := buf.Len()
+	p, err := c.packer.AppendPacketForPath(path.id, buf, maxSize, now, c.version)
+	if err != nil {
+		return 0, shortHeaderPacket{}, err
+	}
+	size := buf.Len() - startLen
+	c.logShortHeaderPacket(p, ecn, size)
+	c.registerPackedShortHeaderPacket(p, ecn, now)
+	return size, p, nil
+}
+
 // hasFramesToSend says if frames other than ACKs are queued that can be sent on any path.
 func (c *Conn) hasFramesToSend() bool {
 	return c.framer.HasData() || c.cryptoStreamManager.HasData(protocol.Encryption1RTT) ||
@@ -418,7 +431,7 @@ func (c *Conn) sendMultipathPacketsWithGSO(path *mpPath, now monotime.Time) erro
 	ecn := c.pathECN(path)
 	for {
 		var nothingToPack, dontSendMore bool
-		size, _, err := c.appendOneShortHeaderPacket(buf, maxSize, ecn, now, path.id)
+		size, _, err := c.appendShortHeaderPacketOnPath(path, buf, maxSize, ecn, now)
 		if err != nil {
 			if err != errNothingToPack {
 				return err
@@ -673,7 +686,7 @@ func (c *Conn) maybeSendMultipathAckOnlyPacket(paths []*mpPath, now monotime.Tim
 		return nil
 	}
 	ecn := c.pathECN(target)
-	p, buf, err := c.packer.PackAckOnlyPacket(c.pathMaxPacketSize(target), now, c.version, target.id)
+	p, buf, err := c.packer.PackAckOnlyPacketForPath(target.id, c.pathMaxPacketSize(target), now, c.version)
 	if err != nil {
 		if err == errNothingToPack {
 			return nil

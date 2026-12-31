@@ -22,34 +22,18 @@ import (
 var errNothingToPack = errors.New("nothing to pack")
 
 type packer interface {
-	PackCoalescedPacket(onlyAck bool, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error)
-	PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)
-	AppendPacket(_ *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, error)
-	PackPTOProbePacket(_ protocol.EncryptionLevel, _ protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error)
-	PackConnectionClose(*qerr.TransportError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error)
-	PackApplicationClose(*qerr.ApplicationError, protocol.ByteCount, protocol.Version, protocol.PathID) (*coalescedPacket, error)
-	// PackPathProbePacket packs a packet containing PATH_CHALLENGE and PATH_RESPONSE frames, sent to connID.
-	// The datagram is expanded to 1200 bytes, unless maxPacketSize is smaller.
-	PackPathProbePacket(_ protocol.ConnectionID, _ []ackhandler.Frame, maxPacketSize protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)
-	PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)
-	// PackMultipathProbePacket packs a packet that carries frames bound to a path of IETF Multipath QUIC
-	// (PATH_CHALLENGE and PATH_RESPONSE frames), and the PATH_ACK frame for the path, if one is available.
-	// It is sent to connID, a connection ID of the path.
-	PackMultipathProbePacket(pathID protocol.PathID, connID protocol.ConnectionID, frames []ackhandler.Frame, maxPacketSize, padTo protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
-	// PackPathPacket packs a packet that only carries the given frames, on a path of IETF Multipath QUIC.
-	PackPathPacket(pathID protocol.PathID, frames []ackhandler.Frame, streamFrames []ackhandler.StreamFrame, maxPacketSize protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
+	PackCoalescedPacket(onlyAck bool, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (*coalescedPacket, error)
+	PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
+	AppendPacket(_ *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, error)
+	PackPTOProbePacket(_ protocol.EncryptionLevel, _ protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version) (*coalescedPacket, error)
+	PackConnectionClose(*qerr.TransportError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)
+	PackApplicationClose(*qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)
+	PackPathProbePacket(protocol.ConnectionID, []ackhandler.Frame, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
+	PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
 
 	SetToken([]byte)
 	SetMaxDatagramFrameSize(protocol.ByteCount)
-	// EnableMultipath enables IETF Multipath QUIC.
-	// From now on, the path ID of 1-RTT packets selects the destination connection ID, the packet number space
-	// and the nonce, and the packets carry PATH_ACK frames.
-	// getDestConnID returns false if the peer didn't provide a connection ID for a path.
-	EnableMultipath(getDestConnID func(protocol.PathID) (protocol.ConnectionID, bool), pathFrames mpFrameSource)
-	// EnableAddressDiscovery enables sending of the OBSERVED_ADDRESS frames of QUIC Address Discovery.
-	EnableAddressDiscovery(observedAddressSource)
-	// EnableQUICBitGreasing sets the QUIC Bit of all packets packed from now on to a random value (RFC 9287).
-	EnableQUICBitGreasing()
+	pathPacker
 }
 
 type sealer interface {
@@ -63,9 +47,8 @@ type payload struct {
 	// DATAGRAM frames are the last frames in frames.
 	numDatagramFrames int
 	ack               *wire.AckFrame
-	// IETF Multipath QUIC: PATH_ACK frames for other paths than the path the packet is sent on
-	extraAcks []*wire.AckFrame
-	length    protocol.ByteCount
+	length            protocol.ByteCount
+	extraAcks         []*wire.AckFrame // PATH_ACK frames for other paths, see appendExtraAcks
 }
 
 type longHeaderPacket struct {
@@ -77,24 +60,18 @@ type longHeaderPacket struct {
 	length        protocol.ByteCount
 	payloadLen    protocol.ByteCount // excluding the packet number and the AEAD tag
 	PaddingLength protocol.ByteCount
-
-	// Multipath support
-	PathID uint64
 }
 
 type shortHeaderPacket struct {
-	PacketNumber protocol.PacketNumber
-	Frames       []ackhandler.Frame
-	StreamFrames []ackhandler.StreamFrame
-	Ack          *wire.AckFrame
-	// IETF Multipath QUIC: PATH_ACK frames for other paths than the path the packet is sent on
-	ExtraAcks            []*wire.AckFrame
+	PacketNumber         protocol.PacketNumber
+	Frames               []ackhandler.Frame
+	StreamFrames         []ackhandler.StreamFrame
+	Ack                  *wire.AckFrame
 	Length               protocol.ByteCount
 	IsPathMTUProbePacket bool
 	IsPathProbePacket    bool
-
-	// Multipath support
-	PathID uint64
+	PathID               uint64           // IETF Multipath QUIC
+	ExtraAcks            []*wire.AckFrame // PATH_ACK frames for other paths than the path the packet is sent on
 
 	// used for logging
 	DestConnID      protocol.ConnectionID
@@ -136,8 +113,8 @@ func (p *longHeaderPacket) IsAckEliciting() bool { return ackhandler.HasAckElici
 type packetNumberManager interface {
 	PeekPacketNumber(protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)
 	PopPacketNumber(protocol.PacketNumberSpace) protocol.PacketNumber
-	pathPacketNumberManager
 	GetAckFrequencyFrame(maxLen protocol.ByteCount, v protocol.Version) (ackhandler.Frame, bool)
+	pathPacketNumberManager
 }
 
 type sealingManager interface {
@@ -164,9 +141,6 @@ type packetPacker struct {
 
 	perspective protocol.Perspective
 	cryptoSetup sealingManager
-	// If set, 0-RTT packets use this version, and not the version in use for the connection.
-	// The client sets it to its Chosen Version (section 4.1 of RFC 9369).
-	zeroRTTVersion protocol.Version
 
 	cryptoStreamManager *cryptoStreamManager
 
@@ -180,27 +154,9 @@ type packetPacker struct {
 	datagramQueue *datagramQueue
 	rand          rand.Rand
 
-	// The number of ACK-only packets sent in a row on a path. If none of the packets sent on a path elicited an ACK,
-	// it would not be detected that the path failed, and the ACK ranges sent on it would never be dropped.
-	// Paths whose path IDs differ by a multiple of protocol.MaxMultipathPaths share an entry, which is harmless.
-	numNonAckElicitingAcks [protocol.MaxMultipathPaths]int
+	numNonAckElicitingAcks int
 	qlogger                qlogwriter.Recorder
-
-	// IETF Multipath QUIC
-	multipath bool
-	// returns the destination connection ID of paths other than path 0
-	getPathDestConnID func(protocol.PathID) (protocol.ConnectionID, bool)
-	pathFrames        mpFrameSource
-
-	// QUIC Address Discovery
-	observedAddrs observedAddressSource
-
-	// Set once the peer sent the grease_quic_bit transport parameter (RFC 9287), if greasing is enabled locally.
-	greaseQUICBit bool
-
-	// Returns the number of bytes that can be sent on a path before its anti-amplification limit is reached.
-	// If nil, the limit doesn't apply.
-	amplificationBudget func(protocol.PathID) protocol.ByteCount
+	packerExtension
 }
 
 var _ packer = &packetPacker{}
@@ -236,18 +192,18 @@ func newPacketPacker(
 }
 
 // PackConnectionClose packs a packet that closes the connection with a transport error.
-func (p *packetPacker) PackConnectionClose(e *qerr.TransportError, maxPacketSize protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+func (p *packetPacker) PackConnectionClose(e *qerr.TransportError, maxPacketSize protocol.ByteCount, v protocol.Version) (*coalescedPacket, error) {
 	var reason string
 	// don't send details of crypto errors
 	if !e.ErrorCode.IsCryptoError() {
 		reason = e.ErrorMessage
 	}
-	return p.packConnectionClose(false, uint64(e.ErrorCode), e.FrameType, reason, maxPacketSize, v, pathID)
+	return p.packConnectionClose(false, uint64(e.ErrorCode), e.FrameType, reason, maxPacketSize, v)
 }
 
 // PackApplicationClose packs a packet that closes the connection with an application error.
-func (p *packetPacker) PackApplicationClose(e *qerr.ApplicationError, maxPacketSize protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
-	return p.packConnectionClose(true, uint64(e.ErrorCode), 0, e.ErrorMessage, maxPacketSize, v, pathID)
+func (p *packetPacker) PackApplicationClose(e *qerr.ApplicationError, maxPacketSize protocol.ByteCount, v protocol.Version) (*coalescedPacket, error) {
+	return p.packConnectionClose(true, uint64(e.ErrorCode), 0, e.ErrorMessage, maxPacketSize, v)
 }
 
 func (p *packetPacker) packConnectionClose(
@@ -257,7 +213,6 @@ func (p *packetPacker) packConnectionClose(
 	reason string,
 	maxPacketSize protocol.ByteCount,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) (*coalescedPacket, error) {
 	var sealers [4]sealer
 	var hdrs [3]*wire.ExtendedHeader
@@ -316,11 +271,8 @@ func (p *packetPacker) packConnectionClose(
 
 		var hdr *wire.ExtendedHeader
 		if encLevel == protocol.Encryption1RTT {
-			connID, err = p.destConnID(pathID)
-			if err != nil {
-				return nil, err
-			}
-			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			connID = p.getDestConnID()
+			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 			size += p.shortHeaderPacketLength(connID, oneRTTPacketNumberLen, pl) + protocol.ByteCount(sealer.Overhead())
 		} else {
 			hdr = p.getLongHeader(encLevel, v)
@@ -346,7 +298,7 @@ func (p *packetPacker) packConnectionClose(
 			continue
 		}
 		if encLevel == protocol.Encryption1RTT {
-			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], 0, maxPacketSize, sealers[i].(handshake.ShortHeaderSealer), false, v, pathID)
+			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], 0, maxPacketSize, sealers[i], false, v)
 			if err != nil {
 				return nil, err
 			}
@@ -404,7 +356,7 @@ func (p *packetPacker) initialPaddingLen(frames []ackhandler.Frame, currentSize,
 // PackCoalescedPacket packs a new packet.
 // It packs an Initial / Handshake if there is data to send in these packet number spaces.
 // It should only be called before the handshake is confirmed.
-func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version) (*coalescedPacket, error) {
 	var (
 		initialHdr, handshakeHdr, zeroRTTHdr                            *wire.ExtendedHeader
 		initialPayload, handshakePayload, zeroRTTPayload, oneRTTPayload payload
@@ -475,13 +427,10 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		}
 		if err == nil { // 1-RTT
 			kp = oneRTTSealer.KeyPhase()
-			connID, err = p.destConnID(pathID)
-			if err != nil {
-				return nil, err
-			}
-			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			connID = p.getDestConnID()
+			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 			hdrLen := wire.ShortHeaderLen(connID, oneRTTPacketNumberLen)
-			oneRTTPayload = p.maybeGetShortHeaderPacket(oneRTTSealer, hdrLen, maxSize-size, onlyAck, now, v, pathID)
+			oneRTTPayload = p.maybeGetShortHeaderPacket(oneRTTSealer, hdrLen, maxSize-size, onlyAck, now, v)
 			if oneRTTPayload.length > 0 {
 				size += p.shortHeaderPacketLength(connID, oneRTTPacketNumberLen, oneRTTPayload) + protocol.ByteCount(oneRTTSealer.Overhead())
 			}
@@ -497,7 +446,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 					if pn := p.pnManager.PopPacketNumber(protocol.PacketNumberSpaceAppData); pn != zeroRTTHdr.PacketNumber {
 						return nil, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", zeroRTTHdr.PacketNumber, pn)
 					}
-					size += p.longHeaderPacketLength(zeroRTTHdr, zeroRTTPayload, p.get0RTTVersion(v)) + protocol.ByteCount(zeroRTTSealer.Overhead())
+					size += p.longHeaderPacketLength(zeroRTTHdr, zeroRTTPayload, v) + protocol.ByteCount(zeroRTTSealer.Overhead())
 				}
 			}
 		}
@@ -515,10 +464,9 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		buffer:         buffer,
 		longHdrPackets: make([]*longHeaderPacket, 0, 3),
 	}
-	var initialPadding protocol.ByteCount
 	if initialPayload.length > 0 {
-		initialPadding = p.initialPaddingLen(initialPayload.frames, size, maxSize)
-		cont, err := p.appendLongHeaderPacket(buffer, initialHdr, initialPayload, initialPadding, initialSealer, v)
+		padding := p.initialPaddingLen(initialPayload.frames, size, maxSize)
+		cont, err := p.appendLongHeaderPacket(buffer, initialHdr, initialPayload, padding, initialSealer, v)
 		if err != nil {
 			return nil, err
 		}
@@ -532,14 +480,13 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		packet.longHdrPackets = append(packet.longHdrPackets, cont)
 	}
 	if zeroRTTPayload.length > 0 {
-		longHdrPacket, err := p.appendLongHeaderPacket(buffer, zeroRTTHdr, zeroRTTPayload, 0, zeroRTTSealer, p.get0RTTVersion(v))
+		longHdrPacket, err := p.appendLongHeaderPacket(buffer, zeroRTTHdr, zeroRTTPayload, 0, zeroRTTSealer, v)
 		if err != nil {
 			return nil, err
 		}
 		packet.longHdrPackets = append(packet.longHdrPackets, longHdrPacket)
 	} else if oneRTTPayload.length > 0 {
-		padding := p.pathValidationPadding(oneRTTPayload, size+initialPadding, maxSize, pathID)
-		shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, kp, oneRTTPayload, padding, maxSize, oneRTTSealer, false, v, pathID)
+		shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, kp, oneRTTPayload, p.pathValidationPadding(oneRTTPayload, buffer.Len(), connID, oneRTTPacketNumberLen, oneRTTSealer, maxSize), maxSize, oneRTTSealer, false, v)
 		if err != nil {
 			return nil, err
 		}
@@ -550,16 +497,16 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 
 // PackAckOnlyPacket packs a packet containing only an ACK in the application data packet number space.
 // It should be called after the handshake is confirmed.
-func (p *packetPacker) PackAckOnlyPacket(maxSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+func (p *packetPacker) PackAckOnlyPacket(maxSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	buf := udp.GetPacketBuffer()
-	packet, err := p.appendPacket(buf, true, maxSize, now, v, pathID)
+	packet, err := p.appendPacket(buf, true, maxSize, now, v)
 	return packet, buf, err
 }
 
 // AppendPacket packs a packet in the application data packet number space.
 // It should be called after the handshake is confirmed.
-func (p *packetPacker) AppendPacket(buf *udp.PacketBuffer, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, error) {
-	return p.appendPacket(buf, false, maxSize, now, v, pathID)
+func (p *packetPacker) AppendPacket(buf *udp.PacketBuffer, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, error) {
+	return p.appendPacket(buf, false, maxSize, now, v)
 }
 
 func (p *packetPacker) appendPacket(
@@ -568,28 +515,21 @@ func (p *packetPacker) appendPacket(
 	maxPacketSize protocol.ByteCount,
 	now monotime.Time,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) (shortHeaderPacket, error) {
 	sealer, err := p.cryptoSetup.Get1RTTSealer()
 	if err != nil {
 		return shortHeaderPacket{}, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
-	connID, err := p.destConnID(pathID)
-	if err != nil {
-		return shortHeaderPacket{}, err
-	}
+	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+	connID := p.getDestConnID()
 	hdrLen := wire.ShortHeaderLen(connID, pnLen)
-	pl := p.maybeGetShortHeaderPacket(sealer, hdrLen, maxPacketSize, onlyAck, now, v, pathID)
+	pl := p.maybeGetShortHeaderPacket(sealer, hdrLen, maxPacketSize, onlyAck, now, v)
 	if pl.length == 0 {
 		return shortHeaderPacket{}, errNothingToPack
 	}
 	kp := sealer.KeyPhase()
 
-	size := p.shortHeaderPacketLength(connID, pnLen, pl) + protocol.ByteCount(sealer.Overhead())
-	padding := p.pathValidationPadding(pl, size, maxPacketSize, pathID)
-	packet, err := p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v, pathID)
-	return packet, err
+	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, p.pathValidationPadding(pl, 0, connID, pnLen, sealer, maxPacketSize), maxPacketSize, sealer, false, v)
 }
 
 func (p *packetPacker) maybeGetCryptoPacket(
@@ -653,7 +593,7 @@ func (p *packetPacker) maybeGetAppDataPacketFor0RTT(sealer sealer, maxSize proto
 
 	hdr := p.getLongHeader(protocol.Encryption0RTT, v)
 	maxPayloadSize := maxSize - hdr.GetLength(v) - protocol.ByteCount(sealer.Overhead())
-	return hdr, p.maybeGetAppDataPacket(maxPayloadSize, false, false, now, v, 0)
+	return hdr, p.maybeGetAppDataPacket(maxPayloadSize, false, false, now, v)
 }
 
 func (p *packetPacker) maybeGetShortHeaderPacket(
@@ -662,10 +602,9 @@ func (p *packetPacker) maybeGetShortHeaderPacket(
 	onlyAck bool,
 	now monotime.Time,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) payload {
 	maxPayloadSize := maxPacketSize - hdrLen - protocol.ByteCount(sealer.Overhead())
-	return p.maybeGetAppDataPacket(maxPayloadSize, onlyAck, true, now, v, pathID)
+	return p.maybeGetAppDataPacket(maxPayloadSize, onlyAck, true, now, v)
 }
 
 func (p *packetPacker) maybeGetAppDataPacket(
@@ -673,28 +612,25 @@ func (p *packetPacker) maybeGetAppDataPacket(
 	onlyAck, ackAllowed bool,
 	now monotime.Time,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) payload {
-	pl := p.composeNextPacket(maxPayloadSize, onlyAck, ackAllowed, now, v, pathID)
+	pl := p.composeNextPacket(maxPayloadSize, onlyAck, ackAllowed, now, v)
 
-	numNonAckElicitingAcks := &p.numNonAckElicitingAcks[pathID%protocol.MaxMultipathPaths]
 	// check if we have anything to send
 	if len(pl.frames) == 0 && len(pl.streamFrames) == 0 {
-		if pl.ack == nil && len(pl.extraAcks) == 0 {
+		if pl.ack == nil {
 			return payload{}
 		}
 		// the packet only contains an ACK
-		// The PATH_ACK frames of several paths might fill the packet. The PING is then sent in one of the next packets.
-		ping := &wire.PingFrame{}
-		if *numNonAckElicitingAcks >= protocol.MaxNonAckElicitingAcks && pl.length+ping.Length(v) <= maxPayloadSize {
+		if p.numNonAckElicitingAcks >= protocol.MaxNonAckElicitingAcks && pl.hasSpaceForPing(maxPayloadSize, v) {
+			ping := &wire.PingFrame{}
 			pl.frames = append(pl.frames, ackhandler.Frame{Frame: ping})
 			pl.length += ping.Length(v)
-			*numNonAckElicitingAcks = 0
+			p.numNonAckElicitingAcks = 0
 		} else {
-			(*numNonAckElicitingAcks)++
+			p.numNonAckElicitingAcks++
 		}
 	} else {
-		*numNonAckElicitingAcks = 0
+		p.numNonAckElicitingAcks = 0
 	}
 	return pl
 }
@@ -704,49 +640,30 @@ func (p *packetPacker) composeNextPacket(
 	onlyAck, ackAllowed bool,
 	now monotime.Time,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) payload {
+	if onlyAck && p.paths != nil {
+		return p.paths.composeAckOnlyPacket(maxPayloadSize, now, v)
+	}
 	if onlyAck {
-		var pl payload
-		if ack := p.acks.GetAckFrameForPath(pathID, now, true); ack != nil {
+		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true); ack != nil {
 			ack.Truncate(maxPayloadSize, v)
-			pl.ack = ack
-			pl.length = ack.Length(v)
+			return payload{ack: ack, length: ack.Length(v)}
 		}
-		if p.multipath {
-			p.appendExtraAcks(&pl, maxPayloadSize, now, v, pathID)
-		}
-		return pl
+		return payload{}
 	}
 
 	hasData := p.framer.HasData()
 	hasCryptoData := p.cryptoStreamManager.HasData(protocol.Encryption1RTT)
-	hasPathFrames := p.multipath && p.pathFrames.HasPathFrames(pathID)
-	// OBSERVED_ADDRESS frames are only sent in 1-RTT packets, never in 0-RTT packets (which don't allow ACKs).
-	hasObservedAddr := ackAllowed && p.observedAddrs != nil && p.observedAddrs.HasObservedAddress(pathID)
 
 	var pl payload
 	if ackAllowed {
-		if ack := p.acks.GetAckFrameForPath(pathID, now, !hasData && !hasCryptoData && !hasPathFrames && !hasObservedAddr); ack != nil {
+		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, !hasData && !hasCryptoData && !p.hasPathFrames()); ack != nil {
 			ack.Truncate(maxPayloadSize, v)
 			pl.ack = ack
 			pl.length += ack.Length(v)
 		}
-		if p.multipath {
-			p.appendExtraAcks(&pl, maxPayloadSize, now, v, pathID)
-		}
 	}
-
-	if hasPathFrames {
-		var lengthAdded protocol.ByteCount
-		pl.frames, lengthAdded = p.pathFrames.AppendPathFrames(pl.frames, pathID, maxPayloadSize-pl.length, v)
-		pl.length += lengthAdded
-	}
-	if hasObservedAddr {
-		var lengthAdded protocol.ByteCount
-		pl.frames, lengthAdded = p.observedAddrs.AppendObservedAddress(pl.frames, pathID, maxPayloadSize-pl.length, v)
-		pl.length += lengthAdded
-	}
+	p.appendPathFrames(&pl, ackAllowed, maxPayloadSize, now, v)
 	// never sent in 0-RTT packets, since the client only enables it once the handshake completes
 	if f, ok := p.pnManager.GetAckFrequencyFrame(maxPayloadSize-pl.length, v); ok {
 		pl.frames = append(pl.frames, f)
@@ -799,7 +716,7 @@ func (p *packetPacker) composeNextPacket(
 					// This DATAGRAM frame only fit without the length field, so it has to be the last frame in the packet.
 					break
 				}
-			} else if tooLarge || (pl.ack == nil && len(pl.extraAcks) == 0 && len(pl.frames) == 0) {
+			} else if tooLarge || (pl.ack == nil && len(pl.frames) == 0) {
 				// The DATAGRAM frame exceeds the peer's limit,
 				// or it doesn't fit and the packet doesn't contain an ACK or any other frames.
 				// Discard this frame. There's no point in retrying this in the next packet,
@@ -854,10 +771,9 @@ func (p *packetPacker) PackPTOProbePacket(
 	immediateAck bool, // only used for 1-RTT packets
 	now monotime.Time,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) (*coalescedPacket, error) {
 	if encLevel == protocol.Encryption1RTT {
-		return p.packPTOProbePacket1RTT(maxPacketSize, addPingIfEmpty, immediateAck, now, v, pathID)
+		return p.packPTOProbePacket1RTT(maxPacketSize, addPingIfEmpty, immediateAck, now, v)
 	}
 
 	var sealer handshake.LongHeaderSealer
@@ -911,24 +827,21 @@ func (p *packetPacker) PackPTOProbePacket(
 	return packet, nil
 }
 
-func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, addPingIfEmpty, immediateAck bool, now monotime.Time, v protocol.Version) (*coalescedPacket, error) {
 	s, err := p.cryptoSetup.Get1RTTSealer()
 	if err != nil {
 		return nil, err
 	}
 	kp := s.KeyPhase()
-	connID, err := p.destConnID(pathID)
-	if err != nil {
-		return nil, err
-	}
-	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+	connID := p.getDestConnID()
+	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	hdrLen := wire.ShortHeaderLen(connID, pnLen)
 	maxPayloadSize := maxPacketSize - protocol.ByteCount(s.Overhead()) - hdrLen
 	immediateAckFrame := &wire.ImmediateAckFrame{}
 	if immediateAck {
 		maxPayloadSize -= immediateAckFrame.Length(v)
 	}
-	pl := p.maybeGetAppDataPacket(maxPayloadSize, false, true, now, v, pathID)
+	pl := p.maybeGetAppDataPacket(maxPayloadSize, false, true, now, v)
 	if pl.length == 0 {
 		if !addPingIfEmpty {
 			return nil, nil
@@ -945,11 +858,9 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 		pl.frames = slices.Insert(pl.frames, len(pl.frames)-pl.numDatagramFrames, ackhandler.Frame{Frame: immediateAckFrame})
 		pl.length += immediateAckFrame.Length(v)
 	}
-	size := p.shortHeaderPacketLength(connID, pnLen, pl) + protocol.ByteCount(s.Overhead())
-	padding := p.pathValidationPadding(pl, size, maxPacketSize, pathID)
 	buffer := udp.GetPacketBuffer()
 	packet := &coalescedPacket{buffer: buffer}
-	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, maxPacketSize, s, false, v, pathID)
+	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, p.pathValidationPadding(pl, 0, connID, pnLen, s, maxPacketSize), maxPacketSize, s, false, v)
 	if err != nil {
 		return nil, err
 	}
@@ -957,7 +868,7 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 	return packet, nil
 }
 
-func (p *packetPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+func (p *packetPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	pl := payload{
 		frames: []ackhandler.Frame{ping},
 		length: ping.Frame.Length(v),
@@ -967,35 +878,21 @@ func (p *packetPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.B
 	if err != nil {
 		return shortHeaderPacket{}, nil, err
 	}
-	connID, err := p.destConnID(pathID)
-	if err != nil {
-		buffer.Release()
-		return shortHeaderPacket{}, nil, err
-	}
-	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+	connID := p.getDestConnID()
+	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	padding := size - p.shortHeaderPacketLength(connID, pnLen, pl) - protocol.ByteCount(s.Overhead())
 	kp := s.KeyPhase()
-	packet, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, size, s, true, v, pathID)
+	packet, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, size, s, true, v)
 	return packet, buffer, err
 }
 
-// PackPathProbePacket packs a packet that only contains the given frames (PATH_CHALLENGE, PATH_RESPONSE and
-// OBSERVED_ADDRESS frames), sent to connID.
-// The datagram is expanded to 1200 bytes (sections 8.2.1 and 8.2.2 of RFC 9000). If the anti-amplification limit
-// doesn't allow sending 1200 bytes, maxPacketSize is smaller, and the datagram is only expanded to maxPacketSize.
-// It returns errNothingToPack if the frames don't fit into maxPacketSize.
-func (p *packetPacker) PackPathProbePacket(
-	connID protocol.ConnectionID,
-	frames []ackhandler.Frame,
-	maxPacketSize protocol.ByteCount,
-	v protocol.Version,
-	pathID protocol.PathID,
-) (shortHeaderPacket, *udp.PacketBuffer, error) {
+func (p *packetPacker) PackPathProbePacket(connID protocol.ConnectionID, frames []ackhandler.Frame, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+	buf := udp.GetPacketBuffer()
 	s, err := p.cryptoSetup.Get1RTTSealer()
 	if err != nil {
 		return shortHeaderPacket{}, nil, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	var l protocol.ByteCount
 	for _, f := range frames {
 		l += f.Frame.Length(v)
@@ -1004,22 +901,13 @@ func (p *packetPacker) PackPathProbePacket(
 		frames: frames,
 		length: l,
 	}
-	size := p.shortHeaderPacketLength(connID, pnLen, payload) + protocol.ByteCount(s.Overhead())
-	if size > maxPacketSize {
-		return shortHeaderPacket{}, nil, errNothingToPack
-	}
-	var padding protocol.ByteCount
-	if padTo := min(protocol.ByteCount(protocol.MinInitialPacketSize), maxPacketSize); size < padTo {
-		padding = padTo - size
-	}
-	buf := udp.GetPacketBuffer()
-	packet, err := p.appendShortHeaderPacket(buf, connID, pn, pnLen, s.KeyPhase(), payload, padding, maxPacketSize, s, false, v, pathID)
+	padding := protocol.MinInitialPacketSize - p.shortHeaderPacketLength(connID, pnLen, payload) - protocol.ByteCount(s.Overhead())
+	packet, err := p.appendShortHeaderPacket(buf, connID, pn, pnLen, s.KeyPhase(), payload, padding, protocol.MinInitialPacketSize, s, false, v)
 	if err != nil {
-		buf.Release()
 		return shortHeaderPacket{}, nil, err
 	}
 	packet.IsPathProbePacket = true
-	return packet, buf, nil
+	return packet, buf, err
 }
 
 func (p *packetPacker) getLongHeader(encLevel protocol.EncryptionLevel, v protocol.Version) *wire.ExtendedHeader {
@@ -1046,9 +934,6 @@ func (p *packetPacker) getLongHeader(encLevel protocol.EncryptionLevel, v protoc
 }
 
 func (p *packetPacker) appendLongHeaderPacket(buffer *udp.PacketBuffer, header *wire.ExtendedHeader, pl payload, padding protocol.ByteCount, sealer sealer, v protocol.Version) (*longHeaderPacket, error) {
-	if header.PacketNumber >= protocol.MaxPacketNumber {
-		return nil, errPacketNumbersExhausted
-	}
 	var paddingLen protocol.ByteCount
 	pnLen := protocol.ByteCount(header.PacketNumberLen)
 	if pl.length < 4-pnLen {
@@ -1059,11 +944,13 @@ func (p *packetPacker) appendLongHeaderPacket(buffer *udp.PacketBuffer, header *
 
 	startLen := len(buffer.Data)
 	raw := buffer.Data[startLen:]
-	raw, err := header.Append(raw, v)
+	raw, err := header.Append(raw, header.Version)
 	if err != nil {
 		return nil, err
 	}
-	p.maybeGreaseQUICBit(&raw[0])
+	if err := p.finishHeader(raw, header.PacketNumber); err != nil {
+		return nil, err
+	}
 	payloadOffset := protocol.ByteCount(len(raw))
 
 	raw, err = p.appendPacketPayload(raw, pl, paddingLen, v)
@@ -1093,14 +980,10 @@ func (p *packetPacker) appendShortHeaderPacket(
 	kp protocol.KeyPhaseBit,
 	pl payload,
 	padding, maxPacketSize protocol.ByteCount,
-	sealer handshake.ShortHeaderSealer,
+	sealer sealer,
 	isMTUProbePacket bool,
 	v protocol.Version,
-	pathID protocol.PathID,
 ) (shortHeaderPacket, error) {
-	if pn >= protocol.MaxPacketNumber {
-		return shortHeaderPacket{}, errPacketNumbersExhausted
-	}
 	var paddingLen protocol.ByteCount
 	if pl.length < 4-protocol.ByteCount(pnLen) {
 		paddingLen = 4 - protocol.ByteCount(pnLen) - pl.length
@@ -1113,7 +996,9 @@ func (p *packetPacker) appendShortHeaderPacket(
 	if err != nil {
 		return shortHeaderPacket{}, err
 	}
-	p.maybeGreaseQUICBit(&raw[0])
+	if err := p.finishHeader(raw, pn); err != nil {
+		return shortHeaderPacket{}, err
+	}
 	payloadOffset := protocol.ByteCount(len(raw))
 
 	raw, err = p.appendPacketPayload(raw, pl, paddingLen, v)
@@ -1126,17 +1011,10 @@ func (p *packetPacker) appendShortHeaderPacket(
 			return shortHeaderPacket{}, fmt.Errorf("PacketPacker BUG: packet too large (%d bytes, allowed %d bytes)", size, maxPacketSize)
 		}
 	}
-	if p.multipath && pathID != 0 {
-		// The nonce of IETF Multipath QUIC contains the path ID (section 2.4 of draft-ietf-quic-multipath-21).
-		// For path 0, it is the nonce of RFC 9001.
-		_ = sealer.SealForPath(raw[payloadOffset:payloadOffset], raw[payloadOffset:], pathID, pn, raw[:payloadOffset])
-		raw = p.protectHeader(raw[:len(raw)+sealer.Overhead()], sealer, payloadOffset, protocol.ByteCount(pnLen))
-	} else {
-		raw = p.encryptPacket(raw, sealer, pn, payloadOffset, protocol.ByteCount(pnLen))
-	}
+	raw = p.encryptPacket(raw, sealer, pn, payloadOffset, protocol.ByteCount(pnLen))
 	buffer.Data = buffer.Data[:len(buffer.Data)+len(raw)]
 
-	if newPN := p.pnManager.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData); newPN != pn {
+	if newPN := p.pnManager.PopPacketNumber(protocol.PacketNumberSpaceAppData); newPN != pn {
 		return shortHeaderPacket{}, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", pn, newPN)
 	}
 	return shortHeaderPacket{
@@ -1145,14 +1023,14 @@ func (p *packetPacker) appendShortHeaderPacket(
 		KeyPhase:             kp,
 		StreamFrames:         pl.streamFrames,
 		Frames:               pl.frames,
-		Ack:                  pl.ack,
+		Ack:                  pl.ownAck(),
 		ExtraAcks:            pl.extraAcks,
+		PathID:               uint64(p.currentPath()),
 		Length:               protocol.ByteCount(len(raw)),
 		DestConnID:           connID,
 		PayloadLength:        payloadLen,
 		PaddingLength:        paddingLen,
 		IsPathMTUProbePacket: isMTUProbePacket,
-		PathID:               uint64(pathID),
 	}, nil
 }
 
@@ -1162,14 +1040,7 @@ func (p *packetPacker) appendPacketPayload(raw []byte, pl payload, paddingLen pr
 	payloadOffset := len(raw)
 	if pl.ack != nil {
 		var err error
-		raw, err = pl.ack.Append(raw, v)
-		if err != nil {
-			return nil, err
-		}
-	}
-	for _, ack := range pl.extraAcks {
-		var err error
-		raw, err = ack.Append(raw, v)
+		raw, err = pl.appendAcks(raw, v)
 		if err != nil {
 			return nil, err
 		}
@@ -1211,11 +1082,8 @@ func (p *packetPacker) appendPacketPayload(raw []byte, pl payload, paddingLen pr
 
 func (p *packetPacker) encryptPacket(raw []byte, sealer sealer, pn protocol.PacketNumber, payloadOffset, pnLen protocol.ByteCount) []byte {
 	_ = sealer.Seal(raw[payloadOffset:payloadOffset], raw[payloadOffset:], pn, raw[:payloadOffset])
-	return p.protectHeader(raw[:len(raw)+sealer.Overhead()], sealer, payloadOffset, pnLen)
-}
-
-// protectHeader applies header protection to a sealed packet.
-func (p *packetPacker) protectHeader(raw []byte, sealer sealer, payloadOffset, pnLen protocol.ByteCount) []byte {
+	raw = raw[:len(raw)+sealer.Overhead()]
+	// apply header protection
 	pnOffset := payloadOffset - pnLen
 	sealer.EncryptHeader(raw[pnOffset+4:pnOffset+4+16], &raw[0], raw[pnOffset:payloadOffset])
 	return raw

@@ -491,8 +491,8 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 	preferredInfo := udp.PacketInfo{Addr: preferredIP, IfIndex: 2}
 	var probes [][]ackhandler.Frame
 	var probeConnIDs []protocol.ConnectionID
-	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	tc.packer.EXPECT().PackPathProbe(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			probes = append(probes, frames)
 			probeConnIDs = append(probeConnIDs, connID)
 			return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
@@ -601,8 +601,8 @@ func newPreferredAddrTestClient(t *testing.T, disableActiveMigration bool, opts 
 	}
 	c := tc.conn.Conn
 	c.handshakeComplete = true
-	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+	tc.packer.EXPECT().PackPathProbe(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			tc.probes = append(tc.probes, frames)
 			tc.probeConnIDs = append(tc.probeConnIDs, connID)
 			return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
@@ -926,8 +926,8 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 		c.handlePreferredAddress(pa)
 		var probes [][]ackhandler.Frame
 		var probeConnIDs []protocol.ConnectionID
-		tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-			func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+		tc.packer.EXPECT().PackPathProbe(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
+			func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				probes = append(probes, frames)
 				probeConnIDs = append(probeConnIDs, connID)
 				return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
