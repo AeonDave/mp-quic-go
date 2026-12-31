@@ -155,7 +155,8 @@ used are answered with a `CONNECTION_CLOSE` on that path.
   sent on the acknowledged path if it can be used, and on another path otherwise.
 - `MultipathCongestionControlReno` (the default) uses an uncoupled controller per path: the Reno controller that
   quic-go uses for single-path connections, with slow start, an increase of one datagram per window in congestion
-  avoidance, a multiplicative decrease of 0.7 (as in CUBIC), and pacing.
+  avoidance, a multiplicative decrease of 0.7 (as in CUBIC), and pacing. If `Config.CongestionControl` selects Prague,
+  every path uses its own Prague controller instead.
   `MultipathCongestionControlOLIA` couples the controllers of the paths (OLIA). The OLIA controller of path 0
   continues with the state of the controller used during the handshake.
 - Persistent congestion (section 7.6 of RFC 9002) is established per path, from the packets sent on the path and
@@ -234,7 +235,7 @@ ADD_ADDRESS frames are logged as `add_address` frames, and the `add_address` tra
 `"add_address": true`.
 Congestion control, ECN and metrics events describe path 0.
 
-The 4-tuples are identified by the `tuple` of the packets, and logged in `transport:tuple_assigned` events. Path 0 uses the
+The 4-tuples are identified by the `tuple` of the packets, and logged in `quic:tuple_assigned` events. Path 0 uses the
 empty tuple ID, path N uses `pathN`. When the server validates another 4-tuple of a path, that 4-tuple gets the tuple ID
 `pathN-M`. After the path migrated, `pathN` is assigned to its new 4-tuple. A client that validates the server's preferred
 address uses `preferred` until it migrates to it, and `original` for packets that still arrive from the original address.
@@ -248,7 +249,7 @@ address uses `preferred` until it migrates to it, and `original` for packets tha
   abandoning path 0; NAT rebinding of one path. `TestMultipathSinglePathInterop` checks that an endpoint with a
   multipath controller and one without use standard QUIC (transfer, key updates, connection migration, 0-RTT).
 - `integrationtests/upstream` (a separate module) runs endpoints with a multipath controller against upstream
-  quic-go v0.66.0 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
+  quic-go v0.67.0 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
 - `integrationtests/fips` transfers data over two paths with and without FIPS 140-3 mode.
 - `interop/multipath` runs against picoquic in Docker (build tag `picoquic`), in both roles, with and without
   multipath. Its [README](../interop/multipath/README.md) lists the results and the picoquic issues found.

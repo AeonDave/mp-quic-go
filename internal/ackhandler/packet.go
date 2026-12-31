@@ -37,7 +37,7 @@ func newPacketEvent(pn protocol.PacketNumber, p *packet, eventTime monotime.Time
 		EncryptionLevel:      p.EncryptionLevel,
 		PathID:               p.PathID,
 		IsAckEliciting:       p.IsAckEliciting(),
-		IsPathProbePacket:    p.isPathProbePacket,
+		IsPathProbePacket:    p.IsPathProbePacket,
 		IsPathMTUProbePacket: p.IsPathMTUProbePacket,
 		SendTime:             p.SendTime,
 		EventTime:            eventTime,
@@ -80,8 +80,8 @@ type packet struct {
 	// and used to establish persistent congestion (section 7.6 of RFC 9002).
 	precedingAcked protocol.PacketNumber
 
-	includedInBytesInFlight bool
-	isPathProbePacket       bool
+	IncludedInBytesInFlight bool
+	IsPathProbePacket       bool
 	// The frames of the packet were retransmitted in a PTO probe packet.
 	// The packet is no longer outstanding, but it stays in the sent packet history until it is acknowledged
 	// or declared lost: its loss can establish persistent congestion (section 7.6 of RFC 9002).
@@ -102,7 +102,7 @@ func (p *packet) setPathAcks(acks []PathAck) {
 }
 
 func (p *packet) Outstanding() bool {
-	return !p.IsPathMTUProbePacket && !p.isPathProbePacket && !p.probed && p.IsAckEliciting()
+	return !p.IsPathMTUProbePacket && !p.IsPathProbePacket && !p.probed && p.IsAckEliciting()
 }
 
 func (p *packet) IsAckEliciting() bool {
@@ -123,8 +123,8 @@ func getPacket() *packet {
 	p.PathID = 0
 	p.SendTime = 0
 	p.IsPathMTUProbePacket = false
-	p.includedInBytesInFlight = false
-	p.isPathProbePacket = false
+	p.IncludedInBytesInFlight = false
+	p.IsPathProbePacket = false
 	p.probed = false
 	return p
 }

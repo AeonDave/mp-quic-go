@@ -49,9 +49,9 @@ func (c *Conn) setVersion(v protocol.Version) {
 	c.connStateMutex.Lock()
 	c.connState.Version = v
 	c.connStateMutex.Unlock()
-	// If the client switches when receiving the first packet, the version is logged when handling that packet,
-	// unless this connection was started in response to a Version Negotiation packet.
-	if c.qlogger != nil && (c.receivedFirstPacket || c.versionNegotiated) {
+	// The version used before was already logged: by the client when sending the first packet (or when processing the
+	// Version Negotiation packet), by the server when receiving the first packet.
+	if c.qlogger != nil {
 		var clientVersions, serverVersions []Version
 		switch c.perspective {
 		case protocol.PerspectiveClient:

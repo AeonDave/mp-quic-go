@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-This version is based on [quic-go v0.66.0](https://github.com/quic-go/quic-go/releases/tag/v0.66.0). The quic-go
-release notes for v0.64.0 to v0.66.0 list all upstream changes. How they apply to the features of this module:
+This version is based on [quic-go v0.67.0](https://github.com/quic-go/quic-go/releases/tag/v0.67.0). The quic-go
+release notes for v0.64.0 to v0.67.0 list all upstream changes. How they apply to the features of this module:
 
 - Reordering: quic-go adapts the loss detection thresholds when packets were declared lost, but are acknowledged
   later, and NewReno undoes the reduction of its congestion window. With IETF Multipath QUIC, this happens per path,
@@ -45,6 +45,14 @@ release notes for v0.64.0 to v0.66.0 list all upstream changes. How they apply t
 - Session tickets and address validation tokens issued by earlier versions are not accepted. Clients using them do a full
   handshake, and their address is validated again.
 
+- `Config.CongestionControl` selects NewReno (the default) or Prague (experimental). With IETF Multipath QUIC, it applies
+  to every path, unless `Config.MultipathCongestionControl` selects OLIA.
+- Every frame type handles its own retransmissions. The limits on retired connection IDs, and on RETIRE_CONNECTION_ID
+  frames that were not acknowledged, apply to each path of IETF Multipath QUIC.
+- qlog: all events use the `quic:` namespace. The type of an unknown frame is logged as `frame_type_value`, as in
+  draft-ietf-quic-qlog-quic-events-16 (before: `frame_type_bytes`).
+- A VERSION_NEGOTIATION_ERROR can be compared using `VersionNegotiationErrorErrorCode`.
+
 Incompatible changes from quic-go:
 
 - The zero value of `ConnectionID` is invalid, and is not equal to a zero-length connection ID. A
@@ -52,6 +60,7 @@ Incompatible changes from quic-go:
 - `http3.HTTPStreamer.HTTPStream` returns an error.
 - `DefaultConnectionTracer` of `http3/qlog` was removed: `DefaultConnectionTracer` of `qlog` also logs HTTP/3 events.
 - The qlog events and types changed, see the quic-go release notes.
+- `ConnectionState.GSO` was removed.
 
 ## v0.3.0 (2026-10-08)
 

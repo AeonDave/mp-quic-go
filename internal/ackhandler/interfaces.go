@@ -42,10 +42,9 @@ type SentPacketHandler interface {
 	GetLossDetectionTimeout() monotime.Time
 	OnLossDetectionTimeout(now monotime.Time) error
 
-	MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount)
-	// SetECNEnabled is called when the connection switched to a sendConn that can or can't set the ECN bits
-	// (RFC 9000 connection migration by the client).
-	SetECNEnabled(enabled bool)
+	// MigratedPath is called when the path migrated, without IETF Multipath QUIC.
+	// enableECN says if the connection used on the new path can set the ECN bits.
+	MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount, enableECN bool)
 
 	// BytesInFlight returns the bytes in flight of all paths.
 	BytesInFlight() protocol.ByteCount

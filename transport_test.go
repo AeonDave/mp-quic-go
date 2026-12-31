@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -549,7 +550,8 @@ func TestTransportNonQUICPackets(t *testing.T) {
 		clientConn, serverConn, closeFn := newSimnetLink(t, rtt)
 		defer closeFn()
 
-		tr := &Transport{Conn: serverConn}
+		var eventRecorder events.Recorder
+		tr := &Transport{Conn: serverConn, Tracer: &eventRecorder}
 		defer tr.Close()
 
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
@@ -592,6 +594,13 @@ func TestTransportNonQUICPackets(t *testing.T) {
 			received++
 		}
 		require.Equal(t, received, maxQueuedNonQUICPackets)
+		require.Equal(t,
+			slices.Repeat(
+				[]qlogwriter.Event{qlog.UDPDatagramDropped{Raw: qlog.RawInfo{Length: 1002, PayloadLength: qlog.OmitLength}}},
+				maxQueuedNonQUICPackets+1,
+			),
+			eventRecorder.Events(),
+		)
 	})
 }
 

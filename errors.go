@@ -69,7 +69,10 @@ const (
 	AEADLimitReached = qerr.AEADLimitReached
 	// NoViablePathError is the NO_VIABLE_PATH_ERROR transport error code.
 	NoViablePathError = qerr.NoViablePathError
+	// VersionNegotiationErrorErrorCode is the VERSION_NEGOTIATION_ERROR transport error code (RFC 9368).
+	VersionNegotiationErrorErrorCode = qerr.VersionNegotiationErrorErrorCode
 	// VersionNegotiationErrorCode is the VERSION_NEGOTIATION_ERROR transport error code (RFC 9368).
+	// It is the name used by this module before quic-go added VersionNegotiationErrorErrorCode.
 	VersionNegotiationErrorCode = qerr.VersionNegotiationErrorCode
 	// ApplicationAbandonPath is the APPLICATION_ABANDON_PATH error code of the multipath extension.
 	ApplicationAbandonPath = qerr.ApplicationAbandonPath

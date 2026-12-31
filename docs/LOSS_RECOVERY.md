@@ -39,7 +39,7 @@ Details:
   sent before persistent congestion was established starts a new recovery period, and sets the slow start threshold
   to the minimum window.
 - The OLIA controller reacts in the same way, and the other paths of the connection see the new window.
-- qlog: the event `recovery:congestion_state_updated` with the trigger `persistent_congestion` is logged
+- qlog: the event `quic:congestion_state_updated` with the trigger `persistent_congestion` is logged
   (`qlog.CongestionStateTriggerPersistentCongestion`).
 
 With IETF Multipath QUIC, persistent congestion is established for each path on its own: only the packets sent on

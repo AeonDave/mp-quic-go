@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/AeonDave/mp-quic-go/internal/congestion"
 	"github.com/AeonDave/mp-quic-go/internal/handshake"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
@@ -26,6 +27,18 @@ const (
 	Version1 = protocol.Version1
 	// Version2 is RFC 9369
 	Version2 = protocol.Version2
+)
+
+// CongestionControlAlgorithm is a congestion control algorithm.
+type CongestionControlAlgorithm = congestion.Algorithm
+
+const (
+	// CongestionControlNewReno is NewReno (RFC 9002).
+	CongestionControlNewReno = congestion.AlgorithmNewReno
+	// CongestionControlPrague is Prague (draft-briscoe-iccrg-prague-congestion-control).
+	// Prague requires ECN: NewReno is used if the connection's net.PacketConn doesn't support ECN.
+	// Prague support is experimental, and might change or be removed in future versions.
+	CongestionControlPrague = congestion.AlgorithmPrague
 )
 
 // SupportedVersions returns the support versions, sorted in descending order of preference.
@@ -528,6 +541,12 @@ type Config struct {
 	MultipathAutoAddrs []net.IP
 	// ExtensionFrameHandler enables parsing of custom frame types.
 	ExtensionFrameHandler ExtensionFrameHandler
+	// CongestionControl is the congestion control algorithm used for sending.
+	// The default is NewReno.
+	// With IETF Multipath QUIC, it is used on every path, unless MultipathCongestionControl selects
+	// a multipath congestion controller. If the socket of a path doesn't support ECN, Prague only reacts to packet
+	// loss on this path.
+	CongestionControl CongestionControlAlgorithm
 
 	Tracer func(ctx context.Context, isClient bool, connID ConnectionID) qlogwriter.Trace
 
@@ -594,6 +613,4 @@ type ConnectionState struct {
 	Used0RTT bool
 	// Version is the QUIC version of the QUIC connection.
 	Version Version
-	// GSO says if generic segmentation offload is used.
-	GSO bool
 }

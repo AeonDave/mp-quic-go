@@ -18,10 +18,9 @@ import (
 type mockStream struct {
 	id protocol.StreamID
 
-	closed                bool
-	closeErr              error
-	sendWindow            protocol.ByteCount
-	supportsResetStreamAt bool
+	closed     bool
+	closeErr   error
+	sendWindow protocol.ByteCount
 }
 
 func (s *mockStream) closeForShutdown(err error) {
@@ -31,10 +30,6 @@ func (s *mockStream) closeForShutdown(err error) {
 
 func (s *mockStream) updateSendWindow(limit protocol.ByteCount) {
 	s.sendWindow = limit
-}
-
-func (s *mockStream) enableResetStreamAt() {
-	s.supportsResetStreamAt = true
 }
 
 func TestStreamsMapIncomingGettingStreams(t *testing.T) {
@@ -57,7 +52,7 @@ func testStreamsMapIncomingGettingStreams(t *testing.T, perspective protocol.Per
 		},
 		maxNumStreams,
 		false,
-		func(f wire.Frame) {},
+		func(protocol.StreamType, protocol.StreamNum) {},
 		perspective,
 	)
 
@@ -100,7 +95,7 @@ func TestStreamsMapIncomingAcceptingStreams(t *testing.T) {
 			func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
 			5,
 			false,
-			func(f wire.Frame) {},
+			func(protocol.StreamType, protocol.StreamNum) {},
 			protocol.PerspectiveClient,
 		)
 
@@ -158,6 +153,35 @@ func TestStreamsMapIncomingAcceptingStreams(t *testing.T) {
 	})
 }
 
+// Regression test for https://github.com/AeonDave/mp-quic-go/pull/6457.
+// The race is only hit occasionally. Run with -race -count=1000 to reproduce it.
+func TestStreamsMapIncomingConcurrentAcceptStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newIncomingStreamsMap(
+			protocol.StreamTypeUni,
+			func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
+			5,
+			false,
+			func(protocol.StreamType, protocol.StreamNum) {},
+			protocol.PerspectiveClient,
+		)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errChan := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := m.AcceptStream(ctx)
+				errChan <- err
+			}()
+		}
+		// opens two streams
+		_, err := m.GetOrOpenStream(protocol.FirstIncomingUniStreamClient + 4)
+		require.NoError(t, err)
+		synctest.Wait()
+		require.Len(t, errChan, 2)
+	})
+}
+
 func TestStreamsMapIncomingDeletingStreams(t *testing.T) {
 	t.Run("client", func(t *testing.T) {
 		testStreamsMapIncomingDeletingStreams(t, protocol.PerspectiveClient, protocol.FirstIncomingUniStreamClient)
@@ -174,7 +198,9 @@ func testStreamsMapIncomingDeletingStreams(t *testing.T, perspective protocol.Pe
 		func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
 		5,
 		false,
-		func(f wire.Frame) { frameQueue = append(frameQueue, f) },
+		func(typ protocol.StreamType, num protocol.StreamNum) {
+			frameQueue = append(frameQueue, &wire.MaxStreamsFrame{Type: typ, MaxStreamNum: num})
+		},
 		perspective,
 	)
 	err := m.DeleteStream(firstStream + 1337*4)
@@ -230,7 +256,9 @@ func testStreamsMapIncomingDeletingStreamsWithHighLimits(t *testing.T, pers prot
 		func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
 		uint64(protocol.MaxStreamCount-2),
 		false,
-		func(f wire.Frame) { frameQueue = append(frameQueue, f) },
+		func(typ protocol.StreamType, num protocol.StreamNum) {
+			frameQueue = append(frameQueue, &wire.MaxStreamsFrame{Type: typ, MaxStreamNum: num})
+		},
 		pers,
 	)
 
@@ -277,7 +305,9 @@ func testStreamsMapIncomingStreamCreditRelease(t *testing.T, perspective protoco
 		func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
 		3,
 		true,
-		func(f wire.Frame) { frameQueue = append(frameQueue, f) },
+		func(typ protocol.StreamType, num protocol.StreamNum) {
+			frameQueue = append(frameQueue, &wire.MaxStreamsFrame{Type: typ, MaxStreamNum: num})
+		},
 		perspective,
 	)
 
@@ -328,7 +358,7 @@ func TestStreamsMapIncomingClosing(t *testing.T) {
 			func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
 			5,
 			false,
-			func(f wire.Frame) {},
+			func(protocol.StreamType, protocol.StreamNum) {},
 			protocol.PerspectiveServer,
 		)
 
@@ -380,7 +410,7 @@ func TestStreamsMapIncomingRandomized(t *testing.T) {
 			func(id protocol.StreamID) *mockStream { return &mockStream{id: id} },
 			num,
 			false,
-			func(f wire.Frame) {},
+			func(protocol.StreamType, protocol.StreamNum) {},
 			protocol.PerspectiveServer,
 		)
 

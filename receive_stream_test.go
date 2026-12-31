@@ -277,6 +277,20 @@ func testReceiveStreamFlowControlUpdates(t *testing.T, hasStreamWindowUpdate, ha
 		require.True(t, ok)
 		require.Equal(t, &wire.MaxStreamDataFrame{StreamID: streamID, MaximumStreamData: protocol.ByteCount(n) + streamReceiveWindow}, f.Frame)
 		require.False(t, hasMore)
+
+		// a lost frame is sent again if it carries the latest limit
+		f.Handler.OnLost(&wire.MaxStreamDataFrame{StreamID: streamID, MaximumStreamData: streamReceiveWindow})
+		mockSender.EXPECT().onHasStreamControlFrame(streamID, str).Times(2)
+		f.Handler.OnLost(f.Frame)
+		retransmitted, ok, _ := str.getControlFrame(now)
+		require.True(t, ok)
+		require.Equal(t, f.Frame, retransmitted.Frame)
+
+		// but not once the final size is known
+		f.Handler.OnLost(f.Frame)
+		require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Offset: 4, Fin: true}, now))
+		_, ok, _ = str.getControlFrame(now)
+		require.False(t, ok)
 	}
 	if hasConnWindowUpdate {
 		_, ok, hasMore := str.getControlFrame(now)
@@ -601,14 +615,9 @@ func TestReceiveStreamCloseForShutdown(t *testing.T) {
 
 		// Test immediate return of reads
 		readErrChan := make(chan error, 1)
-		peekErrChan := make(chan error, 1)
 		go func() {
 			_, err := strWithTimeout.Read([]byte{0})
 			readErrChan <- err
-		}()
-		go func() {
-			_, err := (&peekerWithTimeout{Peeker: str, Timeout: time.Minute}).Peek([]byte{0})
-			peekErrChan <- err
 		}()
 
 		synctest.Wait()
@@ -616,8 +625,6 @@ func TestReceiveStreamCloseForShutdown(t *testing.T) {
 		select {
 		case err := <-readErrChan:
 			t.Fatalf("read returned before closeForShutdown: %v", err)
-		case err := <-peekErrChan:
-			t.Fatalf("peek returned before closeForShutdown: %v", err)
 		default:
 		}
 
@@ -632,12 +639,6 @@ func TestReceiveStreamCloseForShutdown(t *testing.T) {
 			require.ErrorIs(t, err, assert.AnError)
 		default:
 			t.Fatal("read should have returned")
-		}
-		select {
-		case err := <-peekErrChan:
-			require.ErrorIs(t, err, assert.AnError)
-		default:
-			t.Fatal("peek should have returned")
 		}
 
 		// following calls to Peek should return the error
@@ -674,14 +675,9 @@ func TestReceiveStreamCancellation(t *testing.T) {
 
 		mockSender.EXPECT().onHasStreamControlFrame(str.StreamID(), gomock.Any())
 		readErrChan := make(chan error, 1)
-		peekErrChan := make(chan error, 1)
 		go func() {
 			_, err := strWithTimeout.Read([]byte{0})
 			readErrChan <- err
-		}()
-		go func() {
-			_, err := (&peekerWithTimeout{Peeker: str, Timeout: 2 * time.Second}).Peek([]byte{0})
-			peekErrChan <- err
 		}()
 
 		synctest.Wait()
@@ -701,12 +697,6 @@ func TestReceiveStreamCancellation(t *testing.T) {
 			require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: false})
 		default:
 			t.Fatal("Read was not unblocked")
-		}
-		select {
-		case err := <-peekErrChan:
-			require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: false})
-		default:
-			t.Fatal("Peek was not unblocked")
 		}
 
 		// further calls to Peek return the error
@@ -738,11 +728,43 @@ func TestReceiveStreamCancellation(t *testing.T) {
 		require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Data: []byte("foobar"), Fin: true}, monotime.Now()))
 		require.True(t, mockCtrl.Satisfied())
 
+		// a lost STOP_SENDING frame is retransmitted after the FIN and a RESET_STREAM_AT frame:
+		// the peer still has to deliver the reliable data
+		require.NoError(t, str.handleResetStreamFrame(&wire.ResetStreamFrame{StreamID: 42, ErrorCode: 4321, FinalSize: 6, ReliableSize: 3}, monotime.Now()))
+		mockSender.EXPECT().onHasStreamControlFrame(str.StreamID(), str).Times(2)
+		f.Handler.OnLost(f.Frame)
+		f, ok, _ = str.getControlFrame(monotime.Now())
+		require.True(t, ok)
+		require.Equal(t, &wire.StopSendingFrame{StreamID: 42, ErrorCode: 1234}, f.Frame)
+		f.Handler.OnLost(f.Frame)
+
 		// receiving a RESET_STREAM frame after CancelRead has no effect
 		require.NoError(t, str.handleResetStreamFrame(&wire.ResetStreamFrame{StreamID: 42, ErrorCode: 4321, FinalSize: 6}, monotime.Now()))
 		n, err = strWithTimeout.Read([]byte{0})
 		require.Zero(t, n)
 		require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: false})
+
+		// ... but the queued STOP_SENDING frame is not sent anymore
+		_, ok, _ = str.getControlFrame(monotime.Now())
+		require.False(t, ok)
+	})
+}
+
+func TestReceiveStreamCancelReadBeforeCloseForShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockSender := NewMockStreamSender(gomock.NewController(t))
+		str := newReceiveStream(42, mockSender, newTestStreamFlowController(42))
+		errChan := make(chan error, 1)
+		go func() {
+			_, err := str.Read([]byte{0})
+			errChan <- err
+		}()
+		synctest.Wait()
+
+		mockSender.EXPECT().onHasStreamControlFrame(protocol.StreamID(42), str)
+		str.CancelRead(1234)
+		str.closeForShutdown(assert.AnError)
+		require.ErrorIs(t, <-errChan, &StreamError{StreamID: 42, ErrorCode: 1234})
 	})
 }
 
@@ -866,14 +888,9 @@ func TestReceiveStreamReset(t *testing.T) {
 		strWithTimeout := &readerWithTimeout{Reader: str, Timeout: 2 * time.Second}
 
 		readErrChan := make(chan error, 1)
-		peekErrChan := make(chan error, 1)
 		go func() {
 			_, err := strWithTimeout.Read([]byte{0})
 			readErrChan <- err
-		}()
-		go func() {
-			_, err := (&peekerWithTimeout{Peeker: str, Timeout: 2 * time.Second}).Peek([]byte{0})
-			peekErrChan <- err
 		}()
 
 		synctest.Wait()
@@ -891,12 +908,6 @@ func TestReceiveStreamReset(t *testing.T) {
 			require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: true})
 		default:
 			t.Fatal("Read was not unblocked")
-		}
-		select {
-		case err := <-peekErrChan:
-			require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: true})
-		default:
-			t.Fatal("Peek was not unblocked")
 		}
 
 		// further calls to Peek return the error

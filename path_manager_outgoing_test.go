@@ -67,7 +67,7 @@ func TestPathManagerOutgoingPathProbing(t *testing.T) {
 		}
 
 		require.ErrorIs(t, p.Switch(), ErrPathNotValidated)
-		_, _, ok = pm.ShouldSwitchPath(func(pathID) bool { return true })
+		_, _, ok = pm.ApplyPathChanges(func(pathID) bool { return true })
 		require.False(t, ok)
 
 		// ... neither does receiving a random PATH_RESPONSE...
@@ -118,19 +118,19 @@ func TestPathManagerOutgoingPathProbing(t *testing.T) {
 		}
 
 		// now switch to the other path
-		_, _, ok = pm.ShouldSwitchPath(func(pathID) bool { return true })
+		_, _, ok = pm.ApplyPathChanges(func(pathID) bool { return true })
 		require.False(t, ok)
 		require.NoError(t, p.Switch())
 		// the active path can't be closed
 		require.EqualError(t, p.Close(), "cannot close active path")
 		// the switch is delayed until a connection ID is available for the path
 		var checked []pathID
-		_, _, ok = pm.ShouldSwitchPath(func(id pathID) bool {
+		_, _, ok = pm.ApplyPathChanges(func(id pathID) bool {
 			checked = append(checked, id)
 			return false
 		})
 		require.False(t, ok)
-		id, switchToTransport, ok := pm.ShouldSwitchPath(func(id pathID) bool {
+		id, switchToTransport, ok := pm.ApplyPathChanges(func(id pathID) bool {
 			checked = append(checked, id)
 			return true
 		})
@@ -139,7 +139,7 @@ func TestPathManagerOutgoingPathProbing(t *testing.T) {
 		require.Same(t, tr1, switchToTransport)
 		require.Equal(t, p.id, id)
 		require.Equal(t, []pathID{p.id, p.id}, checked)
-		_, _, ok = pm.ShouldSwitchPath(func(pathID) bool { return true })
+		_, _, ok = pm.ApplyPathChanges(func(pathID) bool { return true })
 		require.False(t, ok)
 	})
 }
@@ -291,6 +291,8 @@ func TestPathManagerOutgoingAbandonPath(t *testing.T) {
 		// closing the path multiple times is ok
 		require.NoError(t, p1.Close())
 		require.NoError(t, p1.Close())
+		require.Empty(t, retiredPaths) // retired on the run loop
+		pm.ApplyPathChanges(func(pathID) bool { return true })
 		_, _, _, ok := pm.NextPathToProbe()
 		require.False(t, ok)
 
@@ -303,6 +305,10 @@ func TestPathManagerOutgoingAbandonPath(t *testing.T) {
 			t.Fatal("should have received a path closed error")
 		}
 		require.Equal(t, []pathID{p1.id}, retiredPaths)
+		// a closed path can't be probed again
+		require.ErrorIs(t, p1.Probe(context.Background()), ErrPathClosed)
+		_, _, _, ok = pm.NextPathToProbe()
+		require.False(t, ok)
 
 		p2 := pm.NewPath(&Transport{}, time.Second, func(pathID) {})
 		go func() { errChan <- p2.Probe(context.Background()) }()
@@ -315,6 +321,7 @@ func TestPathManagerOutgoingAbandonPath(t *testing.T) {
 		require.Equal(t, protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8}), connID)
 
 		require.NoError(t, p2.Close())
+		pm.ApplyPathChanges(func(pathID) bool { return true })
 		require.Equal(t, []pathID{p1.id, p2.id}, retiredPaths)
 		_, ok = pm.Transport(p2.id)
 		require.False(t, ok)
@@ -365,6 +372,7 @@ func TestPathManagerOutgoingAbandonValidatedPath(t *testing.T) {
 		require.NoError(t, <-errChan)
 
 		require.NoError(t, p.Close())
+		pm.ApplyPathChanges(func(pathID) bool { return true })
 		require.Equal(t, []pathID{p.id}, retiredPaths,
 			"the connection ID of a validated path must be retired when the path is abandoned")
 	})

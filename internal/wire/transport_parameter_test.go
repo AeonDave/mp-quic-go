@@ -55,8 +55,12 @@ func TestTransportParametersStringRepresentation(t *testing.T) {
 		MaxDatagramFrameSize:            876,
 		EnableResetStreamAt:             true,
 		MinAckDelay:                     &minAckDelay,
+		VersionInformation: &VersionInformation{
+			ChosenVersion:     protocol.Version1,
+			AvailableVersions: []protocol.Version{protocol.Version1, protocol.Version2},
+		},
 	}
-	expected := "&wire.TransportParameters{OriginalDestinationConnectionID: deadbeef, InitialSourceConnectionID: decafbad, RetrySourceConnectionID: deadc0de, InitialMaxStreamDataBidiLocal: 1234, InitialMaxStreamDataBidiRemote: 2345, InitialMaxStreamDataUni: 3456, InitialMaxData: 4567, MaxBidiStreamNum: 1337, MaxUniStreamNum: 7331, MaxIdleTimeout: 42s, AckDelayExponent: 14, MaxAckDelay: 37ms, ActiveConnectionIDLimit: 123, StatelessResetToken: 0x112233445566778899aabbccddeeff00, MaxDatagramFrameSize: 876, EnableResetStreamAt: true, MinAckDelay: 42ms}"
+	expected := "&wire.TransportParameters{OriginalDestinationConnectionID: deadbeef, InitialSourceConnectionID: decafbad, RetrySourceConnectionID: deadc0de, InitialMaxStreamDataBidiLocal: 1234, InitialMaxStreamDataBidiRemote: 2345, InitialMaxStreamDataUni: 3456, InitialMaxData: 4567, MaxBidiStreamNum: 1337, MaxUniStreamNum: 7331, MaxIdleTimeout: 42s, AckDelayExponent: 14, MaxAckDelay: 37ms, ActiveConnectionIDLimit: 123, StatelessResetToken: 0x112233445566778899aabbccddeeff00, MaxDatagramFrameSize: 876, EnableResetStreamAt: true, MinAckDelay: 42ms, VersionInformation: {ChosenVersion: v1, AvailableVersions: [v1 v2]}}"
 	require.Equal(t, expected, p.String())
 }
 
@@ -845,6 +849,18 @@ func TestTransportParameterSetsDefaultValuesWhenNotSent(t *testing.T) {
 	require.NoError(t, p.Unmarshal(data, protocol.PerspectiveServer))
 	require.EqualValues(t, protocol.DefaultAckDelayExponent, p.AckDelayExponent)
 	require.EqualValues(t, protocol.DefaultActiveConnectionIDLimit, p.ActiveConnectionIDLimit)
+	require.Equal(t, protocol.ByteCount(65527), p.MaxUDPPayloadSize)
+}
+
+func TestTransportParameterMaxIdleTimeout(t *testing.T) {
+	for _, ms := range []uint64{0, 500, quicvarint.Max} {
+		b := quicvarint.Append(nil, uint64(maxIdleTimeoutParameterID))
+		b = quicvarint.Append(b, uint64(quicvarint.Len(ms)))
+		b = quicvarint.Append(b, ms)
+		var p TransportParameters
+		require.NoError(t, p.Unmarshal(appendInitialSourceConnectionID(b), protocol.PerspectiveClient))
+		require.Equal(t, min(int64(ms), time.Duration(math.MaxInt64).Milliseconds()), p.MaxIdleTimeout.Milliseconds())
+	}
 }
 
 func TestTransportParameterErrors(t *testing.T) {
@@ -1054,6 +1070,36 @@ func TestTransportParameterErrors(t *testing.T) {
 			}(),
 			perspective:    protocol.PerspectiveClient,
 			expectedErrMsg: "min_ack_delay (2562047h47m16.854775807s) is greater than max_ack_delay (42ms)",
+		},
+		{
+			name:           "version_information too short",
+			data:           []byte{byte(versionInformationParameterID), 0},
+			perspective:    protocol.PerspectiveServer,
+			expectedErrMsg: "invalid length for version_information: 0",
+		},
+		{
+			name:           "version_information length not a multiple of 4",
+			data:           []byte{byte(versionInformationParameterID), 6, 0, 0, 0, 1, 0, 0},
+			perspective:    protocol.PerspectiveServer,
+			expectedErrMsg: "invalid length for version_information: 6",
+		},
+		{
+			name:           "version_information with chosen version 0",
+			data:           []byte{byte(versionInformationParameterID), 8, 0, 0, 0, 0, 0, 0, 0, 1},
+			perspective:    protocol.PerspectiveServer,
+			expectedErrMsg: "version_information: Chosen Version is 0",
+		},
+		{
+			name:           "version_information with available version 0",
+			data:           []byte{byte(versionInformationParameterID), 8, 0, 0, 0, 1, 0, 0, 0, 0},
+			perspective:    protocol.PerspectiveServer,
+			expectedErrMsg: "version_information: Available Version is 0",
+		},
+		{
+			name:           "client's chosen version not in available versions",
+			data:           []byte{byte(versionInformationParameterID), 8, 0, 0, 0, 1, 0, 0, 0, 2},
+			perspective:    protocol.PerspectiveClient,
+			expectedErrMsg: "version_information: Chosen Version v1 not contained in Available Versions [0x2]",
 		},
 	}
 
@@ -1690,6 +1736,10 @@ func FuzzTransportParameters(f *testing.F) {
 			EnableResetStreamAt:     true,
 			RetrySourceConnectionID: rcid,
 			MinAckDelay:             &minAckDelay,
+			VersionInformation: &VersionInformation{
+				ChosenVersion:     protocol.Version1,
+				AvailableVersions: []protocol.Version{protocol.Version1},
+			},
 		}).Marshal(protocol.PerspectiveClient), savedParams},
 		// initial_max_path_id
 		{(&TransportParameters{

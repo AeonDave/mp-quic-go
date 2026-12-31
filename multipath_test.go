@@ -1024,6 +1024,7 @@ func TestMultipathFramesPathIDTooLarge(t *testing.T) {
 				}
 				// the maximum path ID is valid
 				conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, activate)
+				queuedFrames(conn.conn.Conn) // the peer can only retire connection IDs that were sent
 				err := handleTestFrame(t, conn.conn.Conn, tc.frame(2), protocol.Encryption1RTT)
 				switch {
 				// PATH_ACK frames for path 2 are invalid for another reason: we never sent a packet on path 2.
@@ -1652,6 +1653,7 @@ func TestMultipathMaxPTOTimers(t *testing.T) {
 	require.Equal(t, c.idleTimeoutStartTime().Add(3*c.sentPacketHandler.MaxPTO(true)), c.nextIdleTimeoutTime())
 	require.Equal(t, c.lastPacketReceivedTime.Add(c.sentPacketHandler.MaxPTO(true)*3/2), c.nextKeepAliveTime())
 
+	queuedFrames(c) // the peer can only retire connection IDs that were sent
 	// retired connection IDs are kept for 3 times the largest PTO
 	now := monotime.Now()
 	for _, f := range []wire.Frame{

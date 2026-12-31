@@ -90,6 +90,7 @@ func newMultipathSentPacketHandler(
 		&utils.ConnectionStats{},
 		true,
 		enableECN,
+		congestion.AlgorithmNewReno,
 		nil,
 		pers,
 		nil,
@@ -167,7 +168,7 @@ func getPathState(r *pathRecovery) pathState {
 }
 
 func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
+	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
 	require.Equal(t, protocol.PacketNumber(0), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
 	require.Equal(t, protocol.PacketNumber(1), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
 	sph.EnableMultipath(nil)
@@ -441,7 +442,7 @@ func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 		cc := mocks.NewMockSendAlgorithm(mockCtrl)
 		cc.EXPECT().GetCongestionWindow().AnyTimes() // reported in the connection statistics
 		cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-		cc.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		cc.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		cc.EXPECT().MaybeExitSlowStart().AnyTimes()
 		cc.EXPECT().CanSend(gomock.Any()).Return(true).AnyTimes()
 		cc.EXPECT().HasPacingBudget(gomock.Any()).Return(true).AnyTimes()
@@ -990,6 +991,7 @@ func TestSentPacketHandlerMultipathQlog(t *testing.T) {
 		&utils.ConnectionStats{},
 		true,
 		false,
+		congestion.AlgorithmNewReno,
 		nil,
 		protocol.PerspectiveClient,
 		&eventRecorder,
@@ -1149,7 +1151,7 @@ func TestSentPacketHandlerMultipathAmplificationLimit(t *testing.T) {
 	})
 
 	t.Run("without IETF Multipath QUIC", func(t *testing.T) {
-		sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, false, false, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
+		sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, false, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
 		sph.AddPath(1, false)
 		require.Equal(t, protocol.MaxByteCount, sph.AmplificationBudgetForPath(1))
 	})
@@ -1273,7 +1275,7 @@ func TestSentPacketHandlerMultipathMaxPTO(t *testing.T) {
 		rttStats := utils.NewRTTStats()
 		rttStats.SetMaxAckDelay(25 * time.Millisecond)
 		rttStats.UpdateRTT(30*time.Millisecond, 0)
-		sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
+		sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
 		require.Equal(t, rttStats.PTO(true), sph.MaxPTO(true))
 		require.Equal(t, rttStats.PTO(false), sph.MaxPTO(false))
 	})
@@ -1281,7 +1283,7 @@ func TestSentPacketHandlerMultipathMaxPTO(t *testing.T) {
 	t.Run("with multipath", func(t *testing.T) {
 		rttStats := utils.NewRTTStats()
 		rttStats.SetMaxAckDelay(25 * time.Millisecond)
-		sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
+		sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
 		sph.EnableMultipath(nil)
 		now := monotime.Now()
 		rttStats.UpdateRTT(10*time.Millisecond, 0)
@@ -1403,7 +1405,7 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 
 func TestSentPacketHandlerMultipathIgnorePacketsBelowPath0(t *testing.T) {
 	var ignored []protocol.PacketNumber
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, func(pn protocol.PacketNumber) {
+	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, func(pn protocol.PacketNumber) {
 		ignored = append(ignored, pn)
 	}, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
 	sph.EnableMultipath(nil)
@@ -1446,7 +1448,7 @@ func TestSentPacketHandlerMultipathMigratedPath(t *testing.T) {
 	require.Empty(t, tracker.Lost(2))
 
 	// MigratedPath migrates path 0
-	sph.MigratedPath(now, 1300)
+	sph.MigratedPath(now, 1300, false)
 	require.Len(t, tracker.Lost(0), 1)
 	require.Empty(t, tracker.Lost(2))
 	require.Equal(t, path2, getPathState(sph.paths[2]))
@@ -1478,7 +1480,7 @@ func TestSentPacketHandlerMultipathMigratedPathECN(t *testing.T) {
 		sph.MigratedPathForPath(id, now, 1200)
 		tracker := sph.path(id).ecnTracker.(*ecnTracker)
 		tracker.SentPacket(drainTime.Add(-1), numECNTestingPackets, protocol.ECNNon)
-		require.False(t, tracker.HandleNewlyAcked(getAckedPackets(numECNTestingPackets), 0, 0, 0))
+		require.Zero(t, tracker.HandleNewlyAcked(getAckedPackets(numECNTestingPackets), 0, 0, 0))
 		drainOldPath(t, tracker, drainTime, numECNTestingPackets+1, 0, 0)
 	}
 	migrate(1)
@@ -1583,7 +1585,7 @@ func TestSentPacketHandlerMultipathRandomized(t *testing.T) {
 				require.Equal(t, pathID, pkt.PathID)
 				pp := pathPacketNumber{PathID: pathID, PacketNumber: pn}
 				require.Zero(t, tracker.acked[pp], "acknowledged packet still in history")
-				if pkt.includedInBytesInFlight {
+				if pkt.IncludedInBytesInFlight {
 					inFlight += pkt.Length
 				}
 			}
@@ -1778,7 +1780,7 @@ func testSentPacketHandlerMultipathRandomizedTimers(t *testing.T, seed uint64) {
 			p := sph.path(pathID)
 			var inFlight protocol.ByteCount
 			for _, pkt := range p.hist.Packets() {
-				if pkt.includedInBytesInFlight {
+				if pkt.IncludedInBytesInFlight {
 					inFlight += pkt.Length
 				}
 			}
@@ -1926,14 +1928,14 @@ func (c *unregisteringCongestionController) TakeOverState(s congestion.State) { 
 // including path 0. A coupled congestion controller is removed from the state it shares with the other paths
 // when its path is abandoned, or migrates to another 4-tuple.
 func TestSentPacketHandlerMultipathCongestionControlFactory(t *testing.T) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
+	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
 	var created []protocol.PathID
 	unregistered := make(map[protocol.PathID]int)
 	controllers := make(map[protocol.PathID]*unregisteringCongestionController)
 	sph.SetCongestionControlFactory(func(pathID protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
 		created = append(created, pathID)
 		c := &unregisteringCongestionController{
-			SendAlgorithm: congestion.NewRenoSender(rttStats, size, nil),
+			SendAlgorithm: congestion.NewRenoSender(rttStats, size, false, nil),
 			pathID:        pathID,
 			unregistered:  &unregistered,
 		}
@@ -1985,7 +1987,7 @@ type renoCongestionController struct {
 func (c *renoCongestionController) Unregister() { c.unregistered = true }
 
 func testSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing.T, takesOverState bool) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
+	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
 	now := monotime.Now()
 	confirmHandshake(sph, now)
 	tracker := newPathPacketTracker()
@@ -2006,7 +2008,7 @@ func testSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing
 	var created congestion.SendAlgorithm
 	sph.SetCongestionControlFactory(func(pathID protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
 		require.Zero(t, pathID)
-		reno := congestion.NewRenoSender(rttStats, size, nil)
+		reno := congestion.NewRenoSender(rttStats, size, false, nil)
 		if takesOverState {
 			created = &unregisteringCongestionController{SendAlgorithm: reno, pathID: pathID, unregistered: &unregistered}
 		} else {

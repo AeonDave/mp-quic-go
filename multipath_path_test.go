@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
+	"github.com/AeonDave/mp-quic-go/internal/congestion"
 	"github.com/AeonDave/mp-quic-go/internal/handshake"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
@@ -106,6 +107,7 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 			&c.connStats,
 			true,
 			opts.capabilities.ECN,
+			congestion.AlgorithmNewReno,
 			c.receivedPacketHandler.IgnorePacketsBelow,
 			pers,
 			nil,
@@ -728,7 +730,7 @@ func TestMultipathPathResponseTupleReplacement(t *testing.T) {
 		require.Len(t, tc.probes, 1)
 		require.Equal(t,
 			[]ackhandler.Frame{{Frame: &wire.PathRetireConnectionIDFrame{PathID: 1, SequenceNumber: 1}}},
-			queuedFrames(c),
+			stripHandlers(queuedFrames(c)),
 		)
 		require.False(t, c.peerConnIDs.IsActiveStatelessResetToken(newTestPathNewConnectionIDFrame(1, 1).StatelessResetToken))
 

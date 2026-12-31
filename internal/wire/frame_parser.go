@@ -40,70 +40,70 @@ func NewFrameParser(supportsDatagrams, supportsResetStreamAt, supportsAckFrequen
 }
 
 // ParseType parses the frame type of the next frame.
-// It skips over PADDING frames.
+// Consecutive PADDING frames are returned as a single FrameTypePadding.
 func (p *FrameParser) ParseType(b []byte, encLevel protocol.EncryptionLevel) (FrameType, int, error) {
-	var parsed int
-	for len(b) != 0 {
-		typ, l, err := quicvarint.Parse(b)
-		parsed += l
-		if err != nil {
-			return 0, parsed, &qerr.TransportError{
-				ErrorCode:    qerr.FrameEncodingError,
-				ErrorMessage: err.Error(),
-			}
-		}
-		// Frame types must use the shortest possible encoding.
-		if l != quicvarint.Len(typ) {
-			return 0, parsed, &qerr.TransportError{
-				ErrorCode:    qerr.ProtocolViolation,
-				FrameType:    typ,
-				ErrorMessage: "frame type not minimally encoded",
-			}
-		}
-		b = b[l:]
-		if typ == 0x0 { // skip PADDING frames
-			continue
-		}
-		ft := FrameType(typ)
-		// Frames of extensions we didn't advertise are handled like unknown frame types,
-		// as if we didn't implement the extension.
-		valid := p.IsKnownFrameType(ft)
-		// DATAGRAM frames are the exception: receiving them without having advertised support is a PROTOCOL_VIOLATION
-		// (section 3 of RFC 9221).
-		if !valid && ft.IsDatagramFrameType() {
-			return 0, parsed, &qerr.TransportError{
-				ErrorCode:    qerr.ProtocolViolation,
-				FrameType:    typ,
-				ErrorMessage: "received a DATAGRAM frame, but datagram support was not advertised",
-			}
-		}
-		if !valid {
-			// Unknown frame types are only handed to the extension frame handler for 0-RTT and 1-RTT packets.
-			// Initial and Handshake packets are not authenticated against on-path attackers.
-			if p.allowUnknownFrameTypes && (encLevel == protocol.Encryption0RTT || encLevel == protocol.Encryption1RTT) {
-				return ft, parsed, nil
-			}
-			return 0, parsed, &qerr.TransportError{
-				ErrorCode:    qerr.FrameEncodingError,
-				FrameType:    typ,
-				ErrorMessage: errUnknownFrameType.Error(),
-			}
-		}
-		if !ft.isAllowedAtEncLevel(encLevel) {
-			// Receiving a frame in a packet type that doesn't permit it is a PROTOCOL_VIOLATION
-			// (section 12.4 of RFC 9000). This includes the frames of IETF Multipath QUIC and the ADD_ADDRESS frame
-			// in packets other than 1-RTT packets (section 4 of draft-ietf-quic-multipath), and the OBSERVED_ADDRESS
-			// frames outside of the application data packet number space (section 4.1 of
-			// draft-ietf-quic-address-discovery-01).
-			return 0, parsed, &qerr.TransportError{
-				ErrorCode:    qerr.ProtocolViolation,
-				FrameType:    typ,
-				ErrorMessage: fmt.Sprintf("%d not allowed at encryption level %s", ft, encLevel),
-			}
-		}
-		return ft, parsed, nil
+	if len(b) == 0 {
+		return 0, 0, io.EOF
 	}
-	return 0, parsed, io.EOF
+	typ, l, err := quicvarint.Parse(b)
+	if err != nil {
+		return 0, l, &qerr.TransportError{
+			ErrorCode:    qerr.FrameEncodingError,
+			ErrorMessage: err.Error(),
+		}
+	}
+	// Frame types must use the shortest possible encoding.
+	if l != quicvarint.Len(typ) {
+		return 0, l, &qerr.TransportError{
+			ErrorCode:    qerr.ProtocolViolation,
+			FrameType:    typ,
+			ErrorMessage: "frame type not minimally encoded",
+		}
+	}
+	ft := FrameType(typ)
+	if ft == FrameTypePadding {
+		for l < len(b) && b[l] == 0 {
+			l++
+		}
+		return ft, l, nil
+	}
+	// Frames of extensions we didn't advertise are handled like unknown frame types,
+	// as if we didn't implement the extension.
+	valid := p.IsKnownFrameType(ft)
+	// DATAGRAM frames are the exception: receiving them without having advertised support is a PROTOCOL_VIOLATION
+	// (section 3 of RFC 9221).
+	if !valid && ft.IsDatagramFrameType() {
+		return 0, l, &qerr.TransportError{
+			ErrorCode:    qerr.ProtocolViolation,
+			FrameType:    typ,
+			ErrorMessage: "received a DATAGRAM frame, but datagram support was not advertised",
+		}
+	}
+	if !valid {
+		// Unknown frame types are only handed to the extension frame handler for 0-RTT and 1-RTT packets.
+		// Initial and Handshake packets are not authenticated against on-path attackers.
+		if p.allowUnknownFrameTypes && (encLevel == protocol.Encryption0RTT || encLevel == protocol.Encryption1RTT) {
+			return ft, l, nil
+		}
+		return 0, l, &qerr.TransportError{
+			ErrorCode:    qerr.FrameEncodingError,
+			FrameType:    typ,
+			ErrorMessage: errUnknownFrameType.Error(),
+		}
+	}
+	if !ft.isAllowedAtEncLevel(encLevel) {
+		// Receiving a frame in a packet type that doesn't permit it is a PROTOCOL_VIOLATION
+		// (section 12.4 of RFC 9000). This includes the frames of IETF Multipath QUIC and the ADD_ADDRESS frame
+		// in packets other than 1-RTT packets (section 4 of draft-ietf-quic-multipath), and the OBSERVED_ADDRESS
+		// frames outside of the application data packet number space (section 4.1 of
+		// draft-ietf-quic-address-discovery-01).
+		return 0, l, &qerr.TransportError{
+			ErrorCode:    qerr.ProtocolViolation,
+			FrameType:    typ,
+			ErrorMessage: fmt.Sprintf("%d not allowed at encryption level %s", ft, encLevel),
+		}
+	}
+	return ft, l, nil
 }
 
 // AllowUnknownFrameTypes enables parsing of frame types not known to quic-go.

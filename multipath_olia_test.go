@@ -772,7 +772,7 @@ func TestOLIA_Adapter(t *testing.T) {
 	require.False(t, olia.InRecovery())
 
 	cc.OnPacketSent(monotime.Now(), 1, oliaTestMSS, true)
-	cc.OnPacketAcked(1, oliaTestMSS, cwnd)
+	cc.OnPacketAcked(1, oliaTestMSS, cwnd, 0)
 	require.Equal(t, cwnd+oliaTestMSS, cc.GetCongestionWindow())
 	cc.MaybeExitSlowStart()
 
@@ -900,7 +900,7 @@ func TestOLIA_TakeOverState(t *testing.T) {
 // It continues with the state of the controller used until then: the response to a loss detected before is kept
 // (section 7.3.2 of RFC 9002).
 func TestOLIA_Path0KeepsCongestionStateWhenMultipathBecomesActive(t *testing.T) {
-	sph := ackhandler.NewSentPacketHandler(0, protocol.InitialPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
+	sph := ackhandler.NewSentPacketHandler(0, protocol.InitialPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
 	now := monotime.Now()
 	sph.DropPackets(protocol.EncryptionInitial, now)
 	sph.DropPackets(protocol.EncryptionHandshake, now)

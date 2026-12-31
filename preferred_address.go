@@ -637,7 +637,7 @@ func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 			c.qlogTupleAssigned("", c.conn.LocalAddr(), m.addr)
 		}
 		initialPacketSize := c.config.newPathPacketSize()
-		c.sentPacketHandler.MigratedPath(now, initialPacketSize)
+		c.sentPacketHandler.MigratedPath(now, initialPacketSize, c.conn.capabilities().ECN)
 		c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 		if c.mtuDiscoverer != nil {
 			c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())

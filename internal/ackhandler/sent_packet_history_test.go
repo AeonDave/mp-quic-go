@@ -242,9 +242,9 @@ func TestSentPacketHistoryPathProbes(t *testing.T) {
 			pns = append(pns, pn)
 			switch pn {
 			case 2, 5:
-				require.True(t, p.isPathProbePacket)
+				require.True(t, p.IsPathProbePacket)
 			default:
-				require.False(t, p.isPathProbePacket)
+				require.False(t, p.IsPathProbePacket)
 			}
 		}
 		return pns
@@ -418,7 +418,7 @@ func TestSentPacketHistoryPrecedingAcked(t *testing.T) {
 	require.Equal(t, protocol.InvalidPacketNumber, packets[14].precedingAcked)
 	for pn, p := range hist.Packets() {
 		if pn == 13 {
-			require.True(t, p.isPathProbePacket)
+			require.True(t, p.IsPathProbePacket)
 			require.Equal(t, protocol.PacketNumber(12), p.precedingAcked)
 		}
 	}

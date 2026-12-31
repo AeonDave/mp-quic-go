@@ -218,7 +218,7 @@ func newCryptoSetup(
 		initialSealer: initialSealer,
 		initialOpener: initialOpener,
 		initialConnID: connID,
-		aead:          newUpdatableAEAD(rttStats, qlogger, logger, version),
+		aead:          newUpdatableAEAD(rttStats, qlogger, logger, perspective, version),
 		events:        make([]Event, 0, 16),
 		ourParams:     tp,
 		rttStats:      rttStats,
@@ -649,6 +649,9 @@ func (h *cryptoSetup) rejected0RTT() {
 
 	if had0RTTKeys {
 		h.events = append(h.events, Event{Kind: EventDiscard0RTTKeys})
+		if h.qlogger != nil {
+			h.qlogger.RecordEvent(qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient0RTT})
+		}
 	}
 }
 

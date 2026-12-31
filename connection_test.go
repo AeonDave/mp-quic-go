@@ -48,7 +48,7 @@ func connectionOptCryptoSetup(cs *mocks.MockCryptoSetup) testConnectionOpt {
 func connectionOptConnFlowController(cfc *connectionFlowController) testConnectionOpt {
 	return func(conn *Conn) {
 		conn.connFlowController = cfc
-		conn.framer = newFramer(cfc)
+		conn.framer = newFramer(cfc, conn.connIDManager, conn.connIDGenerator)
 	}
 }
 
@@ -294,7 +294,7 @@ func TestConnectionHandleConnectionFlowControlFrames(t *testing.T) {
 	connID := protocol.ConnectionID{}
 	str := NewMockStreamFrameGetter(mockCtrl)
 	str.EXPECT().priority().Return(defaultUrgency, true, uint32(0)).AnyTimes()
-	str.EXPECT().popStreamFrame(gomock.Any(), gomock.Any()).Return(ackhandler.StreamFrame{}, nil, sendStateConnBlocked)
+	str.EXPECT().popStreamFrame(gomock.Any(), gomock.Any()).Return(ackhandler.StreamFrame{}, ackhandler.Frame{}, sendStateConnBlocked)
 	tc.conn.framer.AddActiveStream(4, str)
 	tc.conn.framer.AppendStreamFrames(nil, nil, 1000, protocol.Version1)
 	// MAX_DATA frame
@@ -305,6 +305,20 @@ func TestConnectionHandleConnectionFlowControlFrames(t *testing.T) {
 	// DATA_BLOCKED frame
 	_, err = tc.conn.handleFrame(&wire.DataBlockedFrame{MaximumData: 1337}, protocol.Encryption1RTT, connID, now)
 	require.NoError(t, err)
+}
+
+func TestConnectionRetireConnectionID(t *testing.T) {
+	tc := newClientTestConnection(t, nil, nil, false)
+	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any())
+	_, err := tc.conn.handleFrame(&wire.NewConnectionIDFrame{
+		SequenceNumber: 1,
+		RetirePriorTo:  1,
+		ConnectionID:   protocol.ParseConnectionID([]byte{1, 2, 3, 4}),
+	}, protocol.Encryption1RTT, tc.destConnID, monotime.Now())
+	require.NoError(t, err)
+	frames, _ := tc.conn.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+	require.Len(t, frames, 1)
+	require.Equal(t, &wire.RetireConnectionIDFrame{SequenceNumber: 0}, frames[0].Frame)
 }
 
 func TestConnectionServerInvalidFrames(t *testing.T) {
@@ -374,6 +388,7 @@ func testConnectionClose(t *testing.T, useApplicationClose bool, expectedErr err
 			want = qlog.ConnectionClosed{
 				Initiator:        qlog.InitiatorLocal,
 				ApplicationError: &code,
+				Trigger:          qlog.ConnectionCloseTriggerApplication,
 				Reason:           expectedErr.(*qerr.ApplicationError).ErrorMessage,
 			}
 		} else {
@@ -381,6 +396,7 @@ func testConnectionClose(t *testing.T, useApplicationClose bool, expectedErr err
 			want = qlog.ConnectionClosed{
 				Initiator:       qlog.InitiatorLocal,
 				ConnectionError: &code,
+				Trigger:         qlog.ConnectionCloseTriggerError,
 				Reason:          expectedErr.(*qerr.TransportError).ErrorMessage,
 			}
 		}
@@ -658,7 +674,7 @@ func TestConnectionServerInvalidPackets(t *testing.T) {
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Header:                  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, Version: 1234},
+					Header:                  qlog.PacketHeader{PacketType: qlog.PacketTypeUnknown, PacketNumber: protocol.InvalidPacketNumber, Version: 1234},
 					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: 42,
 					Trigger:                 qlog.PacketDropUnsupportedVersion,
@@ -943,7 +959,8 @@ func testConnectionStopSending(t *testing.T, packErr error) {
 
 		errChan := make(chan error, 1)
 		go func() { errChan <- tc.conn.run() }()
-		tc.conn.queueControlFrame(&wire.PingFrame{})
+		tc.conn.framer.QueuePing()
+		tc.conn.scheduleSending()
 		synctest.Wait()
 
 		select {
@@ -1004,9 +1021,9 @@ func TestConnectionUnpacking(t *testing.T) {
 					PacketNumber:     protocol.PacketNumber(0x1337),
 					Version:          protocol.Version1,
 				},
-				Frames:                  []qlog.Frame{},
+				Frames:                  []qlog.Frame{{Frame: &qlog.PaddingFrame{Length: 1}}},
 				ECN:                     qlog.ECNCE,
-				Raw:                     qlog.RawInfo{Length: int(packet.Size()), PayloadLength: int(hdr.Length)},
+				Raw:                     qlog.RawInfo{Length: int(packet.Size()), PayloadLength: 1},
 				DatagramPayloadChecksum: 42,
 			},
 		},
@@ -1034,7 +1051,7 @@ func TestConnectionUnpacking(t *testing.T) {
 					PacketNumber:     protocol.PacketNumber(0x1337),
 					Version:          protocol.Version1,
 				},
-				Raw:                     qlog.RawInfo{Length: int(packet.Size()), PayloadLength: int(hdr.Length)},
+				Raw:                     qlog.RawInfo{Length: int(packet.Size()), PayloadLength: 1},
 				DatagramPayloadChecksum: 43,
 				Trigger:                 qlog.PacketDropDuplicate,
 			},
@@ -1048,7 +1065,7 @@ func TestConnectionUnpacking(t *testing.T) {
 	packet.ecn = protocol.ECT1
 	packet.rcvTime = rcvTime
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
-		protocol.PacketNumber(0x1337), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{0} /* PADDING */, nil,
+		protocol.PacketNumber(0x1337), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{0, 1, 0, 0} /* PADDING, PING, 2x PADDING */, nil,
 	)
 	wasProcessed, err = tc.conn.handleOnePacket(packet, 0, activePathID)
 	require.NoError(t, err)
@@ -1061,8 +1078,8 @@ func TestConnectionUnpacking(t *testing.T) {
 					PacketNumber:     protocol.PacketNumber(0x1337),
 					KeyPhaseBit:      protocol.KeyPhaseZero,
 				},
-				Raw:    qlog.RawInfo{Length: int(packet.Size()), PayloadLength: 0},
-				Frames: []qlog.Frame{},
+				Raw:    qlog.RawInfo{Length: int(packet.Size()), PayloadLength: 4},
+				Frames: []qlog.Frame{{Frame: &qlog.PaddingFrame{Length: 1}}, {Frame: &qlog.PingFrame{}}, {Frame: &qlog.PaddingFrame{Length: 2}}},
 				ECN:    qlog.ECT1,
 			},
 		},
@@ -1154,7 +1171,7 @@ func TestConnectionUnpackCoalescedPacket(t *testing.T) {
 				},
 				Raw:                     qlog.RawInfo{Length: int(firstPacketLen), PayloadLength: 1},
 				DatagramPayloadChecksum: 42,
-				Frames:                  []qlog.Frame{},
+				Frames:                  []qlog.Frame{{Frame: &qlog.PaddingFrame{Length: 1}}},
 				ECN:                     qlog.ECT1,
 			},
 			qlog.PacketReceived{
@@ -1164,13 +1181,13 @@ func TestConnectionUnpackCoalescedPacket(t *testing.T) {
 					PacketNumber:     protocol.PacketNumber(1338),
 					Version:          protocol.Version1,
 				},
-				Raw:                     qlog.RawInfo{Length: int(packet2.Size()), PayloadLength: int(hdr2.Length)},
+				Raw:                     qlog.RawInfo{Length: int(packet2.Size()), PayloadLength: 1},
 				DatagramPayloadChecksum: 42,
 				Frames:                  []qlog.Frame{{Frame: &wire.PingFrame{}}},
 				ECN:                     qlog.ECT1,
 			},
 			qlog.PacketDropped{
-				Header:                  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, DestConnectionID: incorrectSrcConnID},
+				Header:                  qlog.PacketHeader{PacketType: qlog.PacketTypeUnknown, PacketNumber: protocol.InvalidPacketNumber, DestConnectionID: incorrectSrcConnID},
 				Raw:                     qlog.RawInfo{Length: int(packet3.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: 42,
 				Trigger:                 qlog.PacketDropUnknownConnectionID,
@@ -1316,6 +1333,18 @@ func TestConnectionMaxUnprocessedPackets(t *testing.T) {
 }
 
 func TestConnectionRemoteClose(t *testing.T) {
+	t.Run("error", func(t *testing.T) {
+		testConnectionRemoteClose(t, qerr.StreamLimitError, qlog.ConnectionCloseTriggerError)
+	})
+	t.Run("no error", func(t *testing.T) {
+		testConnectionRemoteClose(t, qerr.NoError, qlog.ConnectionCloseTriggerUnspecified)
+	})
+	t.Run("application error", func(t *testing.T) {
+		testConnectionRemoteClose(t, qerr.ApplicationErrorErrorCode, qlog.ConnectionCloseTriggerApplication)
+	})
+}
+
+func testConnectionRemoteClose(t *testing.T, code qerr.TransportErrorCode, trigger qlog.ConnectionCloseTrigger) {
 	synctest.Test(t, func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		var eventRecorder events.Recorder
@@ -1330,7 +1359,7 @@ func TestConnectionRemoteClose(t *testing.T) {
 		)
 		tc.conn.rttStats.SetMaxAckDelay(25 * time.Millisecond)
 		ccf, err := (&wire.ConnectionCloseFrame{
-			ErrorCode:    uint64(qerr.StreamLimitError),
+			ErrorCode:    uint64(code),
 			ReasonPhrase: "foobar",
 		}).Append(nil, protocol.Version1)
 		require.NoError(t, err)
@@ -1346,7 +1375,7 @@ func TestConnectionRemoteClose(t *testing.T) {
 
 		synctest.Wait()
 
-		expectedErr := &qerr.TransportError{ErrorCode: qerr.StreamLimitError, ErrorMessage: "foobar", Remote: true}
+		expectedErr := &qerr.TransportError{ErrorCode: code, ErrorMessage: "foobar", Remote: true}
 		select {
 		case err := <-errChan:
 			require.ErrorIs(t, err, expectedErr)
@@ -1354,12 +1383,12 @@ func TestConnectionRemoteClose(t *testing.T) {
 			t.Fatal("timeout")
 		}
 
-		code := expectedErr.ErrorCode
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.ConnectionClosed{
 					Initiator:       qlog.InitiatorRemote,
 					ConnectionError: &code,
+					Trigger:         trigger,
 					Reason:          expectedErr.ErrorMessage,
 				},
 			},
@@ -1471,6 +1500,10 @@ func TestConnectionTransportParameters(t *testing.T) {
 		InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 		MaxBidiStreamNum:                1,
 		MaxUniStreamNum:                 1,
+		VersionInformation: &wire.VersionInformation{
+			ChosenVersion:     protocol.Version1,
+			AvailableVersions: []protocol.Version{protocol.Version1},
+		},
 	}
 	require.NoError(t, tc.conn.handleTransportParameters(params))
 	require.Equal(t, protocol.ByteCount(1337), connFC.SendWindowSize())
@@ -1494,6 +1527,10 @@ func TestConnectionTransportParameters(t *testing.T) {
 				InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 				InitialMaxStreamsBidi:           1,
 				InitialMaxStreamsUni:            1,
+				VersionInformation: &qlog.VersionInformationParameter{
+					ChosenVersion:     protocol.Version1,
+					AvailableVersions: []protocol.Version{protocol.Version1},
+				},
 			},
 		},
 		eventRecorder.Events(qlog.ParametersSet{}),
@@ -1679,6 +1716,47 @@ func TestConnectionTransportParameterValidationFailureClient(t *testing.T) {
 	})
 }
 
+func TestConnectionVersionInformationServer(t *testing.T) {
+	tc := newServerTestConnection(t, nil, nil, false)
+	err := tc.conn.handleTransportParameters(&wire.TransportParameters{
+		InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
+		VersionInformation:        &wire.VersionInformation{ChosenVersion: protocol.Version2},
+	})
+	require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.VersionNegotiationErrorErrorCode})
+}
+
+func TestConnectionVersionInformationClient(t *testing.T) {
+	v1 := protocol.Version1
+	v2 := protocol.Version2
+	// the client offered v1 and switched to v2 after Version Negotiation
+	handle := func(chosen protocol.Version, available ...protocol.Version) error {
+		tc := newClientTestConnection(t,
+			nil,
+			&Config{Versions: []Version{v1, v2}, DisablePathMTUDiscovery: true},
+			false,
+			func(c *Conn) {
+				c.version = v2
+				c.chosenVersion = v2
+				c.versionNegotiated = true
+			},
+		)
+		params := &wire.TransportParameters{
+			InitialSourceConnectionID:       tc.destConnID,
+			OriginalDestinationConnectionID: tc.destConnID,
+		}
+		if chosen != 0 {
+			params.VersionInformation = &wire.VersionInformation{ChosenVersion: chosen, AvailableVersions: available}
+		}
+		return tc.conn.handleTransportParameters(params)
+	}
+	require.NoError(t, handle(0)) // older quic-go servers don't send version_information
+	require.NoError(t, handle(v2, v2))
+	vnErr := &qerr.TransportError{ErrorCode: qerr.VersionNegotiationErrorErrorCode}
+	require.ErrorIs(t, handle(v1, v2), vnErr)     // chosen version mismatch
+	require.ErrorIs(t, handle(v2), vnErr)         // no available versions
+	require.ErrorIs(t, handle(v2, v1, v2), vnErr) // downgrade: the client would have selected v1
+}
+
 func TestConnectionHandshakeServer(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
@@ -1728,13 +1806,12 @@ func TestConnectionHandshakeServer(t *testing.T) {
 		t.Fatal("timeout")
 	}
 
-	var foundSessionTicket, foundHandshakeDone, foundNewToken bool
+	f, _ := tc.conn.cryptoStreamManager.PopCryptoFrame(protocol.Encryption1RTT, protocol.MaxByteCount, protocol.Version1)
+	assert.Equal(t, &wire.CryptoFrame{Data: []byte("session ticket")}, f.Frame)
+	var foundHandshakeDone, foundNewToken bool
 	frames, _ := tc.conn.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	for _, frame := range frames {
 		switch f := frame.Frame.(type) {
-		case *wire.CryptoFrame:
-			assert.Equal(t, []byte("session ticket"), f.Data)
-			foundSessionTicket = true
 		case *wire.HandshakeDoneFrame:
 			foundHandshakeDone = true
 		case *wire.NewTokenFrame:
@@ -1742,7 +1819,6 @@ func TestConnectionHandshakeServer(t *testing.T) {
 			foundNewToken = true
 		}
 	}
-	assert.True(t, foundSessionTicket)
 	assert.True(t, foundHandshakeDone)
 	assert.True(t, foundNewToken)
 
@@ -2166,7 +2242,7 @@ func TestConnectionPacketBuffering(t *testing.T) {
 						PacketNumber:     3,
 						Version:          protocol.Version1,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet3.Size()), PayloadLength: 8},
+					Raw:                     qlog.RawInfo{Length: int(packet3.Size()), PayloadLength: 9},
 					DatagramPayloadChecksum: datagramPayloadChecksum3,
 					Frames:                  []qlog.Frame{{Frame: &qlog.CryptoFrame{Length: 6}}},
 				},
@@ -2178,9 +2254,9 @@ func TestConnectionPacketBuffering(t *testing.T) {
 						PacketNumber:     1,
 						Version:          protocol.Version1,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet1.Size()), PayloadLength: 8},
+					Raw:                     qlog.RawInfo{Length: int(packet1.Size()), PayloadLength: 1},
 					DatagramPayloadChecksum: datagramPayloadChecksum1,
-					Frames:                  []qlog.Frame{},
+					Frames:                  []qlog.Frame{{Frame: &qlog.PaddingFrame{Length: 1}}},
 				},
 				qlog.PacketReceived{
 					Header: qlog.PacketHeader{
@@ -2190,9 +2266,9 @@ func TestConnectionPacketBuffering(t *testing.T) {
 						PacketNumber:     2,
 						Version:          protocol.Version1,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet1.Size()), PayloadLength: 8},
+					Raw:                     qlog.RawInfo{Length: int(packet1.Size()), PayloadLength: 1},
 					DatagramPayloadChecksum: datagramPayloadChecksum2,
-					Frames:                  []qlog.Frame{},
+					Frames:                  []qlog.Frame{{Frame: &qlog.PaddingFrame{Length: 1}}},
 				},
 			},
 			eventRecorder.Events(qlog.PacketReceived{}, qlog.PacketBuffered{}),
@@ -2434,6 +2510,15 @@ func TestConnectionPacingAndSendQueue(t *testing.T) {
 }
 
 func TestConnectionIdleTimeout(t *testing.T) {
+	t.Run("peer timeout below minimum", func(t *testing.T) {
+		testConnectionIdleTimeout(t, 500*time.Millisecond, protocol.MinRemoteIdleTimeout)
+	})
+	t.Run("peer timeout disabled", func(t *testing.T) {
+		testConnectionIdleTimeout(t, 0, time.Minute)
+	})
+}
+
+func testConnectionIdleTimeout(t *testing.T, peerTimeout, expectedTimeout time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		sph := mockackhandler.NewMockSentPacketHandler(mockCtrl)
@@ -2446,9 +2531,8 @@ func TestConnectionIdleTimeout(t *testing.T) {
 			connectionOptRTT(time.Millisecond),
 		)
 		// the idle timeout is set when the transport parameters are received
-		const idleTimeout = 500 * time.Millisecond
 		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
-			MaxIdleTimeout:            idleTimeout,
+			MaxIdleTimeout:            peerTimeout,
 			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
 		}))
 
@@ -2478,7 +2562,7 @@ func TestConnectionIdleTimeout(t *testing.T) {
 		case err := <-errChan:
 			require.ErrorIs(t, err, &IdleTimeoutError{})
 			require.NotZero(t, lastSendTime)
-			require.Equal(t, idleTimeout, monotime.Since(lastSendTime))
+			require.Equal(t, expectedTimeout, monotime.Since(lastSendTime))
 		case <-time.After(time.Hour):
 			t.Fatal("should have timed out")
 		}
@@ -2499,21 +2583,21 @@ func testConnectionKeepAlive(t *testing.T, enable, expectKeepAlive bool) {
 	synctest.Test(t, func(t *testing.T) {
 		var keepAlivePeriod time.Duration
 		if enable {
-			keepAlivePeriod = time.Second
+			keepAlivePeriod = time.Minute
 		}
 
 		mockCtrl := gomock.NewController(t)
 		unpacker := NewMockUnpacker(mockCtrl)
 		tc := newServerTestConnection(t,
 			mockCtrl,
-			&Config{MaxIdleTimeout: time.Second, KeepAlivePeriod: keepAlivePeriod},
+			&Config{MaxIdleTimeout: time.Minute, KeepAlivePeriod: keepAlivePeriod},
 			false,
 			connectionOptUnpacker(unpacker),
 			connectionOptHandshakeConfirmed(),
 			connectionOptRTT(time.Millisecond),
 		)
 		// the idle timeout is set when the transport parameters are received
-		const idleTimeout = 50 * time.Millisecond
+		const idleTimeout = 10 * time.Second
 		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
 			MaxIdleTimeout:            idleTimeout,
 			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
@@ -3618,12 +3702,16 @@ func TestConnectionVersionNegotiationNoMatch(t *testing.T) {
 						},
 						SupportedVersions: vnpVersions,
 					},
+					qlog.VersionInformation{
+						ClientVersions: []qlog.Version{protocol.Version1},
+						ServerVersions: vnpVersions,
+					},
 					qlog.ConnectionClosed{
 						Initiator: qlog.InitiatorLocal,
 						Trigger:   qlog.ConnectionCloseTriggerVersionMismatch,
 					},
 				},
-				eventRecorder.Events(qlog.VersionNegotiationReceived{}, qlog.ConnectionClosed{}),
+				eventRecorder.Events(qlog.VersionNegotiationReceived{}, qlog.VersionInformation{}, qlog.ConnectionClosed{}),
 			)
 		default:
 			t.Fatal("should have received a Version Negotiation packet")
@@ -3789,15 +3877,8 @@ func TestConnectionRetryAfterReceivedPacket(t *testing.T) {
 	require.True(t, wasProcessed)
 
 	require.Len(t, eventRecorder.Events(qlog.PacketReceived{}), 1)
-	require.Equal(t,
-		[]qlogwriter.Event{
-			qlog.VersionInformation{
-				ChosenVersion:  protocol.Version1,
-				ClientVersions: tc.conn.config.Versions,
-			},
-		},
-		eventRecorder.Events(qlog.VersionInformation{}),
-	)
+	// the client logs version_information when sending its first Initial
+	require.Empty(t, eventRecorder.Events(qlog.VersionInformation{}))
 	eventRecorder.Clear()
 
 	// receive a retry
@@ -3923,7 +4004,7 @@ func testConnectionConnectionIDChanges(t *testing.T, sendRetry bool) {
 						Header: qlog.PacketHeader{
 							PacketType:       qlog.PacketTypeRetry,
 							SrcConnectionID:  retryConnID,
-							DestConnectionID: dstConnID,
+							DestConnectionID: tc.srcConnID,
 							Version:          protocol.Version1,
 							Token:            &qlog.Token{Raw: []byte("foobar")},
 						},
@@ -3969,7 +4050,7 @@ func testConnectionConnectionIDChanges(t *testing.T, sendRetry bool) {
 						PacketNumber:     1,
 						Version:          protocol.Version1,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet1.Size()), PayloadLength: int(hdr1.Length)},
+					Raw:                     qlog.RawInfo{Length: int(packet1.Size())},
 					DatagramPayloadChecksum: qlog.CalculateDatagramPayloadChecksum(packet1.data),
 					Frames:                  []qlog.Frame{},
 				},
@@ -4073,6 +4154,7 @@ func TestConnectionEarlyClose(t *testing.T) {
 					qlog.ConnectionClosed{
 						Initiator:       qlog.InitiatorLocal,
 						ConnectionError: &code,
+						Trigger:         qlog.ConnectionCloseTriggerError,
 						Reason:          "early error",
 					},
 				},
@@ -4874,11 +4956,13 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 	c.sentPacketHandler.ReceivedPacket(protocol.EncryptionHandshake, monotime.Now())
 	// the client uses a connection ID of non-zero length
 	handshakeConnID := protocol.ParseConnectionID([]byte{9, 9, 9, 9})
-	c.connIDManager = newConnIDManager(handshakeConnID, func(protocol.StatelessResetToken) {}, func(protocol.StatelessResetToken) {}, c.queueControlFrame)
+	c.connIDManager = newConnIDManager(handshakeConnID, func(protocol.StatelessResetToken) {}, func(protocol.StatelessResetToken) {})
 	c.peerConnIDs = newPathConnIDManagers(c.connIDManager)
+	c.framer = newFramer(c.connFlowController, c.peerConnIDs, c.connIDGenerator)
 	// the sendConn keeps track of the remote address
 	rawConn := NewMockRawConn(mockCtrl)
 	rawConn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}).AnyTimes()
+	rawConn.EXPECT().Capabilities().Return(udp.Capabilities{}).AnyTimes()
 	c.conn = newSendConn(rawConn, tc.remoteAddr, udp.PacketInfo{}, utils.DefaultLogger)
 	connIDs := []protocol.ConnectionID{
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
@@ -4953,7 +5037,7 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 	require.Equal(t, connIDs[0], c.connIDManager.Get())
 	// The connection ID used during the handshake is retired: the client didn't provide a stateless reset token for
 	// it. The previous path is validated using another connection ID.
-	require.Contains(t, queuedFrames(c), ackhandler.Frame{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 0}})
+	require.Contains(t, stripHandlers(queuedFrames(c)), ackhandler.Frame{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 0}})
 	require.NoError(t, c.sendDuePathChallenges(monotime.Now()))
 	require.Len(t, probes, 2)
 	require.Equal(t, connIDs[1], probes[1].connID)
@@ -4967,7 +5051,7 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 	require.Equal(t, connIDs[1], c.connIDManager.Get())
 	// The connection ID used on the new path is kept for validating that path, since the client provided
 	// a stateless reset token for it.
-	require.NotContains(t, queuedFrames(c), ackhandler.Frame{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 1}})
+	require.NotContains(t, stripHandlers(queuedFrames(c)), ackhandler.Frame{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 1}})
 	require.NoError(t, c.sendDuePathChallenges(monotime.Now()))
 	require.Len(t, probes, 3)
 	require.Equal(t, connIDs[0], probes[2].connID)
@@ -5044,11 +5128,8 @@ func TestConnectionPathChallengeTrackingLimit(t *testing.T) {
 	}))
 	tr := &Transport{Conn: newUDPConnLocalhost(t), StatelessResetKey: &StatelessResetKey{}}
 	defer tr.Close()
-	path, err := tc.conn.AddPath(tr)
+	_, err := tc.conn.AddPath(tr)
 	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	require.ErrorIs(t, path.Probe(ctx), context.Canceled)
 
 	// no PATH_RESPONSE is packed if the maximum number of packets is already tracked
 	sph.EXPECT().SendMode(gomock.Any()).Return(ackhandler.SendNone)
@@ -5127,9 +5208,18 @@ func testConnectionMigration(t *testing.T, enabled bool) {
 		t.Fatal("timeout")
 	}
 
+	// closing the path retires its connection ID
+	retired := make(chan struct{})
+	tc.connRunner.EXPECT().RemoveResetToken(gomock.Any()).Do(func(protocol.StatelessResetToken) { close(retired) })
+	require.NoError(t, path.Close())
+	select {
+	case <-retired:
+	case <-time.After(time.Second):
+		t.Fatal("timeout")
+	}
+
 	// teardown
 	tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
-	tc.connRunner.EXPECT().RemoveResetToken(gomock.Any()).MaxTimes(1)
 	tc.conn.destroy(nil)
 	select {
 	case <-errChan:
@@ -5158,9 +5248,6 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 	defer tr.Close()
 	path, err := c.AddPath(tr)
 	require.NoError(t, err)
-	// add the path to the path manager, as Path.Probe does
-	pm := c.pathManagerOutgoing.Load()
-	pm.addPath(path, func(pathID) {})
 	serverConn := newUDPConnLocalhost(t)
 	queuedFrames(c)
 
@@ -5205,7 +5292,7 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{7, 8, 9}}}}, queuedFrames(c))
 
 	// once the connection switched to the path, it is the active path
-	pm.paths[path.id].isValidated = true
+	c.pathManagerOutgoing.Load().paths[path.id].isValidated = true
 	require.NoError(t, path.Switch())
 	receive(tr, [8]byte{10, 11, 12})
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{10, 11, 12}}}}, queuedFrames(c))
@@ -5236,9 +5323,7 @@ func TestConnectionClientPathChallengeOnHandshakePath(t *testing.T) {
 	defer tr.Close()
 	path, err := c.AddPath(tr)
 	require.NoError(t, err)
-	// add the path to the path manager and take its connection ID, as Path.Probe does
-	pm := c.pathManagerOutgoing.Load()
-	pm.addPath(path, func(pathID) {})
+	// take the connection ID of the path, as Path.Probe does
 	connID, ok := c.connIDManager.GetConnIDForPath(path.id)
 	require.True(t, ok)
 	require.Equal(t, pathConnID, connID)
@@ -5266,7 +5351,7 @@ func TestConnectionClientPathChallengeOnHandshakePath(t *testing.T) {
 	receive(handshakeTr, [8]byte{1, 2, 3})
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}}, queuedFrames(c))
 
-	pm.paths[path.id].isValidated = true
+	c.pathManagerOutgoing.Load().paths[path.id].isValidated = true
 	require.NoError(t, path.Switch())
 
 	// Without an unused connection ID, the PATH_CHALLENGE is not answered.
@@ -5499,52 +5584,56 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 	queuedFrames(c)
 
 	// probe and validate a path, as Path.Probe does
-	addValidatedPath := func() *Path {
+	addValidatedPath := func() (*Path, *Transport) {
 		t.Helper()
 		tr := &Transport{Conn: newUDPConnLocalhost(t)}
 		t.Cleanup(func() { tr.Close() })
 		path, err := c.AddPath(tr)
 		require.NoError(t, err)
 		pm := c.pathManagerOutgoing.Load()
-		pm.addPath(path, func(pathID) {})
-		pm.enqueueProbe(path)
+		// The run loop isn't running, so the connection can't be closed when closing the Transport.
+		pm.paths[path.id].enablePath = func(pathID) {}
+		_, _, ok := pm.ResetValidation(path.id)
+		require.True(t, ok)
+		pm.EnqueueProbe(path.id)
 		_, f, _, ok := pm.NextPathToProbe()
 		require.True(t, ok)
 		pm.HandlePathResponseFrame(&wire.PathResponseFrame{Data: f.Frame.(*wire.PathChallengeFrame).Data})
-		return path
+		return path, tr
 	}
-	switchToPath := func(path *Path) {
+	switchToPath := func(path *Path, expectedTr *Transport) {
 		t.Helper()
 		require.NoError(t, path.Switch())
-		id, tr, ok := c.pathManagerOutgoing.Load().ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
+		id, tr, ok := c.pathManagerOutgoing.Load().ApplyPathChanges(c.connIDManager.HasConnIDForPath)
 		require.True(t, ok)
 		// switching to a new path closes the send queue of the previous path
 		c.switchToNewPath(tr, id, monotime.Now())
-		require.Equal(t, path.tr.Conn.LocalAddr(), c.LocalAddr())
+		require.Same(t, expectedTr, tr)
+		require.Equal(t, tr.Conn.LocalAddr(), c.LocalAddr())
 	}
 	defer func() { c.sendQueue.Close() }()
 
-	path1 := addValidatedPath()
-	switchToPath(path1)
+	path1, tr1 := addValidatedPath()
+	switchToPath(path1, tr1)
 	require.Equal(t, connIDs[0], c.connIDManager.Get())
-	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 0}}}, queuedFrames(c))
+	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 0}}}, stripHandlers(queuedFrames(c)))
 
-	path2 := addValidatedPath()
-	switchToPath(path2)
+	path2, tr2 := addValidatedPath()
+	switchToPath(path2, tr2)
 	require.Equal(t, connIDs[1], c.connIDManager.Get())
-	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 1}}}, queuedFrames(c))
+	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 1}}}, stripHandlers(queuedFrames(c)))
 
 	// Switching back to the first path uses a new connection ID:
 	// the one used for probing that path was used on that path.
-	switchToPath(path1)
+	switchToPath(path1, tr1)
 	require.Equal(t, connIDs[2], c.connIDManager.Get())
-	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 2}}}, queuedFrames(c))
+	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 2}}}, stripHandlers(queuedFrames(c)))
 
 	// No unused connection ID is left. Switching back to the second path is delayed,
 	// since the connection ID used on the first path must not be used from another local address.
 	require.NoError(t, path2.Switch())
 	pm := c.pathManagerOutgoing.Load()
-	_, _, ok := pm.ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
+	_, _, ok := pm.ApplyPathChanges(c.connIDManager.HasConnIDForPath)
 	require.False(t, ok)
 	require.Equal(t, connIDs[2], c.connIDManager.Get())
 	_, err := c.handleFrame(&wire.NewConnectionIDFrame{
@@ -5553,12 +5642,13 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 		StatelessResetToken: protocol.StatelessResetToken{4},
 	}, protocol.Encryption1RTT, tc.destConnID, monotime.Now())
 	require.NoError(t, err)
-	id, tr, ok := pm.ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
+	id, tr, ok := pm.ApplyPathChanges(c.connIDManager.HasConnIDForPath)
 	require.True(t, ok)
 	c.switchToNewPath(tr, id, monotime.Now())
-	require.Equal(t, path2.tr.Conn.LocalAddr(), c.LocalAddr())
+	require.Same(t, tr2, tr)
+	require.Equal(t, tr2.Conn.LocalAddr(), c.LocalAddr())
 	require.Equal(t, protocol.ParseConnectionID([]byte{4, 4, 4, 4}), c.connIDManager.Get())
-	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 3}}}, queuedFrames(c))
+	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 3}}}, stripHandlers(queuedFrames(c)))
 }
 
 // The client answers the PATH_CHALLENGE that the server sends when the client probes a new path on that path.

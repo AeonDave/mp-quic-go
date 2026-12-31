@@ -494,15 +494,15 @@ func (c *MockSentPacketHandlerMaxPTOCall) DoAndReturn(f func(bool) time.Duration
 }
 
 // MigratedPath mocks base method.
-func (m *MockSentPacketHandler) MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount) {
+func (m *MockSentPacketHandler) MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount, enableECN bool) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "MigratedPath", now, initialMaxPacketSize)
+	m.ctrl.Call(m, "MigratedPath", now, initialMaxPacketSize, enableECN)
 }
 
 // MigratedPath indicates an expected call of MigratedPath.
-func (mr *MockSentPacketHandlerMockRecorder) MigratedPath(now, initialMaxPacketSize any) *MockSentPacketHandlerMigratedPathCall {
+func (mr *MockSentPacketHandlerMockRecorder) MigratedPath(now, initialMaxPacketSize, enableECN any) *MockSentPacketHandlerMigratedPathCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MigratedPath", reflect.TypeOf((*MockSentPacketHandler)(nil).MigratedPath), now, initialMaxPacketSize)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MigratedPath", reflect.TypeOf((*MockSentPacketHandler)(nil).MigratedPath), now, initialMaxPacketSize, enableECN)
 	return &MockSentPacketHandlerMigratedPathCall{Call: call}
 }
 
@@ -518,13 +518,13 @@ func (c *MockSentPacketHandlerMigratedPathCall) Return() *MockSentPacketHandlerM
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerMigratedPathCall) Do(f func(monotime.Time, protocol.ByteCount)) *MockSentPacketHandlerMigratedPathCall {
+func (c *MockSentPacketHandlerMigratedPathCall) Do(f func(monotime.Time, protocol.ByteCount, bool)) *MockSentPacketHandlerMigratedPathCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerMigratedPathCall) DoAndReturn(f func(monotime.Time, protocol.ByteCount)) *MockSentPacketHandlerMigratedPathCall {
+func (c *MockSentPacketHandlerMigratedPathCall) DoAndReturn(f func(monotime.Time, protocol.ByteCount, bool)) *MockSentPacketHandlerMigratedPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -1241,42 +1241,6 @@ func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) Do(f func(func(pr
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) DoAndReturn(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// SetECNEnabled mocks base method.
-func (m *MockSentPacketHandler) SetECNEnabled(enabled bool) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SetECNEnabled", enabled)
-}
-
-// SetECNEnabled indicates an expected call of SetECNEnabled.
-func (mr *MockSentPacketHandlerMockRecorder) SetECNEnabled(enabled any) *MockSentPacketHandlerSetECNEnabledCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetECNEnabled", reflect.TypeOf((*MockSentPacketHandler)(nil).SetECNEnabled), enabled)
-	return &MockSentPacketHandlerSetECNEnabledCall{Call: call}
-}
-
-// MockSentPacketHandlerSetECNEnabledCall wrap *gomock.Call
-type MockSentPacketHandlerSetECNEnabledCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSetECNEnabledCall) Return() *MockSentPacketHandlerSetECNEnabledCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetECNEnabledCall) Do(f func(bool)) *MockSentPacketHandlerSetECNEnabledCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetECNEnabledCall) DoAndReturn(f func(bool)) *MockSentPacketHandlerSetECNEnabledCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

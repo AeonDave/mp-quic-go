@@ -80,3 +80,41 @@ func (c *MockStreamControlFrameGettergetControlFrameCall) DoAndReturn(f func(mon
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
+
+// hasLostControlFrame mocks base method.
+func (m *MockStreamControlFrameGetter) hasLostControlFrame() bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "hasLostControlFrame")
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// hasLostControlFrame indicates an expected call of hasLostControlFrame.
+func (mr *MockStreamControlFrameGetterMockRecorder) hasLostControlFrame() *MockStreamControlFrameGetterhasLostControlFrameCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "hasLostControlFrame", reflect.TypeOf((*MockStreamControlFrameGetter)(nil).hasLostControlFrame))
+	return &MockStreamControlFrameGetterhasLostControlFrameCall{Call: call}
+}
+
+// MockStreamControlFrameGetterhasLostControlFrameCall wrap *gomock.Call
+type MockStreamControlFrameGetterhasLostControlFrameCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockStreamControlFrameGetterhasLostControlFrameCall) Return(arg0 bool) *MockStreamControlFrameGetterhasLostControlFrameCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockStreamControlFrameGetterhasLostControlFrameCall) Do(f func() bool) *MockStreamControlFrameGetterhasLostControlFrameCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockStreamControlFrameGetterhasLostControlFrameCall) DoAndReturn(f func() bool) *MockStreamControlFrameGetterhasLostControlFrameCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}

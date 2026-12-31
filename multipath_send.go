@@ -28,8 +28,8 @@ const aeadTagLen = 16
 func (c *Conn) triggerSendingMultipath(now monotime.Time) error {
 	c.pacingDeadline = 0
 
-	if offset := c.connFlowController.GetWindowUpdate(now); offset > 0 {
-		c.framer.QueueControlFrame(&wire.MaxDataFrame{MaximumData: offset})
+	if c.connFlowController.GetWindowUpdate(now) > 0 {
+		c.framer.QueueMaxData()
 	}
 
 	c.handleFailedPaths(now)
@@ -503,7 +503,7 @@ func (c *Conn) reinjectionTargetPath(candidates []*mpPath) *mpPath {
 		return nil
 	}
 	// The lost frames were already sent.
-	if !c.retransmissionQueue.HasData(protocol.Encryption1RTT) {
+	if !c.hasQueuedRetransmission() {
 		c.reinjectionPathQueue = c.reinjectionPathQueue[:0]
 		clear(c.reinjectionQueueCounts)
 		return nil
@@ -538,7 +538,7 @@ func (c *Conn) controllerSelectPath(candidates []*mpPath, now monotime.Time) *mp
 	c.mp.candidateInfos = infos
 	info, ok := c.multipathController.SelectPath(PathSelectionContext{
 		Now:               now.ToTime(),
-		HasRetransmission: c.retransmissionQueue.HasData(protocol.Encryption1RTT),
+		HasRetransmission: c.hasQueuedRetransmission(),
 		BytesInFlight:     c.sentPacketHandler.BytesInFlight(),
 		PathCongestion:    c.pathCongestionFunc,
 		Paths:             infos,

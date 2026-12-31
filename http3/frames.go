@@ -119,7 +119,17 @@ func (p *frameParser) ParseNext(qlogger qlogwriter.Recorder) (frame, error) {
 				headerLen: r.NumRead,
 			}, nil
 		case 0x4: // SETTINGS
-			return parseSettingsFrame(p, l, r.NumRead, p.streamID, qlogger)
+			f, err := parseSettingsFrame(p, l, r.NumRead, p.streamID, qlogger)
+			if err != nil {
+				// SETTINGS frames are only allowed on the control stream, which is unidirectional.
+				// On a request stream, the caller closes the connection with H3_FRAME_UNEXPECTED,
+				// no matter if the payload is valid or not.
+				if _, ok := errors.AsType[*settingsError](err); ok && p.streamID%4 >= 2 {
+					p.closeConn(quic.ApplicationErrorCode(ErrCodeSettingsError), "")
+				}
+				return nil, err
+			}
+			return f, nil
 		case 0x3: // CANCEL_PUSH
 			id, err := parseSingleVarIntPayload(p, t, l, "CANCEL_PUSH")
 			if err != nil {
@@ -253,7 +263,13 @@ type settingsError struct {
 	msg string
 }
 
-func (e *settingsError) Error() string { return e.msg }
+func (e *settingsError) Error() string { return "http3: SETTINGS error: " + e.msg }
+
+// isReservedSetting reports whether id is an HTTP/2 setting without an HTTP/3 equivalent.
+// These settings must not be sent, and receiving one is a connection error (RFC 9114, Section 7.2.4.1).
+func isReservedSetting(id uint64) bool {
+	return id >= 0x2 && id <= 0x5
+}
 
 type settingsFrame struct {
 	MaxFieldSectionSize int64 // SETTINGS_MAX_FIELD_SECTION_SIZE, -1 if not set
@@ -291,9 +307,6 @@ func parseSettingsFrame(r io.Reader, l uint64, headerLen int, streamID quic.Stre
 		}
 
 		switch id {
-		case 0x2, 0x3, 0x4, 0x5:
-			// HTTP/2 settings that have no HTTP/3 equivalent (section 7.2.4.1 of RFC 9114)
-			return nil, &frameError{Type: 0x4, err: &settingsError{fmt.Sprintf("HTTP/2 setting: %d", id)}}
 		case settingMaxFieldSectionSize:
 			if frame.MaxFieldSectionSize >= 0 {
 				return nil, &frameError{Type: 0x4, err: &settingsError{fmt.Sprintf("duplicate setting: %d", id)}}
@@ -318,6 +331,9 @@ func parseSettingsFrame(r io.Reader, l uint64, headerLen int, streamID quic.Stre
 			datagram = int64(val)
 			frame.Datagram = val == 1
 		default:
+			if isReservedSetting(id) {
+				return nil, &frameError{Type: 0x4, err: &settingsError{fmt.Sprintf("reserved setting: %#x", id)}}
+			}
 			if _, ok := frame.Other[id]; ok {
 				return nil, &frameError{Type: 0x4, err: &settingsError{fmt.Sprintf("duplicate setting: %d", id)}}
 			}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/qlogwriter/jsontext"
 )
 
 type (
@@ -75,8 +76,34 @@ func (s streamType) String() string {
 
 type version protocol.Version
 
+func (v version) Encode(enc *jsontext.Encoder) error {
+	h := encoderHelper{enc: enc}
+	h.WriteToken(jsontext.BeginObject)
+	h.WriteToken(jsontext.String("value"))
+	h.WriteToken(jsontext.String(fmt.Sprintf("%08x", uint32(v))))
+	if name := v.String(); name != "" {
+		h.WriteToken(jsontext.String("name"))
+		h.WriteToken(jsontext.String(name))
+	}
+	h.WriteToken(jsontext.EndObject)
+	return h.err
+}
+
 func (v version) String() string {
-	return fmt.Sprintf("%x", uint32(v))
+	//nolint:exhaustive // Other versions have no name.
+	switch protocol.Version(v) {
+	case 0:
+		return "version_negotiation"
+	case protocol.Version1:
+		return "v1"
+	case protocol.Version2:
+		return "v2"
+	default:
+		if v&0x0f0f0f0f == 0x0a0a0a0a {
+			return "reserved"
+		}
+		return ""
+	}
 }
 
 func encLevelToPacketNumberSpace(encLevel protocol.EncryptionLevel) string {
@@ -349,10 +376,14 @@ const (
 	ConnectionCloseTriggerIdleTimeout ConnectionCloseTrigger = "idle_timeout"
 	// Application indicates the connection was closed by the application
 	ConnectionCloseTriggerApplication ConnectionCloseTrigger = "application"
+	// Error indicates the connection was closed due to a transport error
+	ConnectionCloseTriggerError ConnectionCloseTrigger = "error"
 	// VersionMismatch indicates the connection was closed due to a QUIC version mismatch
 	ConnectionCloseTriggerVersionMismatch ConnectionCloseTrigger = "version_mismatch"
 	// StatelessReset indicates the connection was closed due to receiving a stateless reset from the peer
 	ConnectionCloseTriggerStatelessReset ConnectionCloseTrigger = "stateless_reset"
+	// Unspecified indicates it is unclear what triggered the connection close
+	ConnectionCloseTriggerUnspecified ConnectionCloseTrigger = "unspecified"
 )
 
 // DatagramPayloadChecksum is the CRC32c checksum of a UDP datagram payload.

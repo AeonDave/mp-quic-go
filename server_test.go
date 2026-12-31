@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/handshake"
@@ -164,7 +165,7 @@ func checkConnectionClose(
 					DestConnectionID: expectedDestConnID,
 					Version:          protocol.Version1,
 				},
-				Raw: qlog.RawInfo{Length: n, PayloadLength: int(parsedHdr.Length)},
+				Raw: qlog.RawInfo{Length: n, PayloadLength: int(parsedHdr.Length) - 4 - 16}, // packet number and AEAD tag
 				Frames: []qlog.Frame{
 					{Frame: &qlog.ConnectionCloseFrame{ErrorCode: uint64(expectedErrorCode)}},
 				},
@@ -225,9 +226,13 @@ func TestListenAddr(t *testing.T) {
 	require.Error(t, err)
 	require.IsType(t, &net.OpError{}, err)
 
-	ln, err := ListenAddr("127.0.0.1:0", &tls.Config{}, &Config{})
-	require.NoError(t, err)
-	defer ln.Close()
+	// Listener.Close returns before the Transport's goroutines exit.
+	// synctest.Test waits for them, so they don't leak into other tests.
+	synctest.Test(t, func(t *testing.T) {
+		ln, err := ListenAddr("127.0.0.1:0", &tls.Config{}, &Config{})
+		require.NoError(t, err)
+		ln.Close()
+	})
 }
 
 func TestServerPacketDropping(t *testing.T) {
@@ -288,8 +293,8 @@ func TestServerPacketDropping(t *testing.T) {
 			conn,
 			p,
 			0x42,
-			"",
-			qlog.PacketDropUnexpectedPacket,
+			qlog.PacketTypeUnknown,
+			qlog.PacketDropUnsupportedVersion,
 		)
 	})
 
@@ -431,6 +436,7 @@ func testServerVersionNegotiation(t *testing.T, enabled bool) {
 			require.Equal(t, protocol.ArbitraryLenConnectionID(srcConnID.Bytes()), dest)
 			require.Equal(t, protocol.ArbitraryLenConnectionID(destConnID.Bytes()), src)
 			require.NotContains(t, versions, protocol.Version(0x42))
+			require.Len(t, versions, len(server.config.Versions)+1) // one reserved version
 
 			require.Equal(t,
 				[]qlogwriter.Event{
@@ -439,7 +445,7 @@ func testServerVersionNegotiation(t *testing.T, enabled bool) {
 							SrcConnectionID:  src,
 							DestConnectionID: dest,
 						},
-						SupportedVersions: server.config.Versions,
+						SupportedVersions: versions,
 					},
 				},
 				eventRecorder.Events(qlog.VersionNegotiationSent{}),
@@ -455,9 +461,9 @@ func testServerVersionNegotiation(t *testing.T, enabled bool) {
 			require.Equal(t,
 				[]qlogwriter.Event{
 					qlog.PacketDropped{
-						Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, Version: 0x42},
+						Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeUnknown, PacketNumber: protocol.InvalidPacketNumber, Version: 0x42},
 						Raw:     qlog.RawInfo{Length: int(packet.Size()), PayloadLength: qlog.OmitLength},
-						Trigger: qlog.PacketDropUnexpectedVersion,
+						Trigger: qlog.PacketDropUnsupportedVersion,
 					},
 				},
 				eventRecorder.Events(qlog.PacketDropped{}),
@@ -923,6 +929,7 @@ func TestServerGetConfigForClientAccept(t *testing.T) {
 	recorder := newConnConstructorRecorder(&connTestHooks{})
 	server := newTestServer(t, &serverOpts{
 		config: &Config{
+			Versions: []Version{protocol.Version1},
 			GetConfigForClient: func(*ClientInfo) (*Config, error) {
 				return &Config{MaxIncomingStreams: 1234}, nil
 			},
@@ -943,6 +950,7 @@ func TestServerGetConfigForClientAccept(t *testing.T) {
 	select {
 	case args = <-recorder.Args():
 		require.EqualValues(t, 1234, args.config.MaxIncomingStreams)
+		require.Equal(t, []Version{protocol.Version1}, args.config.Versions)
 	case <-time.After(time.Second):
 		t.Fatal("timeout")
 	}

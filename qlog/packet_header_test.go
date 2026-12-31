@@ -21,7 +21,6 @@ func checkHeader(t *testing.T, hdr *PacketHeader, expected string) {
 }
 
 func TestHeaderUnknownPacketType(t *testing.T) {
-	checkHeader(t, &PacketHeader{}, `{"packet_type":"unknown"}`)
 	checkHeader(t, &PacketHeader{PacketType: PacketTypeUnknown}, `{"packet_type":"unknown"}`)
 }
 
@@ -37,7 +36,7 @@ func TestHeaderInitial(t *testing.T) {
 			"packet_type": "initial",
 			"packet_number": 42,
 			"scid": "",
-			"version": "decafbad"
+			"version": {"value": "decafbad"}
 		}`,
 	)
 }
@@ -57,7 +56,7 @@ func TestHeaderInitialWithToken(t *testing.T) {
 			"packet_number": 1337,
 			"dcid": "55667788",
 			"scid": "11223344",
-			"version": "decafbad",
+			"version": {"value": "decafbad"},
 			"token": {"raw": {"data": "deadbeef"}}
 		}`,
 	)
@@ -70,7 +69,7 @@ func TestHeaderLongPacketNumbers(t *testing.T) {
 			`{
 				"packet_type": "handshake",
 				"packet_number": 0,
-				"version": "1"
+				"version": {"value": "00000001", "name": "v1"}
 			}`,
 		)
 	})
@@ -82,7 +81,7 @@ func TestHeaderLongPacketNumbers(t *testing.T) {
 			protocol.InvalidPacketNumber,
 			`{
 				"packet_type": "handshake",
-				"version": "1"
+				"version": {"value": "00000001", "name": "v1"}
 			}`,
 		)
 	})
@@ -113,7 +112,7 @@ func TestHeaderRetry(t *testing.T) {
 			"dcid": "5566778899",
 			"scid": "11223344",
 			"token": {"raw": {"data": "deadbeef"}},
-			"version": "decafbad"
+			"version": {"value": "decafbad"}
 		}`,
 	)
 }
@@ -123,6 +122,7 @@ func TestHeader1RTT(t *testing.T) {
 		&PacketHeader{
 			PacketType:       PacketType1RTT,
 			PacketNumber:     42,
+			Version:          protocol.Version1,
 			DestConnectionID: protocol.ParseConnectionID([]byte{0x55, 0x66, 0x77, 0x88}),
 			KeyPhaseBit:      KeyPhaseOne,
 		},

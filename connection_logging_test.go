@@ -125,7 +125,7 @@ func TestConnectionLoggingUnknownFrames(t *testing.T) {
 			require.Equal(t, &qlog.UnknownFrame{FrameType: tc.frameType}, f.Frame)
 			var buf bytes.Buffer
 			require.NoError(t, f.Encode(jsontext.NewEncoder(&buf)))
-			require.JSONEq(t, fmt.Sprintf(`{"frame_type": "unknown", "frame_type_bytes": %d}`, tc.frameType), buf.String())
+			require.JSONEq(t, fmt.Sprintf(`{"frame_type": "unknown", "frame_type_value": %d}`, tc.frameType), buf.String())
 		})
 	}
 }

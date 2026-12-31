@@ -78,7 +78,7 @@ func testTraceMetadata(t *testing.T,
 	require.Equal(t, byte('\n'), data[len(data)-1])
 
 	// file_schema and serialization_format SHOULD be in the first 256 bytes,
-	// see https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html#section-3
+	// see https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-16.html#section-3
 	dec := json.NewDecoder(bytes.NewReader(data[1:256]))
 	_, err := dec.Token() // opening brace
 	require.NoError(t, err)
@@ -124,8 +124,6 @@ func testTraceMetadata(t *testing.T,
 		"file_schema":          "urn:ietf:params:qlog:file:sequential",
 		"serialization_format": "application/qlog+json-seq",
 		"title":                "quic-go qlog",
-		"qlog_format":          "JSON-SEQ",
-		"qlog_version":         "0.3",
 		"trace":                trace,
 	})
 	require.NoError(t, err)

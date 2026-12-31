@@ -36,13 +36,20 @@ func (a *oliaCongestionAdapter) OnPacketAcked(
 	packetNumber protocol.PacketNumber,
 	ackedBytes protocol.ByteCount,
 	priorInFlight protocol.ByteCount,
+	_ monotime.Time,
 ) {
 	a.OLIACongestionControl.OnPacketAcked(packetNumber, ackedBytes, priorInFlight, time.Time{}) // OLIA doesn't use the event time
 }
 
-// OnCongestionEvent is called when a packet is lost, or when the peer reports ECN-CE marked packets.
+// OnCongestionEvent is called when a packet is lost.
 func (a *oliaCongestionAdapter) OnCongestionEvent(packetNumber protocol.PacketNumber) {
 	a.OLIACongestionControl.OnCongestionEvent(packetNumber, 0, 0) // OLIA only uses the packet number
+}
+
+// OnECNCongestionEvent is called when the peer reports ECN-CE marked packets.
+// It is treated like the loss of a packet.
+func (a *oliaCongestionAdapter) OnECNCongestionEvent(largestAcked protocol.PacketNumber, _ int64, _ monotime.Time) {
+	a.OnCongestionEvent(largestAcked)
 }
 
 // TakeOverState continues with the state of the congestion controller that this controller replaces.

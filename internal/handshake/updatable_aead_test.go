@@ -46,8 +46,8 @@ func setupEndpointsWithCipherSuite(t *testing.T, cs cipherSuite, serverRTTStats 
 	rand.Read(trafficSecret1)
 	rand.Read(trafficSecret2)
 
-	client = newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.Version1)
-	server = newUpdatableAEAD(serverRTTStats, &eventRecorder, utils.DefaultLogger, protocol.Version1)
+	client = newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, protocol.Version1)
+	server = newUpdatableAEAD(serverRTTStats, &eventRecorder, utils.DefaultLogger, protocol.PerspectiveServer, protocol.Version1)
 	client.SetReadKey(cs, trafficSecret2)
 	client.SetWriteKey(cs, trafficSecret1)
 	server.SetReadKey(cs, trafficSecret1)
@@ -55,34 +55,12 @@ func setupEndpointsWithCipherSuite(t *testing.T, cs cipherSuite, serverRTTStats 
 	return client, server, &eventRecorder
 }
 
-func bothSides(ev qlogwriter.Event) []qlogwriter.Event {
-	switch ev := ev.(type) {
-	case qlog.KeyDiscarded:
-		return []qlogwriter.Event{
-			qlog.KeyDiscarded{
-				KeyType:  qlog.KeyTypeClient1RTT,
-				KeyPhase: ev.KeyPhase,
-			},
-			qlog.KeyDiscarded{
-				KeyType:  qlog.KeyTypeServer1RTT,
-				KeyPhase: ev.KeyPhase,
-			},
-		}
-	case qlog.KeyUpdated:
-		return []qlogwriter.Event{
-			qlog.KeyUpdated{
-				KeyType:  qlog.KeyTypeClient1RTT,
-				KeyPhase: ev.KeyPhase,
-				Trigger:  ev.Trigger,
-			},
-			qlog.KeyUpdated{
-				KeyType:  qlog.KeyTypeServer1RTT,
-				KeyPhase: ev.KeyPhase,
-				Trigger:  ev.Trigger,
-			},
-		}
-	default:
-		panic("unexpected event type: " + ev.Name())
+// serverKeyUpdate returns the events the server logs when updating to the given key phase.
+func serverKeyUpdate(phase protocol.KeyPhase, trigger qlog.KeyUpdateTrigger) []qlogwriter.Event {
+	return []qlogwriter.Event{
+		qlog.KeyDiscarded{KeyType: qlog.KeyTypeServer1RTT, KeyPhase: phase - 1},
+		qlog.KeyUpdated{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: phase, Trigger: trigger},
+		qlog.KeyUpdated{KeyType: qlog.KeyTypeServer1RTT, KeyPhase: phase, Trigger: trigger},
 	}
 }
 
@@ -115,7 +93,7 @@ func TestChaChaTestVector(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("QUIC %s", tc.version), func(t *testing.T) {
 			secret := splitHexString(t, "9ac312a7f877468ebe69422748ad00a1 5443f18203a07d6060f688f30f21632b")
-			aead := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, tc.version)
+			aead := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, tc.version)
 			chacha := getCipherSuite(tls.TLS_CHACHA20_POLY1305_SHA256)
 			require.Equal(t, tls.TLS_CHACHA20_POLY1305_SHA256, chacha.ID)
 			aead.SetReadKey(chacha, secret)
@@ -127,7 +105,7 @@ func TestChaChaTestVector(t *testing.T) {
 			payload := aead.Seal(nil, plaintext, 654360564, header)
 			require.Equal(t, tc.expectedPayload, payload)
 			// path 0 of the multipath extension uses the same nonce
-			aead0 := newUpdatableAEAD(utils.NewRTTStats(), nil, nil, tc.version)
+			aead0 := newUpdatableAEAD(utils.NewRTTStats(), nil, nil, protocol.PerspectiveClient, tc.version)
 			aead0.SetWriteKey(chacha, secret)
 			require.Equal(t, tc.expectedPayload, aead0.SealForPath(nil, plaintext, 0, 654360564, header))
 			packet := append(header, payload...)
@@ -135,7 +113,7 @@ func TestChaChaTestVector(t *testing.T) {
 			require.Equal(t, tc.expectedPacket, packet)
 
 			aead.SetHandshakeConfirmed()
-			peer := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, tc.version)
+			peer := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveServer, tc.version)
 			peer.SetWriteKey(chacha, tc.nextTrafficSecret)
 			header = splitHexString(t, "4600bff5")
 			payload = peer.Seal(nil, plaintext, 654360565, header)
@@ -157,8 +135,8 @@ func TestUpdatableAEADHeaderProtection(t *testing.T) {
 				rand.Read(trafficSecret1)
 				rand.Read(trafficSecret2)
 
-				client := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
-				server := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				client := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, v)
+				server := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveServer, v)
 				client.SetReadKey(cs, trafficSecret2)
 				client.SetWriteKey(cs, trafficSecret1)
 				server.SetReadKey(cs, trafficSecret1)
@@ -195,8 +173,8 @@ func TestUpdatableAEADEncryptDecryptMessage(t *testing.T) {
 				rand.Read(trafficSecret1)
 				rand.Read(trafficSecret2)
 
-				client := newUpdatableAEAD(&rttStats, nil, utils.DefaultLogger, v)
-				server := newUpdatableAEAD(&rttStats, nil, utils.DefaultLogger, v)
+				client := newUpdatableAEAD(&rttStats, nil, utils.DefaultLogger, protocol.PerspectiveClient, v)
+				server := newUpdatableAEAD(&rttStats, nil, utils.DefaultLogger, protocol.PerspectiveServer, v)
 				client.SetReadKey(cs, trafficSecret2)
 				client.SetWriteKey(cs, trafficSecret1)
 				server.SetReadKey(cs, trafficSecret1)
@@ -313,7 +291,7 @@ func TestReorderedPacketAfterKeyUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{Trigger: qlog.KeyUpdateRemote, KeyPhase: 1}),
+		serverKeyUpdate(1, qlog.KeyUpdateRemote),
 		eventRecorder.Events(),
 	)
 
@@ -369,7 +347,7 @@ func TestDropsKeys3PTOsAfterKeyUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateRemote}),
+		serverKeyUpdate(1, qlog.KeyUpdateRemote),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -378,7 +356,7 @@ func TestDropsKeys3PTOsAfterKeyUpdate(t *testing.T) {
 	_, err = server.Open(nil, encrypted02, now.Add(3*pto).Add(time.Nanosecond), 0x43, protocol.KeyPhaseZero, []byte(ad))
 	require.ErrorIs(t, err, ErrKeysDropped)
 	require.Equal(t,
-		bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
+		[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
 		eventRecorder.Events(),
 	)
 }
@@ -396,7 +374,7 @@ func TestAllowsFirstKeyUpdateImmediately(t *testing.T) {
 	_, err = server.Open(nil, encrypted, monotime.Now(), 0x1337, protocol.KeyPhaseOne, []byte(ad))
 	require.NoError(t, err)
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateRemote}),
+		serverKeyUpdate(1, qlog.KeyUpdateRemote),
 		serverTracer.Events(),
 	)
 }
@@ -447,7 +425,7 @@ func TestInitiateKeyUpdateAfterSendingMaxPackets(t *testing.T) {
 	// the first update is allowed without receiving an acknowledgement
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -471,8 +449,8 @@ func TestInitiateKeyUpdateAfterSendingMaxPackets(t *testing.T) {
 	require.Equal(t, protocol.KeyPhaseZero, server.KeyPhase())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateLocal})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateLocal)...,
 		),
 		eventRecorder.Events(),
 	)
@@ -493,7 +471,7 @@ func TestKeyUpdateEnforceACKKeyPhase(t *testing.T) {
 	}
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -585,8 +563,8 @@ func testKeyUpdateAfterReorderedACK(t *testing.T, multipath bool) {
 	require.Equal(t, protocol.KeyPhaseZero, server.KeyPhase())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateLocal})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateLocal)...,
 		),
 		serverEvents.Events(),
 	)
@@ -616,7 +594,7 @@ func TestKeyUpdateAfterOpeningMaxPackets(t *testing.T) {
 	// the first update is allowed without receiving an acknowledgement
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -638,8 +616,8 @@ func TestKeyUpdateAfterOpeningMaxPackets(t *testing.T) {
 	require.Equal(t, protocol.KeyPhaseZero, server.KeyPhase())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateLocal})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateLocal)...,
 		),
 		eventRecorder.Events(),
 	)
@@ -667,7 +645,7 @@ func TestKeyUpdateKeyPhaseSkipping(t *testing.T) {
 	}
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -700,7 +678,7 @@ func TestFastKeyUpdatesByPeer(t *testing.T) {
 	require.NoError(t, server.SetLargestAcked(0))
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -724,8 +702,8 @@ func TestFastKeyUpdatesByPeer(t *testing.T) {
 	require.Equal(t, protocol.KeyPhaseZero, server.KeyPhase())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateRemote})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateRemote)...,
 		),
 		eventRecorder.Events(),
 	)
@@ -753,7 +731,7 @@ func TestFastKeyUpdateByUs(t *testing.T) {
 	require.NoError(t, server.SetLargestAcked(0))
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		eventRecorder.Events(),
 	)
 	eventRecorder.Clear()
@@ -773,8 +751,8 @@ func TestFastKeyUpdateByUs(t *testing.T) {
 	require.Equal(t, protocol.KeyPhaseZero, server.KeyPhase())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateLocal})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateLocal)...,
 		),
 		eventRecorder.Events(),
 	)
@@ -837,7 +815,7 @@ func TestMultipathNonceTestVector(t *testing.T) {
 	suite := getCipherSuite(tls.TLS_AES_128_GCM_SHA256)
 	secret := make([]byte, suite.Hash.Size())
 	rand.Read(secret)
-	a := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.Version1)
+	a := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, protocol.Version1)
 	a.SetWriteKey(suite, secret)
 	// use the IV of the test vector
 	a.sendKeys.iv = iv
@@ -862,9 +840,9 @@ func TestMultipathNonce(t *testing.T) {
 			t.Run(fmt.Sprintf("QUIC %s/%s", v, tls.CipherSuiteName(cs.ID)), func(t *testing.T) {
 				secret := make([]byte, cs.Hash.Size())
 				rand.Read(secret)
-				sealer := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				sealer := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, v)
 				sealer.SetWriteKey(cs, secret)
-				opener := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				opener := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveServer, v)
 				opener.SetReadKey(cs, secret)
 
 				// derive the key and the IV (RFC 9001, Section 5.1 and RFC 9369, Section 3.3.2)
@@ -904,13 +882,13 @@ func TestSealOpenForPathZero(t *testing.T) {
 			t.Run(fmt.Sprintf("QUIC %s/%s", v, tls.CipherSuiteName(cs.ID)), func(t *testing.T) {
 				secret := make([]byte, cs.Hash.Size())
 				rand.Read(secret)
-				sealer := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				sealer := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, v)
 				sealer.SetWriteKey(cs, secret)
-				sealer0 := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				sealer0 := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, v)
 				sealer0.SetWriteKey(cs, secret)
-				opener := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				opener := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveServer, v)
 				opener.SetReadKey(cs, secret)
-				opener0 := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, v)
+				opener0 := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveServer, v)
 				opener0.SetReadKey(cs, secret)
 
 				for _, pn := range []protocol.PacketNumber{0x1337, 0x1338, 0x10000} {
@@ -1091,7 +1069,7 @@ func TestMultipathKeyUpdateWithReorderingOnOtherPath(t *testing.T) {
 	// the server initiates a key update
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateLocal}),
+		serverKeyUpdate(1, qlog.KeyUpdateLocal),
 		serverEvents.Events(),
 	)
 	serverEvents.Clear()
@@ -1136,7 +1114,7 @@ func TestMultipathPeerKeyUpdateOnPathWithoutCurrentKeyPackets(t *testing.T) {
 	require.NoError(t, openForPath(t, server, sealForPath(client, 2, 0), now))
 	require.Equal(t, protocol.KeyPhaseOne, server.keyPhase.Bit())
 	require.Equal(t,
-		bothSides(qlog.KeyUpdated{KeyPhase: 1, Trigger: qlog.KeyUpdateRemote}),
+		serverKeyUpdate(1, qlog.KeyUpdateRemote),
 		serverEvents.Events(),
 	)
 	serverEvents.Clear()
@@ -1160,8 +1138,8 @@ func TestMultipathPeerKeyUpdateOnPathWithoutCurrentKeyPackets(t *testing.T) {
 	require.Equal(t, protocol.KeyPhaseZero, server.keyPhase.Bit())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateRemote})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateRemote)...,
 		),
 		serverEvents.Events(),
 	)
@@ -1441,8 +1419,8 @@ func testMultipathKeyUpdateSpacing(t *testing.T, multipath, increasePTO, manyPac
 	require.Equal(t, protocol.KeyPhaseZero, server.KeyPhase())
 	require.Equal(t,
 		append(
-			bothSides(qlog.KeyDiscarded{KeyPhase: 0}),
-			bothSides(qlog.KeyUpdated{KeyPhase: 2, Trigger: qlog.KeyUpdateLocal})...,
+			[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}},
+			serverKeyUpdate(2, qlog.KeyUpdateLocal)...,
 		),
 		serverEvents.Events(),
 	)
@@ -1469,7 +1447,7 @@ func TestMultipathKeyDropTimerUsesLargestPTO(t *testing.T) {
 	require.Empty(t, serverEvents.Events())
 	err := openForPath(t, server, delayed2, now.Add(3*maxPTO+time.Nanosecond))
 	require.ErrorIs(t, err, ErrKeysDropped)
-	require.Equal(t, bothSides(qlog.KeyDiscarded{KeyPhase: 0}), serverEvents.Events())
+	require.Equal(t, []qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}}, serverEvents.Events())
 }
 
 func TestMultipathKeyDropTimerStartsOnFirstPacketWithNewKeys(t *testing.T) {
@@ -1495,7 +1473,7 @@ func TestMultipathKeyDropTimerStartsOnFirstPacketWithNewKeys(t *testing.T) {
 	for _, p := range delayed {
 		require.ErrorIs(t, openForPath(t, server, p, now.Add(3*maxPTO+time.Nanosecond)), ErrKeysDropped)
 	}
-	require.Equal(t, bothSides(qlog.KeyDiscarded{KeyPhase: 0}), serverEvents.Events())
+	require.Equal(t, []qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient1RTT, KeyPhase: 0}}, serverEvents.Events())
 }
 
 func TestMultipathKeyUpdateErrorForPacketsReceivedBeforeKeyUpdate(t *testing.T) {
@@ -1646,8 +1624,8 @@ func getClientAndServer() (client, server *updatableAEAD) {
 
 	cs := cipherSuites[0]
 	rttStats := utils.NewRTTStats()
-	client = newUpdatableAEAD(rttStats, nil, utils.DefaultLogger, protocol.Version1)
-	server = newUpdatableAEAD(rttStats, nil, utils.DefaultLogger, protocol.Version1)
+	client = newUpdatableAEAD(rttStats, nil, utils.DefaultLogger, protocol.PerspectiveClient, protocol.Version1)
+	server = newUpdatableAEAD(rttStats, nil, utils.DefaultLogger, protocol.PerspectiveServer, protocol.Version1)
 	client.SetReadKey(cs, trafficSecret2)
 	client.SetWriteKey(cs, trafficSecret1)
 	server.SetReadKey(cs, trafficSecret1)
@@ -1712,7 +1690,7 @@ func TestKeyUpdateLabel(t *testing.T) {
 			cs := getCipherSuite(tls.TLS_AES_128_GCM_SHA256)
 			secret := make([]byte, cs.Hash.Size())
 			rand.Read(secret)
-			a := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, tc.version)
+			a := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, tc.version)
 			a.SetReadKey(cs, secret)
 			a.SetWriteKey(cs, secret)
 			expected := hkdfExpandLabel(cs.Hash, secret, []byte{}, tc.label, cs.Hash.Size())
@@ -1720,7 +1698,7 @@ func TestKeyUpdateLabel(t *testing.T) {
 			require.Equal(t, expected, a.nextSendTrafficSecret)
 
 			// after a key update, the AEAD uses keys derived from the next secret
-			other := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, tc.version)
+			other := newUpdatableAEAD(utils.NewRTTStats(), nil, utils.DefaultLogger, protocol.PerspectiveClient, tc.version)
 			other.SetReadKey(cs, expected)
 			other.SetWriteKey(cs, expected)
 			a.rollKeys()

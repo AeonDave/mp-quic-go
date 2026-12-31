@@ -23,6 +23,10 @@ func check(t *testing.T, f any, expected string) {
 	require.JSONEq(t, expected, buf.String())
 }
 
+func TestPaddingFrame(t *testing.T) {
+	check(t, &PaddingFrame{Length: 37}, `{"frame_type": "padding", "raw": {"length": 37}}`)
+}
+
 func TestPingFrame(t *testing.T) {
 	check(t, &PingFrame{}, `{"frame_type": "ping"}`)
 }
@@ -305,7 +309,7 @@ func TestUnknownFrame(t *testing.T) {
 		&UnknownFrame{FrameType: 0x1f0f9c0d40},
 		`{
 			"frame_type": "unknown",
-			"frame_type_bytes": 133405871424
+			"frame_type_value": 133405871424
 		}`,
 	)
 }
@@ -388,7 +392,7 @@ func TestCryptoFrame(t *testing.T) {
 		`{
 			"frame_type": "crypto",
 			"offset": 1337,
-			"length": 6
+			"raw": {"payload_length": 6}
 		}`,
 	)
 }
@@ -422,7 +426,7 @@ func TestStreamFrame(t *testing.T) {
 				"stream_id": 42,
 				"offset": 1337,
 				"fin": true,
-				"length": 9876
+				"raw": {"payload_length": 9876}
 			}`,
 		},
 		{
@@ -436,7 +440,7 @@ func TestStreamFrame(t *testing.T) {
 				"frame_type": "stream",
 				"stream_id": 42,
 				"offset": 1337,
-				"length": 3
+				"raw": {"payload_length": 3}
 			}`,
 		},
 	}
@@ -650,7 +654,7 @@ func TestConnectionCloseFrame(t *testing.T) {
 			}`,
 		},
 		{
-			name: "unknown transport error code",
+			name: "unknown transport error code and frame type",
 			frame: &ConnectionCloseFrame{
 				ErrorCode: 0x42,
 				FrameType: 0x42,
@@ -661,7 +665,8 @@ func TestConnectionCloseFrame(t *testing.T) {
 				"error": "unknown",
 				"error_code": 66,
 				"reason": "",
-				"trigger_frame_type": 66
+				"trigger_frame_type": "unknown",
+				"trigger_frame_type_value": 66
 			}`,
 		},
 		{
@@ -702,7 +707,9 @@ func TestConnectionCloseFrame(t *testing.T) {
 				"frame_type": "connection_close",
 				"error_space": "transport",
 				"error": "protocol_violation",
-				"reason_bytes": "666f6fff626172"
+				"reason_bytes": "666f6fff626172",
+				"trigger_frame_type": "unknown",
+				"trigger_frame_type_value": 0
 			}`,
 		},
 	}
@@ -728,7 +735,7 @@ func TestDatagramFrame(t *testing.T) {
 		&DatagramFrame{Length: 1337},
 		`{
 			"frame_type": "datagram",
-			"length": 1337
+			"raw": {"payload_length": 1337}
 		}`,
 	)
 }

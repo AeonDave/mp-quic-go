@@ -27,7 +27,9 @@ const (
 	KeyUpdateError            TransportErrorCode = 0xe
 	AEADLimitReached          TransportErrorCode = 0xf
 	NoViablePathError         TransportErrorCode = 0x10
-	// VERSION_NEGOTIATION_ERROR (RFC 9368)
+	// RFC 9368
+	VersionNegotiationErrorErrorCode TransportErrorCode = 0x11
+	// VersionNegotiationErrorCode is the name used by this module before quic-go added VersionNegotiationErrorErrorCode.
 	VersionNegotiationErrorCode TransportErrorCode = 0x11
 	// error codes of the multipath extension, used in PATH_ABANDON frames (draft-ietf-quic-multipath, section 4.2.1)
 	ApplicationAbandonPath   TransportErrorCode = 0x3e
@@ -85,7 +87,7 @@ func (e TransportErrorCode) String() string {
 		return "AEAD_LIMIT_REACHED"
 	case NoViablePathError:
 		return "NO_VIABLE_PATH"
-	case VersionNegotiationErrorCode:
+	case VersionNegotiationErrorErrorCode:
 		return "VERSION_NEGOTIATION_ERROR"
 	case ApplicationAbandonPath:
 		return "APPLICATION_ABANDON_PATH"

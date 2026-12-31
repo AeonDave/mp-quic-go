@@ -220,7 +220,7 @@ func testStreamTruncatedFrame(t *testing.T, data []byte, expected string) {
 
 // If a write failed, the last frame might be incomplete, so the stream is reset instead of being closed
 // (section 7.1 of RFC 9114).
-func TestStreamCloseAfterFailedWrite(t *testing.T) {
+func TestStreamResetAfterIncompleteWrite(t *testing.T) {
 	t.Run("successful writes", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		qstr := NewMockDatagramStream(mockCtrl)
@@ -349,7 +349,11 @@ func TestStreamWriteRetry(t *testing.T) {
 			deadlineExpired = false
 			_, err = str.Write(slices.Concat(data[n:], []byte("baz")))
 			require.NoError(t, err)
-			require.Equal(t, append(getDataFrame(data), getDataFrame([]byte("baz"))...), buf.Bytes())
+			expected := append(getDataFrame(data), getDataFrame([]byte("baz"))...)
+			if cut == 0 { // nothing was written, so the retry is sent in a single DATA frame
+				expected = getDataFrame([]byte("foobarbaz"))
+			}
+			require.Equal(t, expected, buf.Bytes())
 		})
 	}
 }
@@ -386,6 +390,20 @@ func TestStreamCloseAfterPartialWrite(t *testing.T) {
 	// a FIN would truncate the DATA frame
 	qstr.EXPECT().CancelWrite(quic.StreamErrorCode(ErrCodeRequestCanceled))
 	require.Error(t, str.Close())
+}
+
+func TestStreamCloseAfterFailedWrite(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	qstr := NewMockDatagramStream(mockCtrl)
+	qstr.EXPECT().StreamID().Return(quic.StreamID(42)).AnyTimes()
+	qstr.EXPECT().Write(gomock.Any()).Return(0, os.ErrDeadlineExceeded)
+	str := newStream(qstr, nil, nil, nil)
+	_, err := str.Write([]byte("foobar"))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+	// nothing of the DATA frame was written
+	qstr.EXPECT().Close()
+	require.NoError(t, str.Close())
 }
 
 func TestStreamQlogWriteAfterConnectionClose(t *testing.T) {

@@ -21,7 +21,10 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/testdata"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
+	"github.com/AeonDave/mp-quic-go/qlog"
+	"github.com/AeonDave/mp-quic-go/qlogwriter"
 	"github.com/AeonDave/mp-quic-go/quicvarint"
+	"github.com/AeonDave/mp-quic-go/testutils/events"
 
 	"github.com/stretchr/testify/require"
 )
@@ -733,17 +736,41 @@ func Test0RTTRejectionOnTransportParametersChanged(t *testing.T) {
 	require.False(t, server.ConnectionState().DidResume)
 	require.False(t, client.ConnectionState().DidResume)
 
-	clientRTTStats := utils.NewRTTStats()
-	client, clientEvents, clientErr, server, _, serverErr := handshakeWithTLSConf(
-		t,
-		clientConf, serverConf,
-		clientRTTStats, utils.NewRTTStats(),
+	var recorder events.Recorder
+	client = NewCryptoSetupClient(
+		protocol.ConnectionID{},
 		&wire.TransportParameters{ActiveConnectionIDLimit: 2},
-		&wire.TransportParameters{ActiveConnectionIDLimit: 2, InitialMaxData: initialMaxData - 1},
+		clientConf,
 		true,
+		utils.NewRTTStats(),
+		&recorder,
+		utils.DefaultLogger.WithPrefix("client"),
+		protocol.Version1,
+		[]protocol.Version{protocol.Version1},
+		false,
 	)
+	var token protocol.StatelessResetToken
+	server = NewCryptoSetupServer(
+		protocol.ConnectionID{},
+		&net.UDPAddr{IP: net.IPv6loopback, Port: 1234},
+		&net.UDPAddr{IP: net.IPv6loopback, Port: 4321},
+		&wire.TransportParameters{ActiveConnectionIDLimit: 2, InitialMaxData: initialMaxData - 1, StatelessResetToken: &token},
+		serverConf,
+		true,
+		func(SessionTicketID, time.Time) bool { return true },
+		utils.NewRTTStats(),
+		nil,
+		utils.DefaultLogger.WithPrefix("server"),
+		protocol.Version1,
+		nil,
+	)
+	clientEvents, clientErr, _, serverErr := handshake(t, client, server)
 	require.NoError(t, clientErr)
 	require.NoError(t, serverErr)
+	require.Equal(t,
+		[]qlogwriter.Event{qlog.KeyDiscarded{KeyType: qlog.KeyTypeClient0RTT}},
+		recorder.Events(qlog.KeyDiscarded{}),
+	)
 
 	var tp *wire.TransportParameters
 	for _, ev := range clientEvents {

@@ -42,6 +42,7 @@ func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger ql
 		&utils.ConnectionStats{},
 		true,
 		false,
+		congestion.AlgorithmNewReno,
 		nil,
 		protocol.PerspectiveServer,
 		qlogger,
@@ -362,7 +363,7 @@ func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T)
 	var calls []string
 	cong.EXPECT().MaybeExitSlowStart().AnyTimes()
 	cong.EXPECT().GetCongestionWindow().Return(cwnd).AnyTimes()
-	cong.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	cong.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	cong.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	cong.EXPECT().OnCongestionEvent(gomock.Any()).Do(
 		func(pn protocol.PacketNumber) {
@@ -389,7 +390,7 @@ func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T)
 	require.True(t, inRecovery(realCong))
 	require.Equal(t,
 		[]qlogwriter.Event{
-			qlog.CongestionStateUpdated{State: qlog.CongestionStateRecovery},
+			qlog.CongestionStateUpdated{State: qlog.CongestionStateRecovery, Trigger: "packet_loss"},
 			qlog.CongestionStateUpdated{State: qlog.CongestionStateRecovery, Trigger: qlog.CongestionStateTriggerPersistentCongestion},
 		},
 		eventRecorder.Events(qlog.CongestionStateUpdated{}),
@@ -406,6 +407,7 @@ func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 		&utils.ConnectionStats{},
 		true,
 		false,
+		congestion.AlgorithmNewReno,
 		nil,
 		protocol.PerspectiveServer,
 		nil,
@@ -439,7 +441,7 @@ func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 // After a migration, the RTT estimate starts again, and so does the RTT sample requirement.
 func TestSentPacketHandlerPersistentCongestionMigration(t *testing.T) {
 	sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
-	sph.MigratedPath(start, pcTestPacketSize)
+	sph.MigratedPath(start, pcTestPacketSize, false)
 	require.Zero(t, sph.appData.firstRTTSampleTime)
 
 	sendPCTestPacket(sph, packets, start)
@@ -520,6 +522,7 @@ func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
 		&utils.ConnectionStats{},
 		true,
 		false,
+		congestion.AlgorithmNewReno,
 		nil,
 		protocol.PerspectiveClient,
 		nil,

@@ -54,7 +54,8 @@ func TestConnectionMigration(t *testing.T) {
 		tr1 := &quic.Transport{Conn: pc1}
 		defer tr1.Close()
 		pc2 := network.NewConn()
-		tr2 := &quic.Transport{Conn: pc2}
+		// hide the simnet.SimConn methods, so that the Transport uses a socket without ECN support
+		tr2 := &quic.Transport{Conn: struct{ net.PacketConn }{pc2}}
 		defer tr2.Close()
 
 		// packetsOnPath returns the number of packets sent and received on a path
@@ -213,8 +214,23 @@ func TestConnectionMigration(t *testing.T) {
 
 		// now switch and make sure that no packets are sent on path 1
 		n = len(clientEvents.Events())
+		// Switching paths replaces the connection's send conn on the run loop.
+		// Calling LocalAddr concurrently makes the race detector flag any unsynchronized access.
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			for {
+				select {
+				case <-done:
+					return
+				case <-time.After(time.Millisecond):
+					conn.LocalAddr()
+				}
+			}
+		}()
 		require.NoError(t, path.Switch())
 		sendAndReceiveFile(t) // stream 10
+
 		// the old path is assigned its own tuple, and the default tuple now refers to the new path
 		require.Equal(t, tuples([]string{"1", "0", ""}, []string{"path1"}), assignedTuples(&clientEvents))
 		require.Equal(t, tuples([]string{""}, []string{"path1"}), sentTuples(n))

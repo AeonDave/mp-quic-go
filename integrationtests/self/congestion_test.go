@@ -20,12 +20,15 @@ func TestCongestionControl(t *testing.T) {
 		bandwidth = 10_000_000 // bits per second
 		rtt       = 40 * time.Millisecond
 	)
-	throughputECN, statsECN := measureBulkTransfer(t, bandwidth, rtt, true)
-	throughputNoECN, statsNoECN := measureBulkTransfer(t, bandwidth, rtt, false)
+	throughputECN, statsECN := measureBulkTransfer(t, simnet.LinkSettings{Bandwidth: bandwidth}, rtt, true, quic.CongestionControlNewReno)
+	throughputNoECN, statsNoECN := measureBulkTransfer(t, simnet.LinkSettings{Bandwidth: bandwidth}, rtt, false, quic.CongestionControlNewReno)
+	throughputDualPI2, statsDualPI2 := measureBulkTransfer(t, simnet.LinkSettings{Bandwidth: bandwidth, DualPI2: true}, rtt, true, quic.CongestionControlNewReno)
 	t.Logf("with ECN: %.2f Mbit/s, %d packets lost, smoothed RTT %s",
 		throughputECN/1e6, statsECN.PacketsLost, statsECN.SmoothedRTT)
 	t.Logf("without ECN: %.2f Mbit/s, %d packets lost, smoothed RTT %s",
 		throughputNoECN/1e6, statsNoECN.PacketsLost, statsNoECN.SmoothedRTT)
+	t.Logf("DualPI2: %.2f Mbit/s, %d packets lost, smoothed RTT %s",
+		throughputDualPI2/1e6, statsDualPI2.PacketsLost, statsDualPI2.SmoothedRTT)
 
 	require.Greater(t, throughputECN, 0.9*bandwidth)
 	require.Less(t, throughputECN, 1.1*bandwidth)
@@ -40,11 +43,42 @@ func TestCongestionControl(t *testing.T) {
 	require.Less(t, statsNoECN.SmoothedRTT, rtt+20*time.Millisecond)
 	// with ECN, the CoDel queue marks packets instead of dropping them
 	require.Less(t, 10*statsECN.PacketsLost, statsNoECN.PacketsLost)
+
+	require.Greater(t, throughputDualPI2, 0.9*bandwidth)
+	require.Less(t, throughputDualPI2, 1.1*bandwidth)
+	require.GreaterOrEqual(t, statsDualPI2.SmoothedRTT, rtt)
+	// depending on where in the sawtooth the transfer ends, the smoothed RTT is about 50 or 65 ms
+	require.Less(t, statsDualPI2.SmoothedRTT, rtt+30*time.Millisecond)
+	// the Classic queue marks ECT(0) packets instead of dropping them
+	require.Zero(t, statsDualPI2.PacketsLost)
 }
 
-// measureBulkTransfer sends 10 MB over a link with the given bandwidth and a CoDel queue.
+func TestCongestionControlPrague(t *testing.T) {
+	const (
+		bandwidth = 10_000_000 // bits per second
+		rtt       = 40 * time.Millisecond
+	)
+	throughput, stats := measureBulkTransfer(t, simnet.LinkSettings{Bandwidth: bandwidth, DualPI2: true}, rtt, true, quic.CongestionControlPrague)
+	throughputBleached, statsBleached := measureBulkTransfer(t, simnet.LinkSettings{Bandwidth: bandwidth, DualPI2: true}, rtt, false, quic.CongestionControlPrague)
+	t.Logf("Prague: %.2f Mbit/s, %d packets lost, smoothed RTT %s",
+		throughput/1e6, stats.PacketsLost, stats.SmoothedRTT)
+	t.Logf("Prague, ECN bleached: %.2f Mbit/s, %d packets lost, smoothed RTT %s",
+		throughputBleached/1e6, statsBleached.PacketsLost, statsBleached.SmoothedRTT)
+
+	require.Greater(t, throughput, 0.9*bandwidth)
+	require.Less(t, throughput, 1.1*bandwidth)
+	// the L4S queue keeps the queuing delay at about 1 ms
+	require.Less(t, stats.SmoothedRTT, rtt+5*time.Millisecond)
+	require.Zero(t, stats.PacketsLost)
+	// ECN validation fails, and Prague responds to loss like Reno
+	require.Greater(t, throughputBleached, 0.9*bandwidth)
+	require.Less(t, throughputBleached, 1.1*bandwidth)
+}
+
+// measureBulkTransfer sends 10 MB over a link with the given uplink settings,
+// using the given congestion control algorithm on the sender.
 // It returns the throughput in bits per second, and the sender's connection stats.
-func measureBulkTransfer(t *testing.T, bandwidth int, rtt time.Duration, ecn bool) (throughput float64, stats quic.ConnectionStats) {
+func measureBulkTransfer(t *testing.T, uplink simnet.LinkSettings, rtt time.Duration, ecn bool, cc quic.CongestionControlAlgorithm) (throughput float64, stats quic.ConnectionStats) {
 	const size = 10 << 20
 
 	synctest.Test(t, func(t *testing.T) {
@@ -61,7 +95,7 @@ func measureBulkTransfer(t *testing.T, bandwidth int, rtt time.Duration, ecn boo
 			&net.UDPAddr{IP: net.ParseIP("1.0.0.1"), Port: 9001},
 			simnet.NodeBiDiLinkSettings{
 				Latency: rtt / 2,
-				Uplink:  simnet.LinkSettings{Bandwidth: bandwidth},
+				Uplink:  uplink,
 			},
 		)
 		defer clientConn.Close()
@@ -75,7 +109,7 @@ func measureBulkTransfer(t *testing.T, bandwidth int, rtt time.Duration, ecn boo
 		require.NoError(t, err)
 		defer ln.Close()
 
-		conn, err := quic.Dial(context.Background(), clientConn, ln.Addr(), getTLSClientConfig(), getQuicConfig(nil))
+		conn, err := quic.Dial(context.Background(), clientConn, ln.Addr(), getTLSClientConfig(), getQuicConfig(&quic.Config{CongestionControl: cc}))
 		require.NoError(t, err)
 		defer conn.CloseWithError(0, "")
 		sconn, err := ln.Accept(context.Background())

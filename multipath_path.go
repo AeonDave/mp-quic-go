@@ -384,10 +384,7 @@ type mpRequest struct {
 
 // newMultipathPath returns a Path that opens a path of IETF Multipath QUIC.
 func (c *Conn) newMultipathPath(newSendConn func() sendConn) *Path {
-	return &Path{
-		mp:      newMPPathHandle(c, newSendConn),
-		abandon: make(chan struct{}),
-	}
+	return &Path{mp: newMPPathHandle(c, newSendConn)}
 }
 
 // waitForMultipathNegotiation says if the kind of a path added by the application is not known yet:
@@ -1602,7 +1599,8 @@ func (c *Conn) addValidatedClientAddr(addr net.Addr) {
 		c.logger.Debugf("Failed to create a token: %s", err)
 		return
 	}
-	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
+	c.framer.QueueNewToken(token)
+	c.scheduleSending()
 }
 
 // pathSendConn returns the sendConn used for a path.

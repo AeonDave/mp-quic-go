@@ -433,9 +433,10 @@ func TestIncompatibleFollowedByCompatibleVersionNegotiation(t *testing.T) {
 	// and the server then switches to version 2.
 	require.Equal(t, quic.Version2, conn.ConnectionState().Version)
 	versionInfo := clientEvents.Events(qlog.VersionInformation{})
-	require.Len(t, versionInfo, 2)
-	require.Equal(t, quic.Version1, versionInfo[0].(qlog.VersionInformation).ChosenVersion)
-	require.Equal(t, quic.Version2, versionInfo[1].(qlog.VersionInformation).ChosenVersion)
+	require.Len(t, versionInfo, 3)
+	require.Equal(t, unsupportedVersion, versionInfo[0].(qlog.VersionInformation).ChosenVersion)
+	require.Equal(t, quic.Version1, versionInfo[1].(qlog.VersionInformation).ChosenVersion)
+	require.Equal(t, quic.Version2, versionInfo[2].(qlog.VersionInformation).ChosenVersion)
 }
 
 // downgradeRelay relays packets between a client and a server.

@@ -198,11 +198,11 @@ func issuedConnIDs(r *events.Recorder, pathID protocol.PathID) []protocol.Connec
 }
 
 // isPathValidationPacket says if a packet only contains frames that can be sent on a path
-// that is being validated: PATH_CHALLENGE, PATH_RESPONSE and PATH_ACK frames.
+// that is being validated: PATH_CHALLENGE, PATH_RESPONSE and PATH_ACK frames (and PADDING).
 func isPathValidationPacket(p qlog.PacketSent) bool {
 	for _, f := range p.Frames {
 		switch f.Frame.(type) {
-		case *qlog.PathChallengeFrame, *qlog.PathResponseFrame, *qlog.AckFrame:
+		case *qlog.PathChallengeFrame, *qlog.PathResponseFrame, *qlog.AckFrame, *qlog.PaddingFrame:
 		default:
 			return false
 		}
@@ -364,8 +364,9 @@ func TestMultipathOpenPathTimeout(t *testing.T) {
 			if !ps.Header.HasPathID || ps.Header.PathID != 1 {
 				continue
 			}
-			require.Len(t, ps.Frames, 1)
-			require.IsType(t, &qlog.PathChallengeFrame{}, ps.Frames[0].Frame)
+			require.Len(t, ps.Frames, 2)
+			require.IsType(t, &qlog.PaddingFrame{}, ps.Frames[0].Frame)
+			require.IsType(t, &qlog.PathChallengeFrame{}, ps.Frames[1].Frame)
 			require.GreaterOrEqual(t, ps.Raw.Length, protocol.MinInitialPacketSize)
 			times = append(times, ev.Time)
 		}

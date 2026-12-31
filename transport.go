@@ -834,9 +834,8 @@ func (t *Transport) handleNonQUICPacket(p receivedPacket) {
 	case t.nonQUICPackets <- p:
 	default:
 		if t.Tracer != nil {
-			t.Tracer.RecordEvent(qlog.PacketDropped{
-				Raw:     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
-				Trigger: qlog.PacketDropDOSPrevention,
+			t.Tracer.RecordEvent(qlog.UDPDatagramDropped{
+				Raw: qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 			})
 		}
 	}
@@ -845,6 +844,7 @@ func (t *Transport) handleNonQUICPacket(p receivedPacket) {
 const maxQueuedNonQUICPackets = 32
 
 // ReadNonQUICPacket reads non-QUIC packets received on the underlying connection.
+// It must not be called concurrently.
 // The detection logic is very simple: Any packet that has the first and second bit of the packet set to 0.
 // Note that this is stricter than the detection logic defined in RFC 9443.
 // Packets whose connection ID belongs to a connection with Config.EnableQUICBitGreasing are QUIC packets,

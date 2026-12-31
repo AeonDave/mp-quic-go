@@ -149,9 +149,9 @@ PATH_CHALLENGE or PATH_RESPONSE frames to 1200 bytes (`pathValidationPadding`).
 
 `path_manager_outgoing.go`, the client's path manager, is quic-go's file, with two additions: `InactivePathConnID`
 returns the connection ID of the path that a PATH_CHALLENGE received on a `Transport` is answered on
-(`respondOnProbedPath`; the `Transport` records itself in `receivedPacket.transport`), and `ShouldSwitchPath` delays
-the switch until a connection ID is available for the path (`connIDManager.HasConnIDForPath`). `switchToNewPath` enables
-or disables ECN for the new connection (`SetECNEnabled`).
+(`respondOnProbedPath`; the `Transport` records itself in `receivedPacket.transport`), and `ApplyPathChanges` takes a
+function that delays the switch until a connection ID is available for the path (`connIDManager.HasConnIDForPath`).
+`switchToNewPath` passes on to `MigratedPath` whether ECN can be used on the new connection.
 
 With IETF Multipath QUIC, a server validates the 4-tuples of each path with a `tupleManager`
 (`multipath_tuple_manager.go`), which is derived from the path manager. When quic-go changes the path manager, check
@@ -192,6 +192,31 @@ implemented in `preferred_address.go`. It changes these core files:
   `handleHandshakeConfirmed`. `addSinglePath` allows migration after the client migrated to the preferred address,
   even if the server sent `disable_active_migration`.
 
+## Control frames and retransmissions
+
+quic-go v0.67.0 removed the framer's generic queue for control frames and the retransmission queue: every frame type is
+queued, and queued again when it is lost, by the type that owns its state. This module adds to that:
+
+- `framer.go`: `QueueControlFrame` and `QueueControlFrameWithHandler` are kept for the frames of the extensions and of
+  `Conn.QueueRawFrame`. Without a handler, a lost frame is queued again. The number of queued frames is still limited
+  (`QueuedTooManyControlFrames`).
+- `framer.go`: `HasRetransmission` says if a lost control frame is queued. The reinjection policy only selects a path
+  while this is the case. For the frames queued by their stream (STOP_SENDING, MAX_STREAM_DATA and
+  STREAM_DATA_BLOCKED), it asks the streams (`hasLostControlFrame`). Lost STREAM and RESET_STREAM frames are not
+  included. Lost control frames are packed before DATAGRAM frames, on every path.
+- `conn_id_manager.go` and `conn_id_generator.go`: with IETF Multipath QUIC, the queued frames are
+  PATH_NEW_CONNECTION_ID and PATH_RETIRE_CONNECTION_ID frames. Every path has its own `connIDManager`, and therefore
+  its own queue and its own limit of unacknowledged frames (`maxRetiredConnIDs`). `pathConnIDManagers` implements the
+  framer's `retireConnIDFrameGetter` for all paths. The limit of retired connection IDs that are kept until they expire
+  (`limitConnIDsToRetire`) applies per path as well.
+
+## Congestion control
+
+`Config.CongestionControl` (NewReno or Prague) applies to every path, unless `Config.MultipathCongestionControl`
+selects a coupled controller. The `ecnTracker` of a path only uses ECT(1) if the controller of the path is Prague. When
+a coupled controller replaces the controller of path 0 after the handshake, its `ecnTracker` is replaced as well
+(`replacePath0CongestionController`).
+
 ## Persistent congestion
 
 Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY.md)) applies to all connections:
@@ -228,7 +253,6 @@ replace them with quic-go's code if quic-go fixes the same problem:
   cache, `server.go` passes it on to the configs returned by `GetConfigForClient`.
 - `internal/ackhandler/received_packet_tracker.go`: no ACK frame is generated when all packets were removed from the
   history (`GetAckFrame`, `IgnoreBelow`); quic-go v0.63.0 panics in `AckFrame.Length`.
-- `internal/ackhandler/sent_packet_handler.go`: `SetECNEnabled`.
 - `closed_conn.go`: the CONNECTION_CLOSE packets of a closed connection are limited to 3 times the bytes received,
   per address (section 10.2.1). `ReplaceWithClosed` passes the packet size.
 - `stateless_reset.go` and `transport.go`: the Transport stores the stateless reset tokens as HMAC values

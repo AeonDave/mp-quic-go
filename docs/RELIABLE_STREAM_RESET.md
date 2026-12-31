@@ -79,7 +79,7 @@ quic-go v0.63.0 negotiates the same way.
 - `internal/wire`: the frame, both transport parameter code points, and session tickets.
 - `integrationtests/self/reset_stream_at_test.go`: delivery of the reliable data between two endpoints, also when it
   exceeds the receiver's initial stream or connection flow control window.
-- `integrationtests/upstream`: quic-go v0.66.0 (sending both code points) and mp-quic-go reset streams with
+- `integrationtests/upstream`: quic-go v0.67.0 (sending both code points) and mp-quic-go reset streams with
   RESET_STREAM_AT frames in both roles.
 - `interop/multipath` (`TestPicoquic*GreaseQUICBitResetStreamAt`): picoquic only sends the draft-07 code point. The
   extension is negotiated with picoquic in both roles, and picoquic's server accepts a RESET_STREAM_AT frame.

@@ -30,7 +30,7 @@ import (
 )
 ```
 
-This module is based on quic-go v0.66.0.
+This module is based on quic-go v0.67.0.
 Its API is that of quic-go, extended with multipath configuration fields and types. To switch from quic-go, replace the import paths.
 
 Go 1.26 or later is required.
@@ -43,8 +43,8 @@ Go 1.26 or later is required.
 - Per-path packet number spaces, loss recovery, RTT estimation, congestion control, ECN validation and MTU discovery
 - Path status (available or backup), path abandonment and per-path migration of the client's address
 - Path scheduling: RoundRobin, LowLatency and MinRTT schedulers, or a custom `MultipathController`
-- Congestion control: an uncoupled Reno controller per path (the controller quic-go uses), or coupled OLIA
-  controllers (opt-in)
+- Congestion control: an uncoupled controller per path (NewReno, or Prague with `Config.CongestionControl`), or coupled
+  OLIA controllers (opt-in)
 - Duplication of selected frames on other paths, and reinjection of lost frames on a selected path
 - Optional multi-socket manager for multiple local addresses and interface changes
 - Optional address advertisement (`ADD_ADDRESS`), negotiated separately: a server announces its other addresses, and
@@ -117,6 +117,10 @@ shows automatic paths, path status, custom controllers, duplication, reinjection
 - Stream priorities following the RFC 9218 urgency and incremental parameters
 
 For use in FIPS 140-3 environments, see [FIPS140.md](FIPS140.md).
+
+## Viewing qlog Files
+
+mp-quic-go writes qlog files in the format of the current qlog drafts ([draft-ietf-quic-qlog-main-schema](https://datatracker.ietf.org/doc/draft-ietf-quic-qlog-main-schema/), [draft-ietf-quic-qlog-quic-events](https://datatracker.ietf.org/doc/draft-ietf-quic-qlog-quic-events/) and [draft-ietf-quic-qlog-h3-events](https://datatracker.ietf.org/doc/draft-ietf-quic-qlog-h3-events/)). The original [qvis](https://github.com/quiclog/qvis) is unmaintained and only reads an outdated qlog format, so it can't open these files. Use [qvis-react](https://github.com/mjoras/qvis-react) instead: a React rewrite of qvis by [Matt Joras](https://github.com/mjoras) that reads the current drafts. A hosted version is available at [qvis-react.vercel.app](https://qvis-react.vercel.app).
 
 ## Documentation
 

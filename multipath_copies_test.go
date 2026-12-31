@@ -3,6 +3,8 @@ package quic
 import (
 	"bytes"
 	"context"
+	"io"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -65,15 +67,16 @@ func TestMultipathReinjectionOnOtherPath(t *testing.T) {
 		// data is sent on path 1
 		paths, _ := tc.sendTestDataPackets(t, 3)
 		requireOnlyPath(t, paths, 1)
+		queuedFrames(c) // the connection IDs issued so far
 
 		// The first packet sent on path 1 is lost. Its frame is queued for retransmission.
 		var pns []protocol.PacketNumber
 		for i := range 4 {
 			f := &wire.MaxDataFrame{MaximumData: protocol.ByteCount(1000 + i)}
-			pns = append(pns, tc.sendTestPacket(1, []ackhandler.Frame{{Frame: f, Handler: c.retransmissionQueue.AckHandler(protocol.Encryption1RTT)}}, nil).PacketNumber)
+			pns = append(pns, tc.sendTestPacket(1, []ackhandler.Frame{{Frame: f, Handler: (*framerControlFrameHandler)(c.framer)}}, nil).PacketNumber)
 		}
 		require.NoError(t, handleTestFrame(t, c, &wire.AckFrame{PathID: 1, HasPathID: true, AckRanges: ackRangesFor(pns[1:])}, protocol.Encryption1RTT))
-		require.True(t, c.retransmissionQueue.HasData(protocol.Encryption1RTT))
+		require.True(t, c.hasQueuedRetransmission())
 		pending, _ := c.multipathReinjectionManager.GetStatistics()
 		require.Equal(t, 1, pending)
 
@@ -83,8 +86,9 @@ func TestMultipathReinjectionOnOtherPath(t *testing.T) {
 			if len(retransmitted) > 0 {
 				return shortHeaderPacket{}, errNothingToPack
 			}
-			f := c.retransmissionQueue.GetFrame(protocol.Encryption1RTT, maxSize, protocol.Version1)
-			require.NotNil(t, f)
+			frames, _ := c.framer.AppendControlFrames(nil, maxSize, monotime.Now(), protocol.Version1)
+			require.Len(t, frames, 1)
+			f := frames[0].Frame
 			retransmitted = append(retransmitted, f)
 			require.Equal(t, protocol.PathID(0), pathID)
 			buf.Data = append(buf.Data, make([]byte, 100)...)
@@ -94,6 +98,201 @@ func TestMultipathReinjectionOnOtherPath(t *testing.T) {
 		require.Equal(t, []wire.Frame{&wire.MaxDataFrame{MaximumData: 1000}}, retransmitted)
 		_, reinjected := c.multipathReinjectionManager.GetStatistics()
 		require.Equal(t, 1, reinjected)
+	})
+}
+
+// controlFrameTestStream is implemented by all types of streams that receive data.
+type controlFrameTestStream interface {
+	receiveStreamFrameHandler
+	StreamID() StreamID
+	Read([]byte) (int, error)
+	CancelRead(StreamErrorCode)
+}
+
+// streamControlFrameTests contains the frames that are queued by their stream when they are lost.
+// queue makes a stream queue the frame. Sending it for the first time is not a retransmission.
+// supersede makes the retransmission of the frame unnecessary.
+var streamControlFrameTests = []struct {
+	name             string
+	queue, supersede func(t *testing.T, c *Conn) wire.Frame
+	// The policy doesn't select a path for a lost packet that only contains this frame.
+	needsStreamFrame bool
+}{
+	{
+		name: "STOP_SENDING",
+		queue: func(t *testing.T, c *Conn) wire.Frame {
+			str := acceptTestUniStream(t, c)
+			str.CancelRead(42)
+			return &wire.StopSendingFrame{StreamID: str.StreamID(), ErrorCode: 42}
+		},
+		supersede:        func(t *testing.T, c *Conn) wire.Frame { return &wire.ResetStreamFrame{StreamID: testUniStreamID} },
+		needsStreamFrame: true,
+	},
+	{
+		name:  "MAX_STREAM_DATA, unidirectional stream",
+		queue: func(t *testing.T, c *Conn) wire.Frame { return queueTestMaxStreamData(t, acceptTestUniStream(t, c)) },
+		supersede: func(t *testing.T, c *Conn) wire.Frame {
+			return &wire.StreamFrame{StreamID: testUniStreamID, Offset: testStreamDataLen, Fin: true, DataLenPresent: true}
+		},
+	},
+	{
+		name:  "MAX_STREAM_DATA, bidirectional stream",
+		queue: func(t *testing.T, c *Conn) wire.Frame { return queueTestMaxStreamData(t, openTestStream(t, c)) },
+		supersede: func(t *testing.T, c *Conn) wire.Frame {
+			return &wire.StreamFrame{StreamID: 0, Offset: testStreamDataLen, Fin: true, DataLenPresent: true}
+		},
+	},
+	{
+		name: "STREAM_DATA_BLOCKED",
+		queue: func(t *testing.T, c *Conn) wire.Frame {
+			str := openTestStream(t, c)
+			c.framer.UpdateSendWindow(100)
+			str.sendStr.updateSendWindow(3)
+			_, err := str.Write([]byte("foobar"))
+			require.NoError(t, err)
+			return &wire.StreamDataBlockedFrame{StreamID: str.StreamID(), MaximumStreamData: 3}
+		},
+		supersede: func(t *testing.T, c *Conn) wire.Frame {
+			return &wire.MaxStreamDataFrame{StreamID: 0, MaximumStreamData: 4}
+		},
+	},
+}
+
+const (
+	testUniStreamID   protocol.StreamID  = 3 // the first unidirectional stream opened by the server
+	testStreamDataLen protocol.ByteCount = protocol.DefaultInitialMaxStreamData / 2
+)
+
+func acceptTestUniStream(t *testing.T, c *Conn) controlFrameTestStream {
+	t.Helper()
+	require.NoError(t, handleTestFrame(t, c, &wire.StreamDataBlockedFrame{StreamID: testUniStreamID}, protocol.Encryption1RTT))
+	str, err := c.streamsMap.AcceptUniStream(context.Background())
+	require.NoError(t, err)
+	return str
+}
+
+func openTestStream(t *testing.T, c *Conn) *Stream {
+	t.Helper()
+	c.streamsMap.HandleMaxStreamsFrame(&wire.MaxStreamsFrame{Type: protocol.StreamTypeBidi, MaxStreamNum: 10})
+	str, err := c.streamsMap.OpenStream()
+	require.NoError(t, err)
+	return str
+}
+
+// queueTestMaxStreamData reads enough data from the stream to increase its flow control window.
+func queueTestMaxStreamData(t *testing.T, str controlFrameTestStream) wire.Frame {
+	t.Helper()
+	require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{StreamID: str.StreamID(), Data: make([]byte, testStreamDataLen)}, monotime.Now()))
+	_, err := io.ReadFull(str, make([]byte, testStreamDataLen))
+	require.NoError(t, err)
+	return &wire.MaxStreamDataFrame{StreamID: str.StreamID(), MaximumStreamData: protocol.DefaultInitialMaxStreamData + testStreamDataLen}
+}
+
+// popTestControlFrame packs all frames that are queued, and returns the control frame equal to expected.
+func popTestControlFrame(t *testing.T, c *Conn, expected wire.Frame) ackhandler.Frame {
+	t.Helper()
+	frames, _, _ := c.framer.AppendStreamFrames(queuedFrames(c), nil, protocol.MaxPacketBufferSize, protocol.Version1)
+	i := slices.IndexFunc(frames, func(f ackhandler.Frame) bool { return reflect.DeepEqual(f.Frame, expected) })
+	require.NotEqual(t, -1, i, "%#v not found in %v", expected, frames)
+	return frames[i]
+}
+
+// The reinjection policy also selects the path for the control frames that are queued by their stream when they are lost.
+func TestMultipathReinjectionStreamControlFrames(t *testing.T) {
+	for _, tt := range streamControlFrameTests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tc := newMPCopiesTestConn(t)
+				c := tc.conn.Conn
+				policy := NewMultipathReinjectionPolicy()
+				policy.Enable()
+				policy.SetReinjectionDelay(0)
+				c.multipathReinjectionManager = NewMultipathReinjectionManager(policy)
+				c.setupMultipathObservers()
+
+				// data is sent on path 1
+				paths, _ := tc.sendTestDataPackets(t, 3)
+				requireOnlyPath(t, paths, 1)
+
+				expected := tt.queue(t, c)
+				require.False(t, c.hasQueuedRetransmission())
+				frame := popTestControlFrame(t, c, expected)
+
+				// the packet carrying the frame is lost on path 1
+				var streamFrames []ackhandler.StreamFrame
+				if tt.needsStreamFrame {
+					streamFrames = append(streamFrames, ackhandler.StreamFrame{
+						Frame:   &wire.StreamFrame{StreamID: 4, Data: []byte("foobar")},
+						Handler: &countingFrameHandler{},
+					})
+				}
+				tc.sendTestPacket(1, []ackhandler.Frame{frame}, streamFrames)
+				var pns []protocol.PacketNumber
+				for range 3 {
+					pns = append(pns, tc.sendTestPacket(1, []ackhandler.Frame{{Frame: &wire.PingFrame{}, Handler: emptyHandler{}}}, nil).PacketNumber)
+				}
+				require.NoError(t, handleTestFrame(t, c, &wire.AckFrame{PathID: 1, HasPathID: true, AckRanges: ackRangesFor(pns)}, protocol.Encryption1RTT))
+				require.True(t, c.hasQueuedRetransmission())
+
+				// The retransmission is sent on path 0, although the controller selects path 1.
+				var retransmitted []wire.Frame
+				tc.appendPacket = func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+					if len(retransmitted) > 0 {
+						return shortHeaderPacket{}, errNothingToPack
+					}
+					frames, _ := c.framer.AppendControlFrames(nil, maxSize, monotime.Now(), protocol.Version1)
+					for _, f := range frames {
+						retransmitted = append(retransmitted, f.Frame)
+					}
+					require.Equal(t, protocol.PathID(0), pathID)
+					buf.Data = append(buf.Data, make([]byte, 100)...)
+					return tc.packPacket(pathID, frames, 100, false), nil
+				}
+				require.NoError(t, c.triggerSending(monotime.Now()))
+				require.Contains(t, retransmitted, expected)
+				require.False(t, c.hasQueuedRetransmission())
+			})
+		})
+	}
+}
+
+// Lost control frames of streams only count as queued retransmissions until they are sent again,
+// or until they are not needed anymore.
+func TestMultipathQueuedStreamControlFrameRetransmission(t *testing.T) {
+	for _, tt := range streamControlFrameTests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newMPCopiesTestConn(t).conn.Conn
+				frame := popTestControlFrame(t, c, tt.queue(t, c))
+				require.False(t, c.hasQueuedRetransmission())
+				frame.Handler.OnLost(frame.Frame)
+				require.True(t, c.hasQueuedRetransmission())
+				frame = popTestControlFrame(t, c, frame.Frame)
+				require.False(t, c.hasQueuedRetransmission())
+
+				frame.Handler.OnLost(frame.Frame)
+				require.True(t, c.hasQueuedRetransmission())
+				require.NoError(t, handleTestFrame(t, c, tt.supersede(t, c), protocol.Encryption1RTT))
+				require.False(t, c.hasQueuedRetransmission())
+				// the frame was superseded before it was lost
+				frame.Handler.OnLost(frame.Frame)
+				require.False(t, c.hasQueuedRetransmission())
+			})
+		})
+	}
+
+	// RESET_STREAM_AT frames might have to wait for flow control credit.
+	// They are not included, no matter if they can be sent.
+	t.Run("RESET_STREAM", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := newMPCopiesTestConn(t).conn.Conn
+			str := openTestStream(t, c)
+			str.CancelWrite(42)
+			frame := popTestControlFrame(t, c, &wire.ResetStreamFrame{StreamID: str.StreamID(), ErrorCode: 42})
+			frame.Handler.OnLost(frame.Frame)
+			require.True(t, c.framer.HasData())
+			require.False(t, c.hasQueuedRetransmission())
+		})
 	})
 }
 
@@ -171,7 +370,7 @@ func TestMultipathReinjectionQueueLimit(t *testing.T) {
 		require.Equal(t, 1, reinjected)
 
 		// once the next packet carrying retransmissions was sent on path 1, the next lost packet is queued
-		c.retransmissionQueue.addAppData(&wire.MaxDataFrame{MaximumData: 1000})
+		(*framerControlFrameHandler)(c.framer).OnLost(&wire.MaxDataFrame{MaximumData: 1000})
 		require.Equal(t, c.mp.paths[1], c.reinjectionTargetPath([]*mpPath{c.mp.paths[0], c.mp.paths[1]}))
 		c.handlePendingReinjections(monotime.Now())
 		require.Equal(t, []protocol.PathID{1}, c.reinjectionPathQueue)
@@ -361,9 +560,10 @@ func testMultipathReinjectOnPTOAfterStreamReset(t *testing.T, resetStreamAt bool
 		const streamID protocol.StreamID = 4
 		mockSender := NewMockStreamSender(tc.mockCtrl)
 		mockSender.EXPECT().onHasStreamData(streamID, gomock.Any()).AnyTimes()
+		mockSender.EXPECT().supportsResetStreamAt().Return(resetStreamAt).AnyTimes()
 		// Path 1 potentially fails when its PTO expires: the frames sent on it are declared lost.
 		mockSender.EXPECT().onHasStreamRetransmission(streamID, gomock.Any()).AnyTimes()
-		str := newSendStream(context.Background(), streamID, mockSender, newTestStreamFlowControllerWithSendWindow(streamID, protocol.MaxByteCount), resetStreamAt)
+		str := newSendStream(context.Background(), streamID, mockSender, newTestStreamFlowControllerWithSendWindow(streamID, protocol.MaxByteCount))
 		// lorem | ipsum (reliable size) dolor | sit
 		popFrame := func() ackhandler.StreamFrame {
 			f, _, _ := str.popStreamFrame(protocol.MaxByteCount, protocol.Version1)
@@ -428,7 +628,7 @@ func TestMultipathReinjectOnPTOStreamDataBlocked(t *testing.T) {
 		require.NoError(t, err)
 		str2, err := c.streamsMap.OpenUniStream()
 		require.NoError(t, err)
-		handler := c.retransmissionQueue.AckHandler(protocol.Encryption1RTT)
+		handler := (*framerControlFrameHandler)(c.framer)
 		tc.sendTestPacket(1, []ackhandler.Frame{
 			{Frame: &wire.StreamDataBlockedFrame{StreamID: str1.StreamID(), MaximumStreamData: 100}, Handler: handler},
 			{Frame: &wire.StreamDataBlockedFrame{StreamID: str2.StreamID(), MaximumStreamData: 200}, Handler: handler},
@@ -496,7 +696,7 @@ func TestMultipathDuplicationLostCopy(t *testing.T) {
 		require.True(t, ok)
 		require.Zero(t, inFlight)
 		require.Zero(t, handler.lost)
-		require.False(t, c.retransmissionQueue.HasData(protocol.Encryption1RTT))
+		require.False(t, c.hasQueuedRetransmission())
 		pending, _ := c.multipathReinjectionManager.GetStatistics()
 		require.Zero(t, pending)
 
@@ -520,7 +720,7 @@ func TestMultipathDuplicationAfterStreamReset(t *testing.T) {
 
 		mockSender := NewMockStreamSender(tc.mockCtrl)
 		mockSender.EXPECT().onHasStreamData(protocol.StreamID(4), gomock.Any())
-		str := newSendStream(context.Background(), 4, mockSender, newTestStreamFlowControllerWithSendWindow(4, protocol.MaxByteCount), false)
+		str := newSendStream(context.Background(), 4, mockSender, newTestStreamFlowControllerWithSendWindow(4, protocol.MaxByteCount))
 		_, err := str.Write([]byte("foobar"))
 		require.NoError(t, err)
 		f, _, _ := str.popStreamFrame(protocol.MaxByteCount, protocol.Version1)

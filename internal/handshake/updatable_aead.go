@@ -158,9 +158,10 @@ type updatableAEAD struct {
 
 	rttStats *utils.RTTStats
 
-	qlogger qlogwriter.Recorder
-	logger  utils.Logger
-	version protocol.Version
+	qlogger     qlogwriter.Recorder
+	logger      utils.Logger
+	perspective protocol.Perspective
+	version     protocol.Version
 
 	nonceBuf [8]byte
 }
@@ -170,13 +171,14 @@ var (
 	_ ShortHeaderSealer = &updatableAEAD{}
 )
 
-func newUpdatableAEAD(rttStats *utils.RTTStats, qlogger qlogwriter.Recorder, logger utils.Logger, version protocol.Version) *updatableAEAD {
+func newUpdatableAEAD(rttStats *utils.RTTStats, qlogger qlogwriter.Recorder, logger utils.Logger, perspective protocol.Perspective, version protocol.Version) *updatableAEAD {
 	return &updatableAEAD{
 		firstPacketNumber: protocol.InvalidPacketNumber,
 		path0:             newPathKeys(0),
 		rttStats:          rttStats,
 		qlogger:           qlogger,
 		logger:            logger,
+		perspective:       perspective,
 		version:           version,
 	}
 }
@@ -258,15 +260,17 @@ func (a *updatableAEAD) rollKeys() {
 		a.logger.Debugf("Dropping key phase %d ahead of scheduled time. Drop time was: %s", a.keyPhase-1, a.prevRcvAEADExpiry)
 		if a.qlogger != nil {
 			a.qlogger.RecordEvent(qlog.KeyDiscarded{
-				KeyType:  qlog.KeyTypeClient1RTT,
-				KeyPhase: a.keyPhase - 1,
-			})
-			a.qlogger.RecordEvent(qlog.KeyDiscarded{
-				KeyType:  qlog.KeyTypeServer1RTT,
+				KeyType:  encLevelToKeyType(protocol.Encryption1RTT, a.perspective.Opposite()),
 				KeyPhase: a.keyPhase - 1,
 			})
 		}
 		a.prevRcvAEADExpiry = 0
+	}
+	if a.qlogger != nil {
+		a.qlogger.RecordEvent(qlog.KeyDiscarded{
+			KeyType:  encLevelToKeyType(protocol.Encryption1RTT, a.perspective),
+			KeyPhase: a.keyPhase,
+		})
 	}
 
 	a.keyPhase++
@@ -435,11 +439,7 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 		a.logger.Debugf("Dropping key phase %d", a.keyPhase-1)
 		if a.qlogger != nil {
 			a.qlogger.RecordEvent(qlog.KeyDiscarded{
-				KeyType:  qlog.KeyTypeClient1RTT,
-				KeyPhase: a.keyPhase - 1,
-			})
-			a.qlogger.RecordEvent(qlog.KeyDiscarded{
-				KeyType:  qlog.KeyTypeServer1RTT,
+				KeyType:  encLevelToKeyType(protocol.Encryption1RTT, a.perspective.Opposite()),
 				KeyPhase: a.keyPhase - 1,
 			})
 		}

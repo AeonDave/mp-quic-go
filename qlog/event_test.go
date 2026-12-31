@@ -94,7 +94,7 @@ func TestStartedConnection(t *testing.T) {
 		Remote: remoteInfo,
 	})
 
-	require.Equal(t, "transport:connection_started", name)
+	require.Equal(t, "quic:connection_started", name)
 	require.JSONEq(t, `{
 		"local": {"address_v4": {"ip": "192.168.13.37", "port": 42}},
 		"remote": {"address_v6": {"ip": "2001:db8::1", "port": 24}}
@@ -108,7 +108,7 @@ func TestTupleAssigned(t *testing.T) {
 		Remote:  TupleEndpointInfo{IPv6: netip.MustParseAddrPort("[2001:db8::1]:24")},
 	})
 
-	require.Equal(t, "transport:tuple_assigned", name)
+	require.Equal(t, "quic:tuple_assigned", name)
 	require.JSONEq(t, `{
 		"tuple_id": "1",
 		"tuple_local": {"address_v4": {"ip": "192.168.13.37", "port": 42}},
@@ -119,22 +119,33 @@ func TestTupleAssigned(t *testing.T) {
 func TestVersionInformation(t *testing.T) {
 	name, ev := testEventEncoding(t, &VersionInformation{ChosenVersion: 0x1337})
 
-	require.Equal(t, "transport:version_information", name)
-	require.JSONEq(t, `{"chosen_version": "1337"}`, ev)
+	require.Equal(t, "quic:version_information", name)
+	require.JSONEq(t, `{"chosen_version": {"value": "00001337"}}`, ev)
 }
 
 func TestVersionInformationWithNegotiation(t *testing.T) {
 	name, ev := testEventEncoding(t, &VersionInformation{
 		ChosenVersion:  0x1337,
-		ClientVersions: []Version{1, 2, 3},
-		ServerVersions: []Version{4, 5, 6},
+		ClientVersions: []Version{protocol.Version1, protocol.Version2},
+		ServerVersions: []Version{0x1a2a3a4a, 6},
 	})
 
-	require.Equal(t, "transport:version_information", name)
+	require.Equal(t, "quic:version_information", name)
 	require.JSONEq(t, `{
-		"chosen_version": "1337",
-		"client_versions": ["1", "2", "3"],
-		"server_versions": ["4", "5", "6"]
+		"chosen_version": {"value": "00001337"},
+		"client_versions": [{"value": "00000001", "name": "v1"}, {"value": "6b3343cf", "name": "v2"}],
+		"server_versions": [{"value": "1a2a3a4a", "name": "reserved"}, {"value": "00000006"}]
+	}`, ev)
+}
+
+func TestVersionInformationNoChosenVersion(t *testing.T) {
+	_, ev := testEventEncoding(t, &VersionInformation{
+		ClientVersions: []Version{1},
+		ServerVersions: []Version{4, 5},
+	})
+	require.JSONEq(t, `{
+		"client_versions": [{"value": "00000001", "name": "v1"}],
+		"server_versions": [{"value": "00000004"}, {"value": "00000005"}]
 	}`, ev)
 }
 
@@ -145,7 +156,7 @@ func TestStreamPriorityUpdated(t *testing.T) {
 		Incremental: true,
 	})
 
-	require.Equal(t, "transport:priority_updated", name)
+	require.Equal(t, "quic:priority_updated", name)
 	require.JSONEq(t, `{
 		"stream_id": 42,
 		"new": "u=2, i"
@@ -158,7 +169,7 @@ func TestIdleTimeouts(t *testing.T) {
 		Trigger:   ConnectionCloseTriggerIdleTimeout,
 	})
 
-	require.Equal(t, "transport:connection_closed", name)
+	require.Equal(t, "quic:connection_closed", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"trigger": "idle_timeout"
@@ -171,7 +182,7 @@ func TestReceivedStatelessResetPacket(t *testing.T) {
 		Trigger:   ConnectionCloseTriggerStatelessReset,
 	})
 
-	require.Equal(t, "transport:connection_closed", name)
+	require.Equal(t, "quic:connection_closed", name)
 	require.JSONEq(t, `{
 		"initiator": "remote",
 		"trigger": "stateless_reset"
@@ -184,7 +195,7 @@ func TestVersionNegotiationFailure(t *testing.T) {
 		Trigger:   ConnectionCloseTriggerVersionMismatch,
 	})
 
-	require.Equal(t, "transport:connection_closed", name)
+	require.Equal(t, "quic:connection_closed", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"trigger": "version_mismatch"
@@ -198,7 +209,7 @@ func TestApplicationErrors(t *testing.T) {
 		Reason:           "foobar",
 	})
 
-	require.Equal(t, "transport:connection_closed", name)
+	require.Equal(t, "quic:connection_closed", name)
 	require.JSONEq(t, `{
 		"initiator": "remote",
 		"application_error": "unknown",
@@ -244,7 +255,7 @@ func TestTransportErrors(t *testing.T) {
 				Reason:          "foobar",
 			})
 
-			require.Equal(t, "transport:connection_closed", name)
+			require.Equal(t, "quic:connection_closed", name)
 			require.JSONEq(t, fmt.Sprintf(`{
 				"initiator": "local",
 				"connection_error": %q,
@@ -279,7 +290,7 @@ func TestTransportCryptoError(t *testing.T) {
 		Reason:          "foobar",
 	})
 
-	require.Equal(t, "transport:connection_closed", name)
+	require.Equal(t, "quic:connection_closed", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"connection_error": "crypto_error_0x12a",
@@ -309,10 +320,11 @@ func TestSentTransportParameters(t *testing.T) {
 		InitialMaxStreamsBidi:           10,
 		InitialMaxStreamsUni:            20,
 		MaxDatagramFrameSize:            protocol.InvalidByteCount,
+		VersionInformation:              &VersionInformationParameter{ChosenVersion: protocol.Version1},
 		EnableResetStreamAt:             true,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"original_destination_connection_id": "deadc0de",
@@ -331,6 +343,10 @@ func TestSentTransportParameters(t *testing.T) {
 		"initial_max_stream_data_uni": 3000,
 		"initial_max_streams_bidi": 10,
 		"initial_max_streams_uni": 20,
+		"version_information": {
+			"chosen_version": {"value": "00000001", "name": "v1"},
+			"available_versions": []
+		},
 		"reset_stream_at": true
 	}`, ev)
 }
@@ -343,13 +359,14 @@ func TestServerTransportParametersWithoutStatelessResetToken(t *testing.T) {
 		ActiveConnectionIDLimit:         7,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"original_destination_connection_id": "deadc0de",
 		"initial_source_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"active_connection_id_limit": 7,
 		"max_datagram_frame_size": 0
 	}`, ev)
@@ -362,7 +379,7 @@ func TestTransportParametersWithoutRetrySourceConnectionID(t *testing.T) {
 		StatelessResetToken: &protocol.StatelessResetToken{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00},
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"original_destination_connection_id": "",
@@ -370,6 +387,7 @@ func TestTransportParametersWithoutRetrySourceConnectionID(t *testing.T) {
 		"stateless_reset_token": "112233445566778899aabbccddeeff00",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"max_datagram_frame_size": 0
 	}`, ev)
 }
@@ -405,7 +423,7 @@ func testTransportParametersWithPreferredAddress(t *testing.T, hasIPv4, hasIPv6 
 		PreferredAddress: preferredAddress,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	var addresses string
 	if hasIPv4 {
 		addresses += `"address_v4": {"ip": "12.34.56.78", "port": 123},`
@@ -419,6 +437,7 @@ func testTransportParametersWithPreferredAddress(t *testing.T, hasIPv4, hasIPv6 
 		"initial_source_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"max_datagram_frame_size": 0,
 		"preferred_address": {
 			%s
@@ -435,13 +454,14 @@ func TestTransportParametersWithDatagramExtension(t *testing.T) {
 		MaxDatagramFrameSize: 1337,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"original_destination_connection_id": "",
 		"initial_source_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"max_datagram_frame_size": 1337
 	}`, ev)
 }
@@ -455,12 +475,13 @@ func TestTransportParametersWithMultipathExtension(t *testing.T) {
 		InitialMaxPathID:     &initialMaxPathID,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "remote",
 		"initial_source_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"initial_max_path_id": 7
 	}`, ev)
 }
@@ -475,12 +496,13 @@ func TestTransportParametersWithAddAddressExtension(t *testing.T) {
 		EnableAddAddress:     true,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "remote",
 		"initial_source_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"initial_max_path_id": 2,
 		"add_address": true
 	}`, ev)
@@ -495,13 +517,14 @@ func TestTransportParametersWithAddressDiscovery(t *testing.T) {
 			AddressDiscovery:     &val,
 		})
 
-		require.Equal(t, "transport:parameters_set", name)
+		require.Equal(t, "quic:parameters_set", name)
 		require.JSONEq(t, fmt.Sprintf(`{
 			"initiator": "local",
 			"initial_source_connection_id": "",
 			"original_destination_connection_id": "",
 			"disable_active_migration": false,
 			"ack_delay_exponent": 0,
+			"max_ack_delay": 0,
 			"address_discovery": %d
 		}`, val), ev)
 	}
@@ -515,13 +538,14 @@ func TestTransportParametersWithGreaseQUICBit(t *testing.T) {
 		GreaseQUICBit:        true,
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "local",
 		"initial_source_connection_id": "",
 		"original_destination_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
+		"max_ack_delay": 0,
 		"grease_quic_bit": true
 	}`, ev)
 }
@@ -530,15 +554,24 @@ func TestReceivedTransportParameters(t *testing.T) {
 	name, ev := testEventEncoding(t, &ParametersSet{
 		Initiator: InitiatorRemote,
 		SentBy:    protocol.PerspectiveClient,
+		VersionInformation: &VersionInformationParameter{
+			ChosenVersion:     protocol.Version2,
+			AvailableVersions: []Version{protocol.Version1, protocol.Version2},
+		},
 	})
 
-	require.Equal(t, "transport:parameters_set", name)
+	require.Equal(t, "quic:parameters_set", name)
 	require.JSONEq(t, `{
 		"initiator": "remote",
 		"initial_source_connection_id": "",
 		"disable_active_migration": false,
 		"ack_delay_exponent": 0,
-		"max_datagram_frame_size": 0
+		"max_ack_delay": 0,
+		"max_datagram_frame_size": 0,
+		"version_information": {
+			"chosen_version": {"value": "6b3343cf", "name": "v2"},
+			"available_versions": [{"value": "00000001", "name": "v1"}, {"value": "6b3343cf", "name": "v2"}]
+		}
 	}`, ev)
 }
 
@@ -550,7 +583,7 @@ func TestRestoredTransportParameters(t *testing.T) {
 		InitialMaxData:                 400,
 	})
 
-	require.Equal(t, "transport:parameters_restored", name)
+	require.Equal(t, "quic:parameters_restored", name)
 	require.JSONEq(t, `{
 		"initial_max_data": 400,
 		"initial_max_stream_data_bidi_local": 100,
@@ -590,19 +623,19 @@ func TestPacketSent(t *testing.T) {
 		ECN: ECNCE,
 	})
 
-	require.Equal(t, "transport:packet_sent", name)
+	require.Equal(t, "quic:packet_sent", name)
 	require.JSONEq(t, `{
 		"header": {
 			"packet_type": "handshake",
 			"packet_number": 1337,
-			"version": "1",
+			"version": {"value": "00000001", "name": "v1"},
 			"scid": "04030201",
 			"dcid": "0102030405060708"
 		},
 		"raw": {"length": 987, "payload_length": 1337},
 		"frames": [
 			{"frame_type": "max_stream_data", "stream_id": 42, "maximum": 987},
-			{"frame_type": "stream", "stream_id": 123, "offset": 1234, "length": 6, "fin": true}
+			{"frame_type": "stream", "stream_id": 123, "offset": 1234, "fin": true, "raw": {"payload_length": 6}}
 		],
 		"ecn": "CE"
 	}`, ev)
@@ -635,7 +668,7 @@ func testPacketSent1RTT(t *testing.T, datagramPayloadChecksum DatagramPayloadChe
 		DatagramPayloadChecksum: datagramPayloadChecksum,
 	})
 
-	require.Equal(t, "transport:packet_sent", name)
+	require.Equal(t, "quic:packet_sent", name)
 	var checksum string
 	if datagramPayloadChecksum != 0 {
 		checksum = fmt.Sprintf(`"datagram_payload_checksum": %d,`, datagramPayloadChecksum)
@@ -670,12 +703,12 @@ func TestPacketReceived(t *testing.T) {
 		DatagramPayloadChecksum: 42,
 	})
 
-	require.Equal(t, "transport:packet_received", name)
+	require.Equal(t, "quic:packet_received", name)
 	require.JSONEq(t, `{
 		"header": {
 			"packet_type": "initial",
 			"packet_number": 1337,
-			"version": "1",
+			"version": {"value": "00000001", "name": "v1"},
 			"scid": "04030201",
 			"dcid": "0102030405060708",
 			"token": {"raw": {"data": "deadbeef"}}
@@ -683,7 +716,7 @@ func TestPacketReceived(t *testing.T) {
 		"raw": {"length": 789, "payload_length": 1234},
 		"frames": [
 			{"frame_type": "max_stream_data", "stream_id": 42, "maximum": 987},
-			{"frame_type": "stream", "stream_id": 123, "offset": 1234, "length": 6, "fin": true}
+			{"frame_type": "stream", "stream_id": 123, "offset": 1234, "fin": true, "raw": {"payload_length": 6}}
 		],
 		"ecn": "ECT(0)",
 		"datagram_payload_checksum": 42
@@ -717,7 +750,7 @@ func testPacketReceived1RTT(t *testing.T, datagramPayloadChecksum DatagramPayloa
 		DatagramPayloadChecksum: datagramPayloadChecksum,
 	})
 
-	require.Equal(t, "transport:packet_received", name)
+	require.Equal(t, "quic:packet_received", name)
 	var checksum string
 	if datagramPayloadChecksum != 0 {
 		checksum = fmt.Sprintf(`"datagram_payload_checksum": %d,`, datagramPayloadChecksum)
@@ -733,7 +766,7 @@ func testPacketReceived1RTT(t *testing.T, datagramPayloadChecksum DatagramPayloa
 		"raw": {"length": 789, "payload_length": 1234},
 		"frames": [
 			{"frame_type": "max_stream_data", "stream_id": 42, "maximum": 987},
-			{"frame_type": "stream", "stream_id": 123, "offset": 1234, "length": 6, "fin": true}
+			{"frame_type": "stream", "stream_id": 123, "offset": 1234, "fin": true, "raw": {"payload_length": 6}}
 		],
 		"ecn": "ECT(1)"
 	}`, checksum), ev)
@@ -751,11 +784,11 @@ func TestPacketReceivedRetry(t *testing.T) {
 		Raw: RawInfo{Length: 123, PayloadLength: OmitLength},
 	})
 
-	require.Equal(t, "transport:packet_received", name)
+	require.Equal(t, "quic:packet_received", name)
 	require.JSONEq(t, `{
 		"header": {
 			"packet_type": "retry",
-			"version": "1",
+			"version": {"value": "00000001", "name": "v1"},
 			"scid": "04030201",
 			"dcid": "0102030405060708",
 			"token": {"raw": {"data": "deadbeef"}}
@@ -773,14 +806,14 @@ func TestVersionNegotiationReceived(t *testing.T) {
 		SupportedVersions: []Version{0xdeadbeef, 0xdecafbad},
 	})
 
-	require.Equal(t, "transport:packet_received", name)
+	require.Equal(t, "quic:packet_received", name)
 	require.JSONEq(t, `{
 		"header": {
 			"packet_type": "version_negotiation",
 			"scid": "04030201",
 			"dcid": "0102030405060708"
 		},
-		"supported_versions": ["deadbeef", "decafbad"]
+		"supported_versions": [{"value": "deadbeef"}, {"value": "decafbad"}]
 	}`, ev)
 }
 
@@ -796,7 +829,7 @@ func TestPacketBuffered(t *testing.T) {
 		DatagramPayloadChecksum: 42,
 	})
 
-	require.Equal(t, "transport:packet_buffered", name)
+	require.Equal(t, "quic:packet_buffered", name)
 	require.JSONEq(t, `{
 		"header": {"packet_type": "handshake", "scid": "04030201", "dcid": "0102030405060708"},
 		"raw": {"length": 1337},
@@ -813,7 +846,7 @@ func TestPacketDropped(t *testing.T) {
 		Trigger:                 PacketDropPayloadDecryptError,
 	})
 
-	require.Equal(t, "transport:packet_dropped", name)
+	require.Equal(t, "quic:packet_dropped", name)
 	require.JSONEq(t, `{
 		"header": {"packet_type": "retry"},
 		"raw": {"length": 1337},
@@ -832,6 +865,22 @@ func TestPacketDropped(t *testing.T) {
 		"raw": {"length": 1337},
 		"trigger": "duplicate"
 	}`, ev)
+
+	_, ev = testEventEncoding(t, &PacketDropped{
+		Raw:     RawInfo{Length: 1337, PayloadLength: OmitLength},
+		Trigger: PacketDropDOSPrevention,
+	})
+	require.JSONEq(t, `{
+		"raw": {"length": 1337},
+		"trigger": "rejected",
+		"details": {"reason": "dos_prevention"}
+	}`, ev)
+}
+
+func TestUDPDatagramDropped(t *testing.T) {
+	name, ev := testEventEncoding(t, &UDPDatagramDropped{Raw: RawInfo{Length: 1337, PayloadLength: OmitLength}})
+	require.Equal(t, "quic:udp_datagram_dropped", name)
+	require.JSONEq(t, `{"raw": {"length": 1337}}`, ev)
 }
 
 func TestDatagramDropped(t *testing.T) {
@@ -856,6 +905,7 @@ func TestRecoveryParametersSet(t *testing.T) {
 		TimerGranularity:        time.Millisecond,
 		InitialCongestionWindow: 38400,
 		InitialRTT:              150 * time.Millisecond,
+		CongestionController:    "newreno",
 	}
 	name, ev := testEventEncoding(t, &parameters)
 	require.Equal(t, "quic:recovery_parameters_set", name)
@@ -864,13 +914,15 @@ func TestRecoveryParametersSet(t *testing.T) {
 		"time_threshold": 1.125,
 		"timer_granularity": 1,
 		"initial_congestion_window": 38400,
-		"initial_rtt": 150
+		"initial_rtt": 150,
+		"congestion_controller": "newreno"
 	}`, ev)
 
 	parameters.PacketThresholdDisabled = true
 	parameters.TimeThreshold = 1.25
 	parameters.InitialCongestionWindow = 0
 	parameters.InitialRTT = 0
+	parameters.CongestionController = ""
 	name, ev = testEventEncoding(t, &parameters)
 	require.Equal(t, "quic:recovery_parameters_set", name)
 	require.JSONEq(t, `{
@@ -895,7 +947,7 @@ func TestMetricsUpdated(t *testing.T) {
 		PacketsInFlight:  42,
 	})
 
-	require.Equal(t, "recovery:metrics_updated", name)
+	require.Equal(t, "quic:recovery_metrics_updated", name)
 	var ev map[string]any
 	require.NoError(t, json.Unmarshal([]byte(data), &ev))
 	require.Equal(t, float64(15), ev["min_rtt"])
@@ -923,13 +975,12 @@ func TestPacketLost(t *testing.T) {
 		Trigger: PacketLossReorderingThreshold,
 	})
 
-	require.Equal(t, "recovery:packet_lost", name)
+	require.Equal(t, "quic:packet_lost", name)
 	require.JSONEq(t, `{
 		"header": {"packet_type": "handshake", "packet_number": 42},
 		"trigger": "reordering_threshold"
 	}`, ev)
 
-	// the trigger is optional
 	_, ev = testEventEncoding(t, &PacketLost{Header: PacketHeader{PacketType: PacketType1RTT, PacketNumber: 42}})
 	require.JSONEq(t, `{"header": {"packet_type": "1RTT", "packet_number": 42}}`, ev)
 }
@@ -971,7 +1022,7 @@ func TestSpuriousLoss(t *testing.T) {
 		TimeReordering:   1337 * time.Millisecond,
 	})
 
-	require.Equal(t, "recovery:spurious_loss", name)
+	require.Equal(t, "quic:spurious_loss", name)
 	var ev map[string]any
 	require.NoError(t, json.Unmarshal([]byte(data), &ev))
 	require.Contains(t, ev, "packet_number")
@@ -988,7 +1039,7 @@ func TestMTUUpdated(t *testing.T) {
 		Done:  true,
 	})
 
-	require.Equal(t, "recovery:mtu_updated", name)
+	require.Equal(t, "quic:mtu_updated", name)
 	require.JSONEq(t, `{
 		"new": 1337,
 		"done": true
@@ -1007,8 +1058,10 @@ func TestCongestionStateUpdated(t *testing.T) {
 		State: CongestionStateCongestionAvoidance,
 	})
 
-	require.Equal(t, "recovery:congestion_state_updated", name)
+	require.Equal(t, "quic:congestion_state_updated", name)
 	require.JSONEq(t, `{"new": "congestion_avoidance"}`, ev)
+	_, ev = testEventEncoding(t, &CongestionStateUpdated{State: CongestionStateRecovery, Trigger: "ecn_ce"})
+	require.JSONEq(t, `{"new": "recovery", "trigger": "ecn_ce"}`, ev)
 }
 
 func TestCongestionStateUpdatedWithTrigger(t *testing.T) {
@@ -1017,14 +1070,14 @@ func TestCongestionStateUpdatedWithTrigger(t *testing.T) {
 		Trigger: CongestionStateTriggerPersistentCongestion,
 	})
 
-	require.Equal(t, "recovery:congestion_state_updated", name)
+	require.Equal(t, "quic:congestion_state_updated", name)
 	require.JSONEq(t, `{"new": "recovery", "trigger": "persistent_congestion"}`, ev)
 }
 
 func TestPTOCountUpdated(t *testing.T) {
 	name, ev := testEventEncoding(t, &PTOCountUpdated{PTOCount: 42})
 
-	require.Equal(t, "recovery:metrics_updated", name)
+	require.Equal(t, "quic:recovery_metrics_updated", name)
 	require.JSONEq(t, `{"pto_count": 42}`, ev)
 }
 
@@ -1035,7 +1088,7 @@ func TestKeyUpdatedTLS(t *testing.T) {
 		KeyPhase: 0,
 	})
 
-	require.Equal(t, "security:key_updated", name)
+	require.Equal(t, "quic:key_updated", name)
 	require.JSONEq(t, `{
 		"key_type": "client_handshake_secret",
 		"trigger": "tls"
@@ -1049,7 +1102,7 @@ func TestKeyUpdatedTLS1RTT(t *testing.T) {
 		KeyPhase: 0,
 	})
 
-	require.Equal(t, "security:key_updated", name)
+	require.Equal(t, "quic:key_updated", name)
 	require.JSONEq(t, `{
 		"key_type": "server_1rtt_secret",
 		"trigger": "tls",
@@ -1064,7 +1117,7 @@ func TestKeyUpdated(t *testing.T) {
 		KeyPhase: 1337,
 	})
 
-	require.Equal(t, "security:key_updated", name)
+	require.Equal(t, "quic:key_updated", name)
 	require.JSONEq(t, `{
 		"key_type": "client_1rtt_secret",
 		"trigger": "remote_update",
@@ -1078,7 +1131,7 @@ func TestKeyDiscarded0RTT(t *testing.T) {
 		KeyPhase: 0,
 	})
 
-	require.Equal(t, "security:key_discarded", name)
+	require.Equal(t, "quic:key_discarded", name)
 	require.JSONEq(t, `{
 		"key_type": "server_0rtt_secret",
 		"trigger": "tls"
@@ -1091,7 +1144,7 @@ func TestKeyDiscarded(t *testing.T) {
 		KeyPhase: 42,
 	})
 
-	require.Equal(t, "security:key_discarded", name)
+	require.Equal(t, "quic:key_discarded", name)
 	require.JSONEq(t, `{
 		"key_type": "client_1rtt_secret",
 		"key_phase": 42
@@ -1121,7 +1174,7 @@ func TestTimerUpdated(t *testing.T) {
 		producer.Close()
 
 		name, ev := decode(t, buf.String())
-		require.Equal(t, "recovery:loss_timer_updated", name)
+		require.Equal(t, "quic:timer_updated", name)
 		require.JSONEq(t, `{
 			"event_type": "set",
 			"timer_type": "pto",
@@ -1138,7 +1191,7 @@ func TestTimerUpdatedExpired(t *testing.T) {
 		EncLevel:  protocol.Encryption1RTT,
 	})
 
-	require.Equal(t, "recovery:loss_timer_updated", name)
+	require.Equal(t, "quic:timer_updated", name)
 	require.JSONEq(t, `{
 		"event_type": "expired",
 		"timer_type": "ack",
@@ -1149,7 +1202,7 @@ func TestTimerUpdatedExpired(t *testing.T) {
 func TestTimerUpdatedCanceled(t *testing.T) {
 	name, ev := testEventEncoding(t, &TimerUpdated{Type: TimerEventTypeCancelled})
 
-	require.Equal(t, "recovery:loss_timer_updated", name)
+	require.Equal(t, "quic:timer_updated", name)
 	require.JSONEq(t, `{"event_type": "cancelled"}`, ev)
 }
 
@@ -1159,7 +1212,7 @@ func TestECNStateUpdated(t *testing.T) {
 		Trigger: "",
 	})
 
-	require.Equal(t, "recovery:ecn_state_updated", name)
+	require.Equal(t, "quic:ecn_state_updated", name)
 	require.JSONEq(t, `{"new": "unknown"}`, ev)
 }
 
@@ -1169,7 +1222,7 @@ func TestECNStateUpdatedWithTrigger(t *testing.T) {
 		Trigger: "ACK doesn't contain ECN marks",
 	})
 
-	require.Equal(t, "recovery:ecn_state_updated", name)
+	require.Equal(t, "quic:ecn_state_updated", name)
 	require.JSONEq(t, `{
 		"new": "failed",
 		"trigger": "ACK doesn't contain ECN marks"
@@ -1181,7 +1234,7 @@ func TestALPNInformation(t *testing.T) {
 		ChosenALPN: "h3",
 	})
 
-	require.Equal(t, "transport:alpn_information", name)
+	require.Equal(t, "quic:alpn_information", name)
 	require.JSONEq(t, `{"chosen_alpn": {"string_value": "h3"}}`, ev)
 	_, ev = testEventEncoding(t, ALPNInformation{ChosenALPN: "\xff"})
 	require.JSONEq(t, `{"chosen_alpn": {"byte_value": "ff"}}`, ev)
@@ -1190,13 +1243,13 @@ func TestALPNInformation(t *testing.T) {
 func TestDebugEvent(t *testing.T) {
 	t.Run("default name", func(t *testing.T) {
 		name, ev := testEventEncoding(t, &DebugEvent{Message: "hello world"})
-		require.Equal(t, "transport:debug", name)
+		require.Equal(t, "quic:debug", name)
 		require.JSONEq(t, `{"message": "hello world"}`, ev)
 	})
 
 	t.Run("custom name", func(t *testing.T) {
 		name, ev := testEventEncoding(t, &DebugEvent{EventName: "foo", Message: "bar"})
-		require.Equal(t, "transport:foo", name)
+		require.Equal(t, "quic:foo", name)
 		require.JSONEq(t, `{"message": "bar"}`, ev)
 	})
 }

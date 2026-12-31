@@ -43,13 +43,9 @@ func (h PacketHeader) encode(enc *jsontext.Encoder) error {
 	helper := encoderHelper{enc: enc}
 	helper.WriteToken(jsontext.BeginObject)
 	helper.WriteToken(jsontext.String("packet_type"))
-	packetType := h.PacketType
-	if packetType == "" {
-		packetType = PacketTypeUnknown
-	}
-	helper.WriteToken(jsontext.String(string(packetType)))
+	helper.WriteToken(jsontext.String(string(h.PacketType)))
 	//nolint:exhaustive // Only these packet types carry packet numbers.
-	switch packetType {
+	switch h.PacketType {
 	case PacketTypeInitial, PacketTypeHandshake, PacketType0RTT, PacketType1RTT:
 		if h.PacketNumber != protocol.InvalidPacketNumber {
 			helper.WriteToken(jsontext.String("packet_number"))
@@ -60,9 +56,11 @@ func (h PacketHeader) encode(enc *jsontext.Encoder) error {
 		helper.WriteToken(jsontext.String("path_id"))
 		helper.WriteToken(jsontext.Uint(uint64(h.PathID)))
 	}
-	if h.Version != 0 {
+	if h.PacketType != PacketType1RTT && h.Version != 0 {
 		helper.WriteToken(jsontext.String("version"))
-		helper.WriteToken(jsontext.String(version(h.Version).String()))
+		if err := version(h.Version).Encode(enc); err != nil {
+			return err
+		}
 	}
 	if h.PacketType != PacketType1RTT && h.SrcConnectionID.Valid() {
 		helper.WriteToken(jsontext.String("scid"))
