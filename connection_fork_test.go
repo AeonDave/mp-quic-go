@@ -111,7 +111,7 @@ func TestConnectionStatelessResetReceived(t *testing.T) {
 		tc.connRunner.EXPECT().AddResetToken(token, gomock.Any())
 		tc.conn.connIDManager.SetStatelessResetToken(token)
 
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrDecryptionFailed,
 		)
 		// No packet is packed or sent: neither the packer nor the send conn expect any calls.
@@ -390,7 +390,7 @@ func TestConnectionClientDropsPacketsFromUnknownServerAddress(t *testing.T) {
 		eventRecorder.Clear()
 		addr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4).To16(), Port: 4321}
 		require.Len(t, addr.IP, net.IPv6len)
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(2), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 		)
 		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, addr, tc.srcConnID, 2, []byte("foobar")), 0, activePathID)
@@ -402,7 +402,7 @@ func TestConnectionClientDropsPacketsFromUnknownServerAddress(t *testing.T) {
 	// A net.PacketConn that doesn't use UDP addresses might not report the server address.
 	t.Run("address of another type", func(t *testing.T) {
 		eventRecorder.Clear()
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(3), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 		)
 		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, &mockAddr{str: "relay"}, tc.srcConnID, 3, []byte("foobar")), 0, activePathID)
@@ -521,7 +521,7 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 
 	// a packet that can't be decrypted doesn't determine the server address
 	eventRecorder.Clear()
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrDecryptionFailed,
 	)
 	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 4321}, tc.srcConnID, 2, []byte("foobar")), 0, activePathID)
@@ -530,7 +530,7 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 	require.Nil(t, c.unspecifiedServerAddr)
 
 	serverAddr := &net.UDPAddr{IP: net.IPv6loopback, Port: 4321}
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(3), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 	)
 	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, serverAddr, tc.srcConnID, 3, []byte("foobar")), 0, activePathID)
@@ -538,7 +538,7 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 	require.True(t, wasProcessed)
 	require.Equal(t, serverAddr, c.unspecifiedServerAddr)
 
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(4), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 	)
 	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv6loopback, Port: 4321}, tc.srcConnID, 4, []byte("foobar")), 0, activePathID)
@@ -710,7 +710,7 @@ func TestConnectionPathValidationRetry(t *testing.T) {
 		}
 		start := monotime.Now()
 		receivePacket := func(pn protocol.PacketNumber, payload []byte, rcvTime monotime.Time) {
-			unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+			unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 				pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 			)
 			tc.conn.handlePacket(receivedPacket{
@@ -813,7 +813,7 @@ func receivePathChallenge(t *testing.T, tc *testConnection, unpacker *MockUnpack
 	t.Helper()
 	payload, err := (&wire.PathChallengeFrame{Data: data}).Append(nil, protocol.Version1)
 	require.NoError(t, err)
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		tc.conn.largestRcvdAppData+1, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 	)
 	p.data = make([]byte, 10)
@@ -900,7 +900,7 @@ func TestConnectionPathChallengesInOnePacket(t *testing.T) {
 						data, err = f.Append(data, protocol.Version1)
 						require.NoError(t, err)
 					}
-					unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
+					unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 						protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 					)
 					// With IETF Multipath QUIC, the client drops packets from unknown server addresses.
@@ -1043,7 +1043,7 @@ func TestConnectionServerPathProbeAmplificationLimit(t *testing.T) {
 	// The PATH_RESPONSE validates the client's address, but not the path MTU.
 	payload, err := (&wire.PathResponseFrame{Data: challenge.Data}).Append(nil, protocol.Version1)
 	require.NoError(t, err)
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		tc.conn.largestRcvdAppData+1, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 	)
 	_, err = tc.conn.handleShortHeaderPacket(receivedPacket{
@@ -1111,7 +1111,7 @@ func TestConnectionServerPathChallengesOnNewPath(t *testing.T) {
 		data, err = (&wire.PathChallengeFrame{Data: [8]byte{byte(i + 1)}}).Append(data, protocol.Version1)
 		require.NoError(t, err)
 	}
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 	)
 	// 3 times 80 bytes allows two probe packets of 100 bytes
@@ -1185,7 +1185,7 @@ func TestConnectionServerPathChallengesFromValidatedAddress(t *testing.T) {
 			data, err = (&wire.PathChallengeFrame{Data: [8]byte{byte(i), byte(i >> 8)}}).Append(data, protocol.Version1)
 			require.NoError(t, err)
 		}
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			c.largestRcvdAppData+1, protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 		)
 		_, err := c.handleShortHeaderPacket(receivedPacket{
@@ -1311,7 +1311,7 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 			require.NoError(t, err)
 		}
 		rcvPN++
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			rcvPN, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 		)
 		_, err := c.handleShortHeaderPacket(receivedPacket{
@@ -1381,7 +1381,7 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 		t.Helper()
 		payload, err := (&wire.PathChallengeFrame{Data: data}).Append(nil, protocol.Version1)
 		require.NoError(t, err)
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			c.largestRcvdAppData+1, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 		)
 		_, err = c.handleShortHeaderPacket(receivedPacket{
@@ -1458,7 +1458,7 @@ func TestConnectionClientPathChallengeFloodOnProbedPath(t *testing.T) {
 			payload, err = f.Append(payload, protocol.Version1)
 			require.NoError(t, err)
 		}
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil)
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil)
 		_, err = c.handleShortHeaderPacket(receivedPacket{
 			remoteAddr: serverAddr,
 			data:       make([]byte, 1200),
@@ -1515,7 +1515,7 @@ func TestConnectionClientPathChallengeOnHandshakePath(t *testing.T) {
 		t.Helper()
 		payload, err := (&wire.PathChallengeFrame{Data: data}).Append(nil, protocol.Version1)
 		require.NoError(t, err)
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			c.largestRcvdAppData+1, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil,
 		)
 		_, err = c.handleShortHeaderPacket(receivedPacket{
@@ -2007,7 +2007,7 @@ func TestConnectionAckDelayExcludesQueueingDelay(t *testing.T) {
 		)
 		c := tc.conn.Conn
 		rcvTime := monotime.Now()
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 		)
 		p := getShortHeaderPacket(t, tc.remoteAddr, tc.srcConnID, 1, []byte("foobar"))

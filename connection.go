@@ -31,9 +31,8 @@ import (
 
 type unpacker interface {
 	UnpackLongHeader(hdr *wire.Header, data []byte) (*unpackedPacket, error)
-	// UnpackShortHeader unpacks a 1-RTT packet received on a path of IETF Multipath QUIC.
-	// Without IETF Multipath QUIC, the path ID is 0.
-	UnpackShortHeader(rcvTime monotime.Time, data []byte, pathID protocol.PathID) (protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, []byte, error)
+	UnpackShortHeader(rcvTime monotime.Time, data []byte) (protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, []byte, error)
+	pathUnpacker
 }
 
 type cryptoStreamHandler interface {
@@ -497,7 +496,7 @@ var newConnection = func(
 	// (section 8.2.2 of RFC 9000).
 	packer.amplificationBudget = s.sentPacketHandler.AmplificationBudgetForPath
 	s.packer = packer
-	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen, s.config.EnableQUICBitGreasing)
+	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen).withGreasedQUICBit(s.config.EnableQUICBitGreasing)
 	return w
 }
 
@@ -650,7 +649,7 @@ var newClientConnection = func(
 		hasNegotiatedVersion,
 	)
 	s.cryptoStreamHandler = cs
-	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen, s.config.EnableQUICBitGreasing)
+	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen).withGreasedQUICBit(s.config.EnableQUICBitGreasing)
 	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
 	// 0-RTT packets always use the Chosen Version, even after compatible version negotiation (section 4.1 of RFC 9369).
 	packer.zeroRTTVersion = s.chosenVersion
@@ -1523,7 +1522,7 @@ func (c *Conn) handleShortHeaderPacket(
 			return false, nil
 		}
 	}
-	pn, pnLen, keyPhase, data, err := c.unpacker.UnpackShortHeader(p.rcvTime, p.data, mpPathID)
+	pn, pnLen, keyPhase, data, err := c.unpackShortHeader(mpPathID, p)
 	if err != nil {
 		// Stateless reset packets (see RFC 9000, section 10.3):
 		// * fill the entire UDP datagram (i.e. they cannot be part of a coalesced packet)

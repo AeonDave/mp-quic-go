@@ -280,7 +280,11 @@ func (tc *mpPathTestConn) receivePacketWithConnID(t *testing.T, pathID protocol.
 	}
 	pn := tc.nextPN[pathID]
 	tc.nextPN[pathID]++
-	tc.unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), pathID).Return(pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil)
+	if pathID == 0 {
+		tc.unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil)
+	} else {
+		tc.unpacker.EXPECT().UnpackShortHeaderForPath(pathID, gomock.Any(), gomock.Any()).Return(pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil)
+	}
 	p := getShortHeaderPacket(t, remoteAddr, connID, pn, nil)
 	p.data = append(p.data, make([]byte, size-len(p.data))...)
 	p.info = info
@@ -324,7 +328,7 @@ func TestMultipathServerNewPath(t *testing.T) {
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
 
 		// a packet that can't be decrypted doesn't create any state
-		tc.unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(1)).Return(
+		tc.unpacker.EXPECT().UnpackShortHeaderForPath(protocol.PathID(1), gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrDecryptionFailed,
 		)
 		bytesReceived := c.connStats.BytesReceived.Load()

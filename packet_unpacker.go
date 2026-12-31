@@ -37,26 +37,20 @@ type packetUnpacker struct {
 	cs handshake.CryptoSetup
 
 	shortHdrConnIDLen int
-	// set if the grease_quic_bit transport parameter is sent (RFC 9287):
-	// short header packets with the QUIC Bit set to 0 are accepted
-	allowGreasedQUICBit bool
+	unpackerExtension
 
 	// largest packet numbers successfully unprotected
 	largestInitialPN   protocol.PacketNumber
 	largestHandshakePN protocol.PacketNumber
-	// 0-RTT and 1-RTT packets share a packet number space.
-	// With IETF Multipath QUIC, this is the packet number space of path 0.
-	// The largest packet numbers of the other paths are tracked by the ShortHeaderOpener.
-	largestAppDataPN protocol.PacketNumber
+	largestAppDataPN   protocol.PacketNumber // 0-RTT and 1-RTT packets share a packet number space
 }
 
 var _ unpacker = &packetUnpacker{}
 
-func newPacketUnpacker(cs handshake.CryptoSetup, shortHdrConnIDLen int, allowGreasedQUICBit bool) *packetUnpacker {
+func newPacketUnpacker(cs handshake.CryptoSetup, shortHdrConnIDLen int) *packetUnpacker {
 	return &packetUnpacker{
-		cs:                  cs,
-		shortHdrConnIDLen:   shortHdrConnIDLen,
-		allowGreasedQUICBit: allowGreasedQUICBit,
+		cs:                cs,
+		shortHdrConnIDLen: shortHdrConnIDLen,
 	}
 }
 
@@ -121,16 +115,12 @@ func (u *packetUnpacker) UnpackLongHeader(hdr *wire.Header, data []byte) (*unpac
 	}, nil
 }
 
-// UnpackShortHeader unpacks a 1-RTT packet.
-// With IETF Multipath QUIC, packet numbers are decoded in the packet number space of the path,
-// and the nonce contains the path ID (section 2.4 of draft-ietf-quic-multipath-21).
-// For path 0, this is the same as without IETF Multipath QUIC.
-func (u *packetUnpacker) UnpackShortHeader(rcvTime monotime.Time, data []byte, pathID protocol.PathID) (protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, []byte, error) {
+func (u *packetUnpacker) UnpackShortHeader(rcvTime monotime.Time, data []byte) (protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, []byte, error) {
 	opener, err := u.cs.Get1RTTOpener()
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	pn, pnLen, kp, decrypted, err := u.unpackShortHeaderPacket(opener, rcvTime, data, pathID)
+	pn, pnLen, kp, decrypted, err := u.unpackShortHeaderPacket(opener, rcvTime, data)
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
@@ -172,7 +162,6 @@ func (u *packetUnpacker) unpackShortHeaderPacket(
 	opener handshake.ShortHeaderOpener,
 	rcvTime monotime.Time,
 	data []byte,
-	pathID protocol.PathID,
 ) (protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, []byte, error) {
 	l, pn, pnLen, kp, parseErr := u.unpackShortHeader(opener, data)
 	// If the reserved bits are set incorrectly, we still need to continue unpacking.
@@ -181,21 +170,12 @@ func (u *packetUnpacker) unpackShortHeaderPacket(
 	if parseErr != nil && parseErr != wire.ErrInvalidReservedBits {
 		return 0, 0, 0, nil, &headerParseError{parseErr}
 	}
-	var decrypted []byte
-	var err error
-	if pathID == 0 {
-		pn = protocol.DecodePacketNumber(pnLen, u.largestAppDataPN, pn)
-		decrypted, err = opener.Open(data[l:l], data[l:], rcvTime, pn, kp, data[:l])
-	} else {
-		pn = opener.DecodePacketNumberForPath(pathID, pn, pnLen)
-		decrypted, err = opener.OpenForPath(data[l:l], data[l:], rcvTime, pathID, pn, kp, data[:l])
-	}
+	pn = protocol.DecodePacketNumber(pnLen, u.largestAppDataPN, pn)
+	decrypted, err := opener.Open(data[l:l], data[l:], rcvTime, pn, kp, data[:l])
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	if pathID == 0 {
-		u.largestAppDataPN = max(u.largestAppDataPN, pn)
-	}
+	u.largestAppDataPN = max(u.largestAppDataPN, pn)
 	return pn, pnLen, kp, decrypted, parseErr
 }
 
@@ -213,11 +193,7 @@ func (u *packetUnpacker) unpackShortHeader(hd headerDecryptor, data []byte) (int
 		data[hdrLen:hdrLen+4],
 	)
 	// 3. parse the header (and learn the actual length of the packet number)
-	parseShortHeader := wire.ParseShortHeader
-	if u.allowGreasedQUICBit {
-		parseShortHeader = wire.ParseShortHeaderWithGreasedQUICBit
-	}
-	l, pn, pnLen, kp, parseErr := parseShortHeader(data, u.shortHdrConnIDLen)
+	l, pn, pnLen, kp, parseErr := u.parseShortHeader(data, u.shortHdrConnIDLen)
 	if parseErr != nil && parseErr != wire.ErrInvalidReservedBits {
 		return l, pn, pnLen, kp, parseErr
 	}

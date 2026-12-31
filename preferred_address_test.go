@@ -355,7 +355,7 @@ func receiveTestPacketWithSize(t *testing.T, c *Conn, unpacker *MockUnpacker, re
 		data, err = f.Append(data, protocol.Version1)
 		require.NoError(t, err)
 	}
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 	)
 	processed, err := c.handleShortHeaderPacket(receivedPacket{

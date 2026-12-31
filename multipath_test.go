@@ -1409,7 +1409,7 @@ func TestMultipathPathAbandonOnlyPathClosesConnection(t *testing.T) {
 
 		data, err := (&wire.PathAbandonFrame{PathID: 0, ErrorCode: qerr.NoError}).Append(nil, protocol.Version1)
 		require.NoError(t, err)
-		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 		)
 		tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
@@ -1457,7 +1457,7 @@ func TestMultipathFramesInReplayed1RTTPackets(t *testing.T) {
 	require.False(t, c.handshakeComplete)
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}
 
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrKeysNotYetAvailable,
 	)
 	_, err := c.handleOnePacket(getShortHeaderPacket(t, remoteAddr, tc.srcConnID, 1, []byte("encrypted")), 0, activePathID)
@@ -1480,7 +1480,7 @@ func TestMultipathFramesInReplayed1RTTPackets(t *testing.T) {
 		data, err = f.Append(data, protocol.Version1)
 		require.NoError(t, err)
 	}
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 	)
 	for _, p := range c.undecryptablePacketsToProcess {
@@ -1640,7 +1640,7 @@ func TestMultipathPathResponse(t *testing.T) {
 			queuedFrames(c)
 			data, err := (&wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}).Append(nil, protocol.Version1)
 			require.NoError(t, err)
-			unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
+			unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 				protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 			)
 			remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}
@@ -1757,7 +1757,7 @@ func TestMultipathReceivePathFromConnectionID(t *testing.T) {
 	// packets for path 0 are unpacked, and the qlog event contains the path ID
 	data, err := (&wire.PingFrame{}).Append(nil, protocol.Version1)
 	require.NoError(t, err)
-	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 	)
 	processed, err := c.handleOnePacket(getShortHeaderPacket(t, serverAddr, tc.srcConnID, 1, make([]byte, 100)), 0, activePathID)

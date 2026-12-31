@@ -93,7 +93,7 @@ func testUnpackLongHeaderPacket(t *testing.T,
 ) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, 4, false)
+	unpacker := newPacketUnpacker(cs, 4)
 
 	var packetType protocol.PacketType
 	switch encLevel {
@@ -189,7 +189,7 @@ func testUnpackShortHeaderPacket(t *testing.T, incorrectReservedBits bool, decry
 	mockCtrl := gomock.NewController(t)
 	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5})
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, connID.Len(), false)
+	unpacker := newPacketUnpacker(cs, connID.Len())
 	payload := []byte("Lorem ipsum dolor sit amet")
 
 	hdrRaw, err := wire.AppendShortHeader(
@@ -209,7 +209,7 @@ func testUnpackShortHeaderPacket(t *testing.T, incorrectReservedBits bool, decry
 	opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		decryptResult.decrypted, decryptResult.err,
 	)
-	pn, pnLen, kp, data, err := unpacker.UnpackShortHeader(monotime.Now(), append(hdrRaw, payload...), 0)
+	pn, pnLen, kp, data, err := unpacker.UnpackShortHeader(monotime.Now(), append(hdrRaw, payload...))
 	if expectedErr != nil {
 		require.ErrorIs(t, err, expectedErr)
 		return
@@ -224,7 +224,7 @@ func testUnpackShortHeaderPacket(t *testing.T, incorrectReservedBits bool, decry
 func TestUnpackLongHeaderWithSample(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, 4, false)
+	unpacker := newPacketUnpacker(cs, 4)
 
 	extHdr := &wire.ExtendedHeader{
 		Header: wire.Header{
@@ -263,7 +263,7 @@ func TestUnpackLongHeaderWithSample(t *testing.T) {
 func TestUnpackShortHeaderWithSample(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, 4, false)
+	unpacker := newPacketUnpacker(cs, 4)
 
 	data, err := wire.AppendShortHeader(
 		nil,
@@ -279,7 +279,7 @@ func TestUnpackShortHeaderWithSample(t *testing.T) {
 
 	t.Run("too short", func(t *testing.T) {
 		cs.EXPECT().Get1RTTOpener().Return(mocks.NewMockShortHeaderOpener(mockCtrl), nil)
-		_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data[:len(data)-1], 0)
+		_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data[:len(data)-1])
 		require.IsType(t, &headerParseError{}, err)
 		require.ErrorContains(t, err, "packet too small, expected at least 20 bytes after the header, got 19")
 	})
@@ -289,7 +289,7 @@ func TestUnpackShortHeaderWithSample(t *testing.T) {
 		cs.EXPECT().Get1RTTOpener().Return(opener, nil)
 		opener.EXPECT().DecryptHeader(data[len(data)-16:], gomock.Any(), gomock.Any())
 		opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]byte("decrypted"), nil)
-		_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data, 0)
+		_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data)
 		require.NoError(t, err)
 	})
 }
@@ -297,7 +297,7 @@ func TestUnpackShortHeaderWithSample(t *testing.T) {
 func TestUnpackErrors(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, 4, false)
+	unpacker := newPacketUnpacker(cs, 4)
 
 	// opener not available
 	cs.EXPECT().GetHandshakeOpener().Return(nil, handshake.ErrKeysNotYetAvailable)
@@ -316,7 +316,7 @@ func TestUnpackErrors(t *testing.T) {
 func TestUnpackHeaderDecryption(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, 4, false)
+	unpacker := newPacketUnpacker(cs, 4)
 	connID := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef})
 
 	extHdr := &wire.ExtendedHeader{
@@ -369,7 +369,7 @@ func TestUnpackHeaderDecryption(t *testing.T) {
 func TestUnpack0RTTAnd1RTTPacketNumbers(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
-	unpacker := newPacketUnpacker(cs, 4, false)
+	unpacker := newPacketUnpacker(cs, 4)
 	connID := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef})
 
 	extHdr := &wire.ExtendedHeader{
@@ -402,7 +402,7 @@ func TestUnpack0RTTAnd1RTTPacketNumbers(t *testing.T) {
 	cs.EXPECT().Get1RTTOpener().Return(shortHdrOpener, nil).Times(2)
 	shortHdrOpener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any()).Times(2)
 	shortHdrOpener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PacketNumber(1300), gomock.Any(), gomock.Any()).Return(nil, handshake.ErrDecryptionFailed)
-	_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data, 0)
+	_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data)
 	require.ErrorIs(t, err, handshake.ErrDecryptionFailed)
 
 	// 0-RTT and 1-RTT packets share a packet number space
@@ -410,6 +410,6 @@ func TestUnpack0RTTAnd1RTTPacketNumbers(t *testing.T) {
 	require.NoError(t, err)
 	data = append(data, make([]byte, 20)...)
 	shortHdrOpener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PacketNumber(1001), gomock.Any(), gomock.Any()).Return([]byte("foo"), nil)
-	_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data, 0)
+	_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data)
 	require.NoError(t, err)
 }
