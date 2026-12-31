@@ -18,6 +18,12 @@ type pathAckFrameSource interface {
 	AckDuePaths(now monotime.Time) []protocol.PathID
 }
 
+// A pathPacketNumberManager manages the packet numbers of the paths of IETF Multipath QUIC.
+type pathPacketNumberManager interface {
+	PeekPacketNumberForPath(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)
+	PopPacketNumberForPath(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber
+}
+
 // errPacketNumbersExhausted is returned when the next packet number reaches the largest packet number.
 // The connection is then closed without sending any further packets (section 12.3 of RFC 9000).
 var errPacketNumbersExhausted = &qerr.TransportError{
@@ -134,7 +140,7 @@ func (p *packetPacker) PackMultipathProbePacket(
 	if err != nil {
 		return shortHeaderPacket{}, nil, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	maxPayloadSize := maxPacketSize - wire.ShortHeaderLen(connID, pnLen) - protocol.ByteCount(s.Overhead())
 	var pl payload
 	for _, f := range frames {
@@ -193,7 +199,7 @@ func (p *packetPacker) PackPathPacket(
 	if err != nil {
 		return shortHeaderPacket{}, nil, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	pl := payload{frames: frames, streamFrames: streamFrames}
 	for _, f := range frames {
 		pl.length += f.Frame.Length(v)

@@ -195,8 +195,8 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 			}
 			require.LessOrEqual(t, size, maxSize)
 			sph := tc.conn.sentPacketHandler
-			pn, pnLen := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-			sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+			pn, pnLen := sph.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 			tc.pathPackets = append(tc.pathPackets, pathPacketCall{pathID: pathID, pn: pn, frames: frames, streamFrames: streamFrames})
 			return shortHeaderPacket{
 				PacketNumber:    pn,
@@ -226,8 +226,8 @@ func (tc *mpPathTestConn) appendDataPacket(buf *udp.PacketBuffer, size protocol.
 // packPacket emulates the packer: it takes the next packet number of the path from the sent packet handler.
 func (tc *mpPathTestConn) packPacket(pathID protocol.PathID, frames []ackhandler.Frame, size protocol.ByteCount, isPathProbe bool) shortHeaderPacket {
 	sph := tc.conn.sentPacketHandler
-	pn, pnLen := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-	sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := sph.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+	sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	for i := range frames {
 		if frames[i].Handler == nil {
 			frames[i].Handler = emptyHandler{}

@@ -10,15 +10,11 @@
 package mockackhandler
 
 import (
-	iter "iter"
 	reflect "reflect"
-	time "time"
 
 	ackhandler "github.com/AeonDave/mp-quic-go/internal/ackhandler"
-	congestion "github.com/AeonDave/mp-quic-go/internal/congestion"
 	monotime "github.com/AeonDave/mp-quic-go/internal/monotime"
 	protocol "github.com/AeonDave/mp-quic-go/internal/protocol"
-	utils "github.com/AeonDave/mp-quic-go/internal/utils"
 	wire "github.com/AeonDave/mp-quic-go/internal/wire"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -45,228 +41,6 @@ func NewMockSentPacketHandler(ctrl *gomock.Controller) *MockSentPacketHandler {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockSentPacketHandler) EXPECT() *MockSentPacketHandlerMockRecorder {
 	return m.recorder
-}
-
-// AbandonPath mocks base method.
-func (m *MockSentPacketHandler) AbandonPath(arg0 protocol.PathID, arg1 monotime.Time) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AbandonPath", arg0, arg1)
-}
-
-// AbandonPath indicates an expected call of AbandonPath.
-func (mr *MockSentPacketHandlerMockRecorder) AbandonPath(arg0, arg1 any) *MockSentPacketHandlerAbandonPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AbandonPath", reflect.TypeOf((*MockSentPacketHandler)(nil).AbandonPath), arg0, arg1)
-	return &MockSentPacketHandlerAbandonPathCall{Call: call}
-}
-
-// MockSentPacketHandlerAbandonPathCall wrap *gomock.Call
-type MockSentPacketHandlerAbandonPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerAbandonPathCall) Return() *MockSentPacketHandlerAbandonPathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerAbandonPathCall) Do(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerAbandonPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerAbandonPathCall) DoAndReturn(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerAbandonPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// AddPath mocks base method.
-func (m *MockSentPacketHandler) AddPath(arg0 protocol.PathID, addressValidated bool) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AddPath", arg0, addressValidated)
-}
-
-// AddPath indicates an expected call of AddPath.
-func (mr *MockSentPacketHandlerMockRecorder) AddPath(arg0, addressValidated any) *MockSentPacketHandlerAddPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddPath", reflect.TypeOf((*MockSentPacketHandler)(nil).AddPath), arg0, addressValidated)
-	return &MockSentPacketHandlerAddPathCall{Call: call}
-}
-
-// MockSentPacketHandlerAddPathCall wrap *gomock.Call
-type MockSentPacketHandlerAddPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerAddPathCall) Return() *MockSentPacketHandlerAddPathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerAddPathCall) Do(f func(protocol.PathID, bool)) *MockSentPacketHandlerAddPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerAddPathCall) DoAndReturn(f func(protocol.PathID, bool)) *MockSentPacketHandlerAddPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// AmplificationBudgetForPath mocks base method.
-func (m *MockSentPacketHandler) AmplificationBudgetForPath(arg0 protocol.PathID) protocol.ByteCount {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AmplificationBudgetForPath", arg0)
-	ret0, _ := ret[0].(protocol.ByteCount)
-	return ret0
-}
-
-// AmplificationBudgetForPath indicates an expected call of AmplificationBudgetForPath.
-func (mr *MockSentPacketHandlerMockRecorder) AmplificationBudgetForPath(arg0 any) *MockSentPacketHandlerAmplificationBudgetForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AmplificationBudgetForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).AmplificationBudgetForPath), arg0)
-	return &MockSentPacketHandlerAmplificationBudgetForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerAmplificationBudgetForPathCall wrap *gomock.Call
-type MockSentPacketHandlerAmplificationBudgetForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerAmplificationBudgetForPathCall) Return(arg0 protocol.ByteCount) *MockSentPacketHandlerAmplificationBudgetForPathCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerAmplificationBudgetForPathCall) Do(f func(protocol.PathID) protocol.ByteCount) *MockSentPacketHandlerAmplificationBudgetForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerAmplificationBudgetForPathCall) DoAndReturn(f func(protocol.PathID) protocol.ByteCount) *MockSentPacketHandlerAmplificationBudgetForPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// BytesInFlight mocks base method.
-func (m *MockSentPacketHandler) BytesInFlight() protocol.ByteCount {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "BytesInFlight")
-	ret0, _ := ret[0].(protocol.ByteCount)
-	return ret0
-}
-
-// BytesInFlight indicates an expected call of BytesInFlight.
-func (mr *MockSentPacketHandlerMockRecorder) BytesInFlight() *MockSentPacketHandlerBytesInFlightCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BytesInFlight", reflect.TypeOf((*MockSentPacketHandler)(nil).BytesInFlight))
-	return &MockSentPacketHandlerBytesInFlightCall{Call: call}
-}
-
-// MockSentPacketHandlerBytesInFlightCall wrap *gomock.Call
-type MockSentPacketHandlerBytesInFlightCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerBytesInFlightCall) Return(arg0 protocol.ByteCount) *MockSentPacketHandlerBytesInFlightCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerBytesInFlightCall) Do(f func() protocol.ByteCount) *MockSentPacketHandlerBytesInFlightCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerBytesInFlightCall) DoAndReturn(f func() protocol.ByteCount) *MockSentPacketHandlerBytesInFlightCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// CanSendPathProbe mocks base method.
-func (m *MockSentPacketHandler) CanSendPathProbe(arg0 protocol.PathID) bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CanSendPathProbe", arg0)
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// CanSendPathProbe indicates an expected call of CanSendPathProbe.
-func (mr *MockSentPacketHandlerMockRecorder) CanSendPathProbe(arg0 any) *MockSentPacketHandlerCanSendPathProbeCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CanSendPathProbe", reflect.TypeOf((*MockSentPacketHandler)(nil).CanSendPathProbe), arg0)
-	return &MockSentPacketHandlerCanSendPathProbeCall{Call: call}
-}
-
-// MockSentPacketHandlerCanSendPathProbeCall wrap *gomock.Call
-type MockSentPacketHandlerCanSendPathProbeCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerCanSendPathProbeCall) Return(arg0 bool) *MockSentPacketHandlerCanSendPathProbeCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerCanSendPathProbeCall) Do(f func(protocol.PathID) bool) *MockSentPacketHandlerCanSendPathProbeCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerCanSendPathProbeCall) DoAndReturn(f func(protocol.PathID) bool) *MockSentPacketHandlerCanSendPathProbeCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// DeclareOutstandingLost mocks base method.
-func (m *MockSentPacketHandler) DeclareOutstandingLost(arg0 protocol.PathID, arg1 monotime.Time) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "DeclareOutstandingLost", arg0, arg1)
-}
-
-// DeclareOutstandingLost indicates an expected call of DeclareOutstandingLost.
-func (mr *MockSentPacketHandlerMockRecorder) DeclareOutstandingLost(arg0, arg1 any) *MockSentPacketHandlerDeclareOutstandingLostCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeclareOutstandingLost", reflect.TypeOf((*MockSentPacketHandler)(nil).DeclareOutstandingLost), arg0, arg1)
-	return &MockSentPacketHandlerDeclareOutstandingLostCall{Call: call}
-}
-
-// MockSentPacketHandlerDeclareOutstandingLostCall wrap *gomock.Call
-type MockSentPacketHandlerDeclareOutstandingLostCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerDeclareOutstandingLostCall) Return() *MockSentPacketHandlerDeclareOutstandingLostCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerDeclareOutstandingLostCall) Do(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerDeclareOutstandingLostCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerDeclareOutstandingLostCall) DoAndReturn(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerDeclareOutstandingLostCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
 }
 
 // DropPackets mocks base method.
@@ -343,44 +117,6 @@ func (c *MockSentPacketHandlerECNModeCall) DoAndReturn(f func(bool) protocol.ECN
 	return c
 }
 
-// ECNModeForPath mocks base method.
-func (m *MockSentPacketHandler) ECNModeForPath(arg0 protocol.PathID) protocol.ECN {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ECNModeForPath", arg0)
-	ret0, _ := ret[0].(protocol.ECN)
-	return ret0
-}
-
-// ECNModeForPath indicates an expected call of ECNModeForPath.
-func (mr *MockSentPacketHandlerMockRecorder) ECNModeForPath(arg0 any) *MockSentPacketHandlerECNModeForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ECNModeForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).ECNModeForPath), arg0)
-	return &MockSentPacketHandlerECNModeForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerECNModeForPathCall wrap *gomock.Call
-type MockSentPacketHandlerECNModeForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerECNModeForPathCall) Return(arg0 protocol.ECN) *MockSentPacketHandlerECNModeForPathCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerECNModeForPathCall) Do(f func(protocol.PathID) protocol.ECN) *MockSentPacketHandlerECNModeForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerECNModeForPathCall) DoAndReturn(f func(protocol.PathID) protocol.ECN) *MockSentPacketHandlerECNModeForPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
 // EnableAckFrequency mocks base method.
 func (m *MockSentPacketHandler) EnableAckFrequency() {
 	m.ctrl.T.Helper()
@@ -413,42 +149,6 @@ func (c *MockSentPacketHandlerEnableAckFrequencyCall) Do(f func()) *MockSentPack
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerEnableAckFrequencyCall) DoAndReturn(f func()) *MockSentPacketHandlerEnableAckFrequencyCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// EnableMultipath mocks base method.
-func (m *MockSentPacketHandler) EnableMultipath(ignorePacketsBelow func(protocol.PathID, protocol.PacketNumber)) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "EnableMultipath", ignorePacketsBelow)
-}
-
-// EnableMultipath indicates an expected call of EnableMultipath.
-func (mr *MockSentPacketHandlerMockRecorder) EnableMultipath(ignorePacketsBelow any) *MockSentPacketHandlerEnableMultipathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnableMultipath", reflect.TypeOf((*MockSentPacketHandler)(nil).EnableMultipath), ignorePacketsBelow)
-	return &MockSentPacketHandlerEnableMultipathCall{Call: call}
-}
-
-// MockSentPacketHandlerEnableMultipathCall wrap *gomock.Call
-type MockSentPacketHandlerEnableMultipathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerEnableMultipathCall) Return() *MockSentPacketHandlerEnableMultipathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerEnableMultipathCall) Do(f func(func(protocol.PathID, protocol.PacketNumber))) *MockSentPacketHandlerEnableMultipathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerEnableMultipathCall) DoAndReturn(f func(func(protocol.PathID, protocol.PacketNumber))) *MockSentPacketHandlerEnableMultipathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -530,82 +230,6 @@ func (c *MockSentPacketHandlerGetLossDetectionTimeoutCall) DoAndReturn(f func() 
 	return c
 }
 
-// GetPathRTTStats mocks base method.
-func (m *MockSentPacketHandler) GetPathRTTStats(arg0 protocol.PathID) *utils.RTTStats {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetPathRTTStats", arg0)
-	ret0, _ := ret[0].(*utils.RTTStats)
-	return ret0
-}
-
-// GetPathRTTStats indicates an expected call of GetPathRTTStats.
-func (mr *MockSentPacketHandlerMockRecorder) GetPathRTTStats(arg0 any) *MockSentPacketHandlerGetPathRTTStatsCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPathRTTStats", reflect.TypeOf((*MockSentPacketHandler)(nil).GetPathRTTStats), arg0)
-	return &MockSentPacketHandlerGetPathRTTStatsCall{Call: call}
-}
-
-// MockSentPacketHandlerGetPathRTTStatsCall wrap *gomock.Call
-type MockSentPacketHandlerGetPathRTTStatsCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerGetPathRTTStatsCall) Return(arg0 *utils.RTTStats) *MockSentPacketHandlerGetPathRTTStatsCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerGetPathRTTStatsCall) Do(f func(protocol.PathID) *utils.RTTStats) *MockSentPacketHandlerGetPathRTTStatsCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerGetPathRTTStatsCall) DoAndReturn(f func(protocol.PathID) *utils.RTTStats) *MockSentPacketHandlerGetPathRTTStatsCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// MaxPTO mocks base method.
-func (m *MockSentPacketHandler) MaxPTO(includeMaxAckDelay bool) time.Duration {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MaxPTO", includeMaxAckDelay)
-	ret0, _ := ret[0].(time.Duration)
-	return ret0
-}
-
-// MaxPTO indicates an expected call of MaxPTO.
-func (mr *MockSentPacketHandlerMockRecorder) MaxPTO(includeMaxAckDelay any) *MockSentPacketHandlerMaxPTOCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MaxPTO", reflect.TypeOf((*MockSentPacketHandler)(nil).MaxPTO), includeMaxAckDelay)
-	return &MockSentPacketHandlerMaxPTOCall{Call: call}
-}
-
-// MockSentPacketHandlerMaxPTOCall wrap *gomock.Call
-type MockSentPacketHandlerMaxPTOCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerMaxPTOCall) Return(arg0 time.Duration) *MockSentPacketHandlerMaxPTOCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerMaxPTOCall) Do(f func(bool) time.Duration) *MockSentPacketHandlerMaxPTOCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerMaxPTOCall) DoAndReturn(f func(bool) time.Duration) *MockSentPacketHandlerMaxPTOCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
 // MigratedPath mocks base method.
 func (m *MockSentPacketHandler) MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount, enableECN bool) {
 	m.ctrl.T.Helper()
@@ -638,81 +262,6 @@ func (c *MockSentPacketHandlerMigratedPathCall) Do(f func(monotime.Time, protoco
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerMigratedPathCall) DoAndReturn(f func(monotime.Time, protocol.ByteCount, bool)) *MockSentPacketHandlerMigratedPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// MigratedPathForPath mocks base method.
-func (m *MockSentPacketHandler) MigratedPathForPath(arg0 protocol.PathID, now monotime.Time, initialMaxPacketSize protocol.ByteCount) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "MigratedPathForPath", arg0, now, initialMaxPacketSize)
-}
-
-// MigratedPathForPath indicates an expected call of MigratedPathForPath.
-func (mr *MockSentPacketHandlerMockRecorder) MigratedPathForPath(arg0, now, initialMaxPacketSize any) *MockSentPacketHandlerMigratedPathForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MigratedPathForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).MigratedPathForPath), arg0, now, initialMaxPacketSize)
-	return &MockSentPacketHandlerMigratedPathForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerMigratedPathForPathCall wrap *gomock.Call
-type MockSentPacketHandlerMigratedPathForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerMigratedPathForPathCall) Return() *MockSentPacketHandlerMigratedPathForPathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerMigratedPathForPathCall) Do(f func(protocol.PathID, monotime.Time, protocol.ByteCount)) *MockSentPacketHandlerMigratedPathForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerMigratedPathForPathCall) DoAndReturn(f func(protocol.PathID, monotime.Time, protocol.ByteCount)) *MockSentPacketHandlerMigratedPathForPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// NextProbePath mocks base method.
-func (m *MockSentPacketHandler) NextProbePath() (protocol.PathID, bool) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "NextProbePath")
-	ret0, _ := ret[0].(protocol.PathID)
-	ret1, _ := ret[1].(bool)
-	return ret0, ret1
-}
-
-// NextProbePath indicates an expected call of NextProbePath.
-func (mr *MockSentPacketHandlerMockRecorder) NextProbePath() *MockSentPacketHandlerNextProbePathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NextProbePath", reflect.TypeOf((*MockSentPacketHandler)(nil).NextProbePath))
-	return &MockSentPacketHandlerNextProbePathCall{Call: call}
-}
-
-// MockSentPacketHandlerNextProbePathCall wrap *gomock.Call
-type MockSentPacketHandlerNextProbePathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerNextProbePathCall) Return(arg0 protocol.PathID, arg1 bool) *MockSentPacketHandlerNextProbePathCall {
-	c.Call = c.Call.Return(arg0, arg1)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerNextProbePathCall) Do(f func() (protocol.PathID, bool)) *MockSentPacketHandlerNextProbePathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerNextProbePathCall) DoAndReturn(f func() (protocol.PathID, bool)) *MockSentPacketHandlerNextProbePathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -755,97 +304,19 @@ func (c *MockSentPacketHandlerOnLossDetectionTimeoutCall) DoAndReturn(f func(mon
 	return c
 }
 
-// OutstandingPackets mocks base method.
-func (m *MockSentPacketHandler) OutstandingPackets(arg0 protocol.PathID) iter.Seq[ackhandler.PacketEvent] {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "OutstandingPackets", arg0)
-	ret0, _ := ret[0].(iter.Seq[ackhandler.PacketEvent])
-	return ret0
-}
-
-// OutstandingPackets indicates an expected call of OutstandingPackets.
-func (mr *MockSentPacketHandlerMockRecorder) OutstandingPackets(arg0 any) *MockSentPacketHandlerOutstandingPacketsCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OutstandingPackets", reflect.TypeOf((*MockSentPacketHandler)(nil).OutstandingPackets), arg0)
-	return &MockSentPacketHandlerOutstandingPacketsCall{Call: call}
-}
-
-// MockSentPacketHandlerOutstandingPacketsCall wrap *gomock.Call
-type MockSentPacketHandlerOutstandingPacketsCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerOutstandingPacketsCall) Return(arg0 iter.Seq[ackhandler.PacketEvent]) *MockSentPacketHandlerOutstandingPacketsCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerOutstandingPacketsCall) Do(f func(protocol.PathID) iter.Seq[ackhandler.PacketEvent]) *MockSentPacketHandlerOutstandingPacketsCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerOutstandingPacketsCall) DoAndReturn(f func(protocol.PathID) iter.Seq[ackhandler.PacketEvent]) *MockSentPacketHandlerOutstandingPacketsCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// PathCongestionState mocks base method.
-func (m *MockSentPacketHandler) PathCongestionState(arg0 protocol.PathID) (protocol.ByteCount, protocol.ByteCount, bool) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PathCongestionState", arg0)
-	ret0, _ := ret[0].(protocol.ByteCount)
-	ret1, _ := ret[1].(protocol.ByteCount)
-	ret2, _ := ret[2].(bool)
-	return ret0, ret1, ret2
-}
-
-// PathCongestionState indicates an expected call of PathCongestionState.
-func (mr *MockSentPacketHandlerMockRecorder) PathCongestionState(arg0 any) *MockSentPacketHandlerPathCongestionStateCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PathCongestionState", reflect.TypeOf((*MockSentPacketHandler)(nil).PathCongestionState), arg0)
-	return &MockSentPacketHandlerPathCongestionStateCall{Call: call}
-}
-
-// MockSentPacketHandlerPathCongestionStateCall wrap *gomock.Call
-type MockSentPacketHandlerPathCongestionStateCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerPathCongestionStateCall) Return(cwnd, bytesInFlight protocol.ByteCount, ok bool) *MockSentPacketHandlerPathCongestionStateCall {
-	c.Call = c.Call.Return(cwnd, bytesInFlight, ok)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerPathCongestionStateCall) Do(f func(protocol.PathID) (protocol.ByteCount, protocol.ByteCount, bool)) *MockSentPacketHandlerPathCongestionStateCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerPathCongestionStateCall) DoAndReturn(f func(protocol.PathID) (protocol.ByteCount, protocol.ByteCount, bool)) *MockSentPacketHandlerPathCongestionStateCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
 // PeekPacketNumber mocks base method.
-func (m *MockSentPacketHandler) PeekPacketNumber(arg0 protocol.PathID, arg1 protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
+func (m *MockSentPacketHandler) PeekPacketNumber(arg0 protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PeekPacketNumber", arg0, arg1)
+	ret := m.ctrl.Call(m, "PeekPacketNumber", arg0)
 	ret0, _ := ret[0].(protocol.PacketNumber)
 	ret1, _ := ret[1].(protocol.PacketNumberLen)
 	return ret0, ret1
 }
 
 // PeekPacketNumber indicates an expected call of PeekPacketNumber.
-func (mr *MockSentPacketHandlerMockRecorder) PeekPacketNumber(arg0, arg1 any) *MockSentPacketHandlerPeekPacketNumberCall {
+func (mr *MockSentPacketHandlerMockRecorder) PeekPacketNumber(arg0 any) *MockSentPacketHandlerPeekPacketNumberCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PeekPacketNumber", reflect.TypeOf((*MockSentPacketHandler)(nil).PeekPacketNumber), arg0, arg1)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PeekPacketNumber", reflect.TypeOf((*MockSentPacketHandler)(nil).PeekPacketNumber), arg0)
 	return &MockSentPacketHandlerPeekPacketNumberCall{Call: call}
 }
 
@@ -861,29 +332,29 @@ func (c *MockSentPacketHandlerPeekPacketNumberCall) Return(arg0 protocol.PacketN
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerPeekPacketNumberCall) Do(f func(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
+func (c *MockSentPacketHandlerPeekPacketNumberCall) Do(f func(protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerPeekPacketNumberCall) DoAndReturn(f func(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
+func (c *MockSentPacketHandlerPeekPacketNumberCall) DoAndReturn(f func(protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PopPacketNumber mocks base method.
-func (m *MockSentPacketHandler) PopPacketNumber(arg0 protocol.PathID, arg1 protocol.PacketNumberSpace) protocol.PacketNumber {
+func (m *MockSentPacketHandler) PopPacketNumber(arg0 protocol.PacketNumberSpace) protocol.PacketNumber {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PopPacketNumber", arg0, arg1)
+	ret := m.ctrl.Call(m, "PopPacketNumber", arg0)
 	ret0, _ := ret[0].(protocol.PacketNumber)
 	return ret0
 }
 
 // PopPacketNumber indicates an expected call of PopPacketNumber.
-func (mr *MockSentPacketHandlerMockRecorder) PopPacketNumber(arg0, arg1 any) *MockSentPacketHandlerPopPacketNumberCall {
+func (mr *MockSentPacketHandlerMockRecorder) PopPacketNumber(arg0 any) *MockSentPacketHandlerPopPacketNumberCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PopPacketNumber", reflect.TypeOf((*MockSentPacketHandler)(nil).PopPacketNumber), arg0, arg1)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PopPacketNumber", reflect.TypeOf((*MockSentPacketHandler)(nil).PopPacketNumber), arg0)
 	return &MockSentPacketHandlerPopPacketNumberCall{Call: call}
 }
 
@@ -899,13 +370,13 @@ func (c *MockSentPacketHandlerPopPacketNumberCall) Return(arg0 protocol.PacketNu
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerPopPacketNumberCall) Do(f func(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
+func (c *MockSentPacketHandlerPopPacketNumberCall) Do(f func(protocol.PacketNumberSpace) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerPopPacketNumberCall) DoAndReturn(f func(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
+func (c *MockSentPacketHandlerPopPacketNumberCall) DoAndReturn(f func(protocol.PacketNumberSpace) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -944,44 +415,6 @@ func (c *MockSentPacketHandlerQueueProbePacketCall) Do(f func(protocol.PacketNum
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerQueueProbePacketCall) DoAndReturn(f func(protocol.PacketNumberSpace) bool) *MockSentPacketHandlerQueueProbePacketCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// QueueProbePacketForPath mocks base method.
-func (m *MockSentPacketHandler) QueueProbePacketForPath(arg0 protocol.PathID) bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "QueueProbePacketForPath", arg0)
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// QueueProbePacketForPath indicates an expected call of QueueProbePacketForPath.
-func (mr *MockSentPacketHandlerMockRecorder) QueueProbePacketForPath(arg0 any) *MockSentPacketHandlerQueueProbePacketForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueueProbePacketForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).QueueProbePacketForPath), arg0)
-	return &MockSentPacketHandlerQueueProbePacketForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerQueueProbePacketForPathCall wrap *gomock.Call
-type MockSentPacketHandlerQueueProbePacketForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerQueueProbePacketForPathCall) Return(arg0 bool) *MockSentPacketHandlerQueueProbePacketForPathCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerQueueProbePacketForPathCall) Do(f func(protocol.PathID) bool) *MockSentPacketHandlerQueueProbePacketForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerQueueProbePacketForPathCall) DoAndReturn(f func(protocol.PathID) bool) *MockSentPacketHandlerQueueProbePacketForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -1061,42 +494,6 @@ func (c *MockSentPacketHandlerReceivedBytesCall) DoAndReturn(f func(protocol.Byt
 	return c
 }
 
-// ReceivedBytesForPath mocks base method.
-func (m *MockSentPacketHandler) ReceivedBytesForPath(arg0 protocol.PathID, arg1 protocol.ByteCount, rcvTime monotime.Time) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "ReceivedBytesForPath", arg0, arg1, rcvTime)
-}
-
-// ReceivedBytesForPath indicates an expected call of ReceivedBytesForPath.
-func (mr *MockSentPacketHandlerMockRecorder) ReceivedBytesForPath(arg0, arg1, rcvTime any) *MockSentPacketHandlerReceivedBytesForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReceivedBytesForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).ReceivedBytesForPath), arg0, arg1, rcvTime)
-	return &MockSentPacketHandlerReceivedBytesForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerReceivedBytesForPathCall wrap *gomock.Call
-type MockSentPacketHandlerReceivedBytesForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerReceivedBytesForPathCall) Return() *MockSentPacketHandlerReceivedBytesForPathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerReceivedBytesForPathCall) Do(f func(protocol.PathID, protocol.ByteCount, monotime.Time)) *MockSentPacketHandlerReceivedBytesForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerReceivedBytesForPathCall) DoAndReturn(f func(protocol.PathID, protocol.ByteCount, monotime.Time)) *MockSentPacketHandlerReceivedBytesForPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
 // ReceivedPacket mocks base method.
 func (m *MockSentPacketHandler) ReceivedPacket(arg0 protocol.EncryptionLevel, arg1 monotime.Time) {
 	m.ctrl.T.Helper()
@@ -1129,42 +526,6 @@ func (c *MockSentPacketHandlerReceivedPacketCall) Do(f func(protocol.EncryptionL
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerReceivedPacketCall) DoAndReturn(f func(protocol.EncryptionLevel, monotime.Time)) *MockSentPacketHandlerReceivedPacketCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// RemovePath mocks base method.
-func (m *MockSentPacketHandler) RemovePath(arg0 protocol.PathID, arg1 monotime.Time) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "RemovePath", arg0, arg1)
-}
-
-// RemovePath indicates an expected call of RemovePath.
-func (mr *MockSentPacketHandlerMockRecorder) RemovePath(arg0, arg1 any) *MockSentPacketHandlerRemovePathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemovePath", reflect.TypeOf((*MockSentPacketHandler)(nil).RemovePath), arg0, arg1)
-	return &MockSentPacketHandlerRemovePathCall{Call: call}
-}
-
-// MockSentPacketHandlerRemovePathCall wrap *gomock.Call
-type MockSentPacketHandlerRemovePathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerRemovePathCall) Return() *MockSentPacketHandlerRemovePathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerRemovePathCall) Do(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerRemovePathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerRemovePathCall) DoAndReturn(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerRemovePathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -1243,59 +604,16 @@ func (c *MockSentPacketHandlerSendModeCall) DoAndReturn(f func(monotime.Time) ac
 	return c
 }
 
-// SendModeForPath mocks base method.
-func (m *MockSentPacketHandler) SendModeForPath(arg0 protocol.PathID, now monotime.Time) ackhandler.SendMode {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SendModeForPath", arg0, now)
-	ret0, _ := ret[0].(ackhandler.SendMode)
-	return ret0
-}
-
-// SendModeForPath indicates an expected call of SendModeForPath.
-func (mr *MockSentPacketHandlerMockRecorder) SendModeForPath(arg0, now any) *MockSentPacketHandlerSendModeForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SendModeForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).SendModeForPath), arg0, now)
-	return &MockSentPacketHandlerSendModeForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerSendModeForPathCall wrap *gomock.Call
-type MockSentPacketHandlerSendModeForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSendModeForPathCall) Return(arg0 ackhandler.SendMode) *MockSentPacketHandlerSendModeForPathCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSendModeForPathCall) Do(f func(protocol.PathID, monotime.Time) ackhandler.SendMode) *MockSentPacketHandlerSendModeForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSendModeForPathCall) DoAndReturn(f func(protocol.PathID, monotime.Time) ackhandler.SendMode) *MockSentPacketHandlerSendModeForPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
 // SentPacket mocks base method.
-func (m *MockSentPacketHandler) SentPacket(t monotime.Time, pn, largestAcked protocol.PacketNumber, streamFrames []ackhandler.StreamFrame, frames []ackhandler.Frame, encLevel protocol.EncryptionLevel, ecn protocol.ECN, size protocol.ByteCount, isPathMTUProbePacket, isPathProbePacket bool, pathID protocol.PathID, pathAcks ...ackhandler.PathAck) {
+func (m *MockSentPacketHandler) SentPacket(t monotime.Time, pn, largestAcked protocol.PacketNumber, streamFrames []ackhandler.StreamFrame, frames []ackhandler.Frame, encLevel protocol.EncryptionLevel, ecn protocol.ECN, size protocol.ByteCount, isPathMTUProbePacket, isPathProbePacket bool) {
 	m.ctrl.T.Helper()
-	varargs := []any{t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket, pathID}
-	for _, a := range pathAcks {
-		varargs = append(varargs, a)
-	}
-	m.ctrl.Call(m, "SentPacket", varargs...)
+	m.ctrl.Call(m, "SentPacket", t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket)
 }
 
 // SentPacket indicates an expected call of SentPacket.
-func (mr *MockSentPacketHandlerMockRecorder) SentPacket(t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket, pathID any, pathAcks ...any) *MockSentPacketHandlerSentPacketCall {
+func (mr *MockSentPacketHandlerMockRecorder) SentPacket(t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket any) *MockSentPacketHandlerSentPacketCall {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket, pathID}, pathAcks...)
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SentPacket", reflect.TypeOf((*MockSentPacketHandler)(nil).SentPacket), varargs...)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SentPacket", reflect.TypeOf((*MockSentPacketHandler)(nil).SentPacket), t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket)
 	return &MockSentPacketHandlerSentPacketCall{Call: call}
 }
 
@@ -1311,49 +629,13 @@ func (c *MockSentPacketHandlerSentPacketCall) Return() *MockSentPacketHandlerSen
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSentPacketCall) Do(f func(monotime.Time, protocol.PacketNumber, protocol.PacketNumber, []ackhandler.StreamFrame, []ackhandler.Frame, protocol.EncryptionLevel, protocol.ECN, protocol.ByteCount, bool, bool, protocol.PathID, ...ackhandler.PathAck)) *MockSentPacketHandlerSentPacketCall {
+func (c *MockSentPacketHandlerSentPacketCall) Do(f func(monotime.Time, protocol.PacketNumber, protocol.PacketNumber, []ackhandler.StreamFrame, []ackhandler.Frame, protocol.EncryptionLevel, protocol.ECN, protocol.ByteCount, bool, bool)) *MockSentPacketHandlerSentPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSentPacketCall) DoAndReturn(f func(monotime.Time, protocol.PacketNumber, protocol.PacketNumber, []ackhandler.StreamFrame, []ackhandler.Frame, protocol.EncryptionLevel, protocol.ECN, protocol.ByteCount, bool, bool, protocol.PathID, ...ackhandler.PathAck)) *MockSentPacketHandlerSentPacketCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// SetCongestionControlFactory mocks base method.
-func (m *MockSentPacketHandler) SetCongestionControlFactory(arg0 func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SetCongestionControlFactory", arg0)
-}
-
-// SetCongestionControlFactory indicates an expected call of SetCongestionControlFactory.
-func (mr *MockSentPacketHandlerMockRecorder) SetCongestionControlFactory(arg0 any) *MockSentPacketHandlerSetCongestionControlFactoryCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetCongestionControlFactory", reflect.TypeOf((*MockSentPacketHandler)(nil).SetCongestionControlFactory), arg0)
-	return &MockSentPacketHandlerSetCongestionControlFactoryCall{Call: call}
-}
-
-// MockSentPacketHandlerSetCongestionControlFactoryCall wrap *gomock.Call
-type MockSentPacketHandlerSetCongestionControlFactoryCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) Return() *MockSentPacketHandlerSetCongestionControlFactoryCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) Do(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) DoAndReturn(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
+func (c *MockSentPacketHandlerSentPacketCall) DoAndReturn(f func(monotime.Time, protocol.PacketNumber, protocol.PacketNumber, []ackhandler.StreamFrame, []ackhandler.Frame, protocol.EncryptionLevel, protocol.ECN, protocol.ByteCount, bool, bool)) *MockSentPacketHandlerSentPacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -1394,150 +676,6 @@ func (c *MockSentPacketHandlerSetMaxDatagramSizeCall) DoAndReturn(f func(protoco
 	return c
 }
 
-// SetMaxDatagramSizeForPath mocks base method.
-func (m *MockSentPacketHandler) SetMaxDatagramSizeForPath(arg0 protocol.PathID, arg1 protocol.ByteCount) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SetMaxDatagramSizeForPath", arg0, arg1)
-}
-
-// SetMaxDatagramSizeForPath indicates an expected call of SetMaxDatagramSizeForPath.
-func (mr *MockSentPacketHandlerMockRecorder) SetMaxDatagramSizeForPath(arg0, arg1 any) *MockSentPacketHandlerSetMaxDatagramSizeForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetMaxDatagramSizeForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).SetMaxDatagramSizeForPath), arg0, arg1)
-	return &MockSentPacketHandlerSetMaxDatagramSizeForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerSetMaxDatagramSizeForPathCall wrap *gomock.Call
-type MockSentPacketHandlerSetMaxDatagramSizeForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSetMaxDatagramSizeForPathCall) Return() *MockSentPacketHandlerSetMaxDatagramSizeForPathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetMaxDatagramSizeForPathCall) Do(f func(protocol.PathID, protocol.ByteCount)) *MockSentPacketHandlerSetMaxDatagramSizeForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetMaxDatagramSizeForPathCall) DoAndReturn(f func(protocol.PathID, protocol.ByteCount)) *MockSentPacketHandlerSetMaxDatagramSizeForPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// SetPacketObserver mocks base method.
-func (m *MockSentPacketHandler) SetPacketObserver(arg0 ackhandler.PacketObserver) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SetPacketObserver", arg0)
-}
-
-// SetPacketObserver indicates an expected call of SetPacketObserver.
-func (mr *MockSentPacketHandlerMockRecorder) SetPacketObserver(arg0 any) *MockSentPacketHandlerSetPacketObserverCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPacketObserver", reflect.TypeOf((*MockSentPacketHandler)(nil).SetPacketObserver), arg0)
-	return &MockSentPacketHandlerSetPacketObserverCall{Call: call}
-}
-
-// MockSentPacketHandlerSetPacketObserverCall wrap *gomock.Call
-type MockSentPacketHandlerSetPacketObserverCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSetPacketObserverCall) Return() *MockSentPacketHandlerSetPacketObserverCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetPacketObserverCall) Do(f func(ackhandler.PacketObserver)) *MockSentPacketHandlerSetPacketObserverCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetPacketObserverCall) DoAndReturn(f func(ackhandler.PacketObserver)) *MockSentPacketHandlerSetPacketObserverCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// SetPathAddressValidated mocks base method.
-func (m *MockSentPacketHandler) SetPathAddressValidated(arg0 protocol.PathID, arg1 monotime.Time) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SetPathAddressValidated", arg0, arg1)
-}
-
-// SetPathAddressValidated indicates an expected call of SetPathAddressValidated.
-func (mr *MockSentPacketHandlerMockRecorder) SetPathAddressValidated(arg0, arg1 any) *MockSentPacketHandlerSetPathAddressValidatedCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPathAddressValidated", reflect.TypeOf((*MockSentPacketHandler)(nil).SetPathAddressValidated), arg0, arg1)
-	return &MockSentPacketHandlerSetPathAddressValidatedCall{Call: call}
-}
-
-// MockSentPacketHandlerSetPathAddressValidatedCall wrap *gomock.Call
-type MockSentPacketHandlerSetPathAddressValidatedCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSetPathAddressValidatedCall) Return() *MockSentPacketHandlerSetPathAddressValidatedCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetPathAddressValidatedCall) Do(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerSetPathAddressValidatedCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetPathAddressValidatedCall) DoAndReturn(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerSetPathAddressValidatedCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// SetPrimaryPath mocks base method.
-func (m *MockSentPacketHandler) SetPrimaryPath(arg0 protocol.PathID) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SetPrimaryPath", arg0)
-}
-
-// SetPrimaryPath indicates an expected call of SetPrimaryPath.
-func (mr *MockSentPacketHandlerMockRecorder) SetPrimaryPath(arg0 any) *MockSentPacketHandlerSetPrimaryPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPrimaryPath", reflect.TypeOf((*MockSentPacketHandler)(nil).SetPrimaryPath), arg0)
-	return &MockSentPacketHandlerSetPrimaryPathCall{Call: call}
-}
-
-// MockSentPacketHandlerSetPrimaryPathCall wrap *gomock.Call
-type MockSentPacketHandlerSetPrimaryPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerSetPrimaryPathCall) Return() *MockSentPacketHandlerSetPrimaryPathCall {
-	c.Call = c.Call.Return()
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetPrimaryPathCall) Do(f func(protocol.PathID)) *MockSentPacketHandlerSetPrimaryPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetPrimaryPathCall) DoAndReturn(f func(protocol.PathID)) *MockSentPacketHandlerSetPrimaryPathCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
 // TimeUntilSend mocks base method.
 func (m *MockSentPacketHandler) TimeUntilSend() monotime.Time {
 	m.ctrl.T.Helper()
@@ -1572,44 +710,6 @@ func (c *MockSentPacketHandlerTimeUntilSendCall) Do(f func() monotime.Time) *Moc
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerTimeUntilSendCall) DoAndReturn(f func() monotime.Time) *MockSentPacketHandlerTimeUntilSendCall {
-	c.Call = c.Call.DoAndReturn(f)
-	return c
-}
-
-// TimeUntilSendForPath mocks base method.
-func (m *MockSentPacketHandler) TimeUntilSendForPath(arg0 protocol.PathID) monotime.Time {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TimeUntilSendForPath", arg0)
-	ret0, _ := ret[0].(monotime.Time)
-	return ret0
-}
-
-// TimeUntilSendForPath indicates an expected call of TimeUntilSendForPath.
-func (mr *MockSentPacketHandlerMockRecorder) TimeUntilSendForPath(arg0 any) *MockSentPacketHandlerTimeUntilSendForPathCall {
-	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TimeUntilSendForPath", reflect.TypeOf((*MockSentPacketHandler)(nil).TimeUntilSendForPath), arg0)
-	return &MockSentPacketHandlerTimeUntilSendForPathCall{Call: call}
-}
-
-// MockSentPacketHandlerTimeUntilSendForPathCall wrap *gomock.Call
-type MockSentPacketHandlerTimeUntilSendForPathCall struct {
-	*gomock.Call
-}
-
-// Return rewrite *gomock.Call.Return
-func (c *MockSentPacketHandlerTimeUntilSendForPathCall) Return(arg0 monotime.Time) *MockSentPacketHandlerTimeUntilSendForPathCall {
-	c.Call = c.Call.Return(arg0)
-	return c
-}
-
-// Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerTimeUntilSendForPathCall) Do(f func(protocol.PathID) monotime.Time) *MockSentPacketHandlerTimeUntilSendForPathCall {
-	c.Call = c.Call.Do(f)
-	return c
-}
-
-// DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerTimeUntilSendForPathCall) DoAndReturn(f func(protocol.PathID) monotime.Time) *MockSentPacketHandlerTimeUntilSendForPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

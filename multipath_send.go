@@ -199,7 +199,7 @@ func (c *Conn) pathDestConnID(path *mpPath) (protocol.ConnectionID, bool) {
 // shortHeaderPacketOverhead returns the size of the short header and the AEAD tag of the next packet sent on a path
 // to connID.
 func (c *Conn) shortHeaderPacketOverhead(path *mpPath, connID protocol.ConnectionID) protocol.ByteCount {
-	_, pnLen := c.sentPacketHandler.PeekPacketNumber(path.id, protocol.PacketNumberSpaceAppData)
+	_, pnLen := c.sentPacketHandler.PeekPacketNumberForPath(path.id, protocol.PacketNumberSpaceAppData)
 	return wire.ShortHeaderLen(connID, pnLen) + aeadTagLen
 }
 

@@ -64,8 +64,8 @@ func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger ql
 }
 
 func sendPCTestPacket(sph *sentPacketHandler, packets *packetTracker, t monotime.Time) protocol.PacketNumber {
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, pcTestPacketSize, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, pcTestPacketSize, false, false)
 	return pn
 }
 
@@ -160,12 +160,12 @@ func TestSentPacketHandlerPersistentCongestion(t *testing.T) {
 			var acked []protocol.PacketNumber
 			var last time.Duration
 			for _, p := range tc.packets {
-				pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+				pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 				var frames []Frame
 				if !p.nonAckEliciting {
 					frames = []Frame{packets.NewPingFrame(pn)}
 				}
-				sph.SentPacket(start.Add(p.offset), pn, protocol.InvalidPacketNumber, nil, frames, protocol.Encryption1RTT, protocol.ECNNon, pcTestPacketSize, p.mtuProbe, false, 0)
+				sph.SentPacket(start.Add(p.offset), pn, protocol.InvalidPacketNumber, nil, frames, protocol.Encryption1RTT, protocol.ECNNon, pcTestPacketSize, p.mtuProbe, false)
 				if p.acked {
 					acked = append(acked, pn)
 				}
@@ -415,15 +415,15 @@ func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 	).(*sentPacketHandler)
 	var packets packetTracker
 	sendHandshakePacket := func(t monotime.Time) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceHandshake)
-		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionHandshake, protocol.ECNNon, pcTestPacketSize, false, false, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceHandshake)
+		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionHandshake, protocol.ECNNon, pcTestPacketSize, false, false)
 		return pn
 	}
 
 	// the RTT sample is taken from an Initial packet
 	start := monotime.Now()
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
 	start = start.Add(pcTestRTT)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, start)
 	require.NoError(t, err)
@@ -530,16 +530,16 @@ func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
 	).(*sentPacketHandler)
 	var packets packetTracker
 	start := monotime.Now()
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
 	sph.ResetForRetry(start.Add(pcTestRTT))
 	require.True(t, sph.rttStats.HasMeasurement())
 	require.Zero(t, sph.appData.firstRTTSampleTime)
 
 	// the first acknowledgment provides the first RTT sample
 	now := start.Add(pcTestRTT)
-	pn = sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false, 0)
+	pn = sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, now.Add(pcTestRTT))
 	require.NoError(t, err)
 	require.Equal(t, now.Add(pcTestRTT), sph.appData.firstRTTSampleTime)

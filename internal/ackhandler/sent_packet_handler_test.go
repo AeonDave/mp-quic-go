@@ -132,8 +132,8 @@ func testSentPacketHandlerSendAndAcknowledge(t *testing.T, encLevel protocol.Enc
 		if encLevel == protocol.Encryption1RTT && i < 5 {
 			e = protocol.Encryption0RTT
 		}
-		pn := sph.PopPacketNumber(0, e.PacketNumberSpace())
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, e, protocol.ECNNon, 1200, false, false, 0)
+		pn := sph.PopPacketNumber(e.PacketNumberSpace())
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, e, protocol.ECNNon, 1200, false, false)
 		pns = append(pns, pn)
 	}
 	highest := protocol.InvalidPacketNumber
@@ -189,15 +189,15 @@ func TestSentPacketHandlerAcknowledgeSkippedPacket(t *testing.T) {
 	lastPN := protocol.InvalidPacketNumber
 	skippedPN := protocol.InvalidPacketNumber
 	for {
-		pn, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		require.Equal(t, pn, sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
+		pn, _ := sph.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+		require.Equal(t, pn, sph.PopPacketNumber(protocol.PacketNumberSpaceAppData))
 		if pn > lastPN+1 {
 			skippedPN = pn - 1
 		}
 		if pn >= 1e6 {
 			t.Fatal("expected a skipped packet number")
 		}
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, 0)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
 		lastPN = pn
 		if skippedPN != protocol.InvalidPacketNumber {
 			break
@@ -240,12 +240,12 @@ func TestSentPacketHandlerRTTAckEliciting(t *testing.T) {
 
 	sendPacket := func(t *testing.T, ti monotime.Time, size protocol.ByteCount, ackEliciting bool) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 		var frames []Frame
 		if ackEliciting {
 			frames = []Frame{{Frame: &wire.PingFrame{}}}
 		}
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, frames, protocol.Encryption1RTT, protocol.ECNNon, size, false, false, 0)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, frames, protocol.Encryption1RTT, protocol.ECNNon, size, false, false)
 		return pn
 	}
 
@@ -336,8 +336,8 @@ func TestSentPacketHandlerRTTAcrossPacketNumberSpaces(t *testing.T) {
 
 	sendPacket := func(t *testing.T, ti monotime.Time, encLevel protocol.EncryptionLevel) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, 1200, false, false, 0)
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, 1200, false, false)
 		return pn
 	}
 
@@ -374,8 +374,8 @@ func TestSentPacketHandlerCongestionAcrossPacketNumberSpaces(t *testing.T) {
 	var packets packetTracker
 	now := monotime.Now()
 	sendPacket := func(encLevel protocol.EncryptionLevel) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1200, false, false, 0)
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1200, false, false)
 		return pn
 	}
 	ackPacket := func(pn protocol.PacketNumber, encLevel protocol.EncryptionLevel) {
@@ -443,8 +443,8 @@ func testSentPacketHandlerRTTAckDelays(t *testing.T, encLevel protocol.Encryptio
 
 	sendPacket := func(t *testing.T, ti monotime.Time) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, 1200, false, false, 0)
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, 1200, false, false)
 		return pn
 	}
 
@@ -552,8 +552,8 @@ func testSentPacketHandlerAmplificationLimitServer(t *testing.T, addressValidate
 	for i := range 4 {
 		require.Equal(t, SendAny, sph.SendMode(monotime.Now()))
 		require.Equal(t, protocol.ByteCount(3000-999*i), sph.AmplificationBudgetForPath(0))
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-		sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+		sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false)
 		if i != 3 {
 			require.NotZero(t, sph.GetLossDetectionTimeout())
 		}
@@ -568,8 +568,8 @@ func testSentPacketHandlerAmplificationLimitServer(t *testing.T, addressValidate
 	require.NotZero(t, sph.GetLossDetectionTimeout())
 	for range 3 {
 		require.Equal(t, SendAny, sph.SendMode(monotime.Now()))
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-		sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+		sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false)
 	}
 	require.Equal(t, SendNone, sph.SendMode(monotime.Now()))
 	require.Zero(t, sph.GetLossDetectionTimeout())
@@ -617,10 +617,10 @@ func testSentPacketHandlerAmplificationLimitClient(t *testing.T, with0RTT, dropH
 	)
 
 	require.Equal(t, SendAny, sph.SendMode(monotime.Now()))
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false)
 	if with0RTT {
-		sph.SentPacket(monotime.Now(), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData), protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption0RTT, protocol.ECNNon, 999, false, false, 0)
+		sph.SentPacket(monotime.Now(), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData), protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption0RTT, protocol.ECNNon, 999, false, false)
 	}
 	// it's not surprising that the loss detection timer is set, as this packet might be lost...
 	require.NotZero(t, sph.GetLossDetectionTimeout())
@@ -653,8 +653,8 @@ func testSentPacketHandlerAmplificationLimitClient(t *testing.T, with0RTT, dropH
 	require.Equal(t, SendPTOHandshake, sph.SendMode(monotime.Now()))
 
 	// receiving an ACK for a handshake packet shows that the server completed address validation
-	pn = sph.PopPacketNumber(0, protocol.PacketNumberSpaceHandshake)
-	sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionHandshake, protocol.ECNNon, 999, false, false, 0)
+	pn = sph.PopPacketNumber(protocol.PacketNumberSpaceHandshake)
+	sph.SentPacket(monotime.Now(), pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionHandshake, protocol.ECNNon, 999, false, false)
 	require.NotZero(t, sph.GetLossDetectionTimeout())
 	_, err = sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionHandshake, monotime.Now())
 	require.NoError(t, err)
@@ -681,8 +681,8 @@ func TestSentPacketHandlerDelayBasedLossDetection(t *testing.T) {
 	var packets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time, isPathMTUProbePacket bool) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, isPathMTUProbePacket, false, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, isPathMTUProbePacket, false)
 		return pn
 	}
 
@@ -768,11 +768,11 @@ func TestSentPacketHandlerPacketBasedLossDetection(t *testing.T) {
 			now := monotime.Now()
 			var pns [5]protocol.PacketNumber
 			for i := range pns {
-				pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-				sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 0)
+				pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+				sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
 				pns[i] = pn
 				for _, level := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake} {
-					sph.SentPacket(now, sph.PopPacketNumber(0, level.PacketNumberSpace()), protocol.InvalidPacketNumber, nil, nil, level, protocol.ECNNon, 1000, false, false, 0)
+					sph.SentPacket(now, sph.PopPacketNumber(level.PacketNumberSpace()), protocol.InvalidPacketNumber, nil, nil, level, protocol.ECNNon, 1000, false, false)
 				}
 			}
 			now = now.Add(time.Second)
@@ -790,12 +790,12 @@ func TestSentPacketHandlerPacketBasedLossDetection(t *testing.T) {
 
 			var nextPNs [4]protocol.PacketNumber
 			for i := range nextPNs {
-				pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-				sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1000, false, false, 0)
+				pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+				sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1000, false, false)
 				nextPNs[i] = pn
 				for _, level := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake, protocol.Encryption1RTT} {
 					if level != encLevel {
-						sph.SentPacket(now, sph.PopPacketNumber(0, level.PacketNumberSpace()), protocol.InvalidPacketNumber, nil, nil, level, protocol.ECNNon, 1000, false, false, 0)
+						sph.SentPacket(now, sph.PopPacketNumber(level.PacketNumberSpace()), protocol.InvalidPacketNumber, nil, nil, level, protocol.ECNNon, 1000, false, false)
 					}
 				}
 			}
@@ -822,8 +822,8 @@ func TestSentPacketHandlerPacketBasedLossDetection(t *testing.T) {
 				_, err = sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pns[1])}, protocol.Encryption1RTT, now)
 				require.NoError(t, err)
 				for i := range nextPNs {
-					pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-					sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 0)
+					pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+					sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
 					nextPNs[i] = pn
 				}
 				_, err = sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(nextPNs[3])}, protocol.Encryption1RTT, now.Add(time.Second))
@@ -878,8 +878,8 @@ func TestSentPacketHandlerAdaptiveTimeThreshold(t *testing.T) {
 			if i >= 3 {
 				sendTime = sendTime.Add(rtt / 2)
 			}
-			pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-			sph.SentPacket(sendTime, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 0)
+			pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+			sph.SentPacket(sendTime, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
 			pns[i] = pn
 		}
 
@@ -951,8 +951,8 @@ func TestSentPacketHandlerAdaptiveTimeThreshold(t *testing.T) {
 			packets.Reset()
 			var pns [2]protocol.PacketNumber
 			for i := range pns {
-				pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-				sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1000, false, false, 0)
+				pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+				sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1000, false, false)
 				pns[i] = pn
 			}
 			now = now.Add(rtt)
@@ -1019,9 +1019,9 @@ func testSentPacketHandlerPTO(t *testing.T, encLevel protocol.EncryptionLevel, p
 	sendPacket := func(t *testing.T, ti monotime.Time, ackEliciting bool, ptoCount uint) protocol.PacketNumber {
 		t.Helper()
 
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
 		if ackEliciting {
-			sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1000, false, false, 0)
+			sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, encLevel, protocol.ECNNon, 1000, false, false)
 			require.Equal(t,
 				[]qlogwriter.Event{
 					qlog.TimerUpdated{
@@ -1035,7 +1035,7 @@ func testSentPacketHandlerPTO(t *testing.T, encLevel protocol.EncryptionLevel, p
 			)
 			eventRecorder.Clear()
 		} else {
-			sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, nil, encLevel, protocol.ECNNon, 1000, false, false, 0)
+			sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, nil, encLevel, protocol.ECNNon, 1000, false, false)
 			require.Empty(t, eventRecorder.Events(qlog.TimerUpdated{}))
 		}
 		return pn
@@ -1241,8 +1241,8 @@ func TestSentPacketHandlerPacketNumberSpacesPTO(t *testing.T) {
 
 	sendPacket := func(t *testing.T, ti monotime.Time, encLevel protocol.EncryptionLevel) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, 1000, false, false, 0)
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, 1000, false, false)
 		return pn
 	}
 
@@ -1251,8 +1251,8 @@ func TestSentPacketHandlerPacketNumberSpacesPTO(t *testing.T) {
 	now := monotime.Now()
 	initialPNs[0] = sendPacket(t, now, protocol.EncryptionInitial)
 	initialTimes[0] = now
-	oldAppPN := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, oldAppPN, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, 0)
+	oldAppPN := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, oldAppPN, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false)
 	now = now.Add(100 * time.Millisecond)
 	handshakePNs[0] = sendPacket(t, now, protocol.EncryptionHandshake)
 	handshakeTimes[0] = now
@@ -1345,14 +1345,14 @@ func TestSentPacketHandler0RTT(t *testing.T) {
 	var appDataPackets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time, encLevel protocol.EncryptionLevel) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
 		var frames []Frame
 		if encLevel == protocol.Encryption0RTT || encLevel == protocol.Encryption1RTT {
 			frames = []Frame{appDataPackets.NewPingFrame(pn)}
 		} else {
 			frames = []Frame{{Frame: &wire.PingFrame{}}}
 		}
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, frames, encLevel, protocol.ECNNon, 1000, false, false, 0)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, frames, encLevel, protocol.ECNNon, 1000, false, false)
 		return pn
 	}
 
@@ -1420,10 +1420,10 @@ func TestSentPacketHandlerCongestion(t *testing.T) {
 			cong.EXPECT().HasPacingBudget(now).Return(true),
 		)
 		require.Equal(t, SendAny, sph.SendMode(now))
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
 		bytesInFlight += 1000
 		cong.EXPECT().OnPacketSent(now, pn, protocol.ByteCount(1000), true)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, i == 1, false, 0)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, i == 1, false)
 		pns = append(pns, pn)
 		sendTimes = append(sendTimes, now)
 		now = now.Add(100 * time.Millisecond)
@@ -1474,9 +1474,9 @@ func TestSentPacketHandlerCongestion(t *testing.T) {
 
 	// send another packet to check that bytes_in_flight was correctly adjusted
 	now = timeout.Add(100 * time.Millisecond)
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
 	cong.EXPECT().OnPacketSent(now, pn, protocol.ByteCount(1000), true)
-	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false, 0)
+	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false)
 	require.Equal(t, protocol.ByteCount(2000), sph.(*sentPacketHandler).getBytesInFlight())
 }
 
@@ -1549,14 +1549,14 @@ func testSentPacketHandlerRetry(t *testing.T, rtt, expectedRTT time.Duration) {
 	var initialPNs, appDataPNs []protocol.PacketNumber
 	// send 2 initial and 2 0-RTT packets
 	for range 2 {
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
 		initialPNs = append(initialPNs, pn)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{initialPackets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false, 0)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{initialPackets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false)
 		now = now.Add(100 * time.Millisecond)
 
-		pn = sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+		pn = sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 		appDataPNs = append(appDataPNs, pn)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{appDataPackets.NewPingFrame(pn)}, protocol.Encryption0RTT, protocol.ECNNon, 1000, false, false, 0)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{appDataPackets.NewPingFrame(pn)}, protocol.Encryption0RTT, protocol.ECNNon, 1000, false, false)
 		now = now.Add(100 * time.Millisecond)
 	}
 	require.Equal(t, protocol.ByteCount(4000), sph.(*sentPacketHandler).getBytesInFlight())
@@ -1583,9 +1583,9 @@ func testSentPacketHandlerRetry(t *testing.T, rtt, expectedRTT time.Duration) {
 	}, metrics[len(metrics)-1])
 
 	// packet numbers continue increasing
-	initialPN, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceInitial)
+	initialPN, _ := sph.PeekPacketNumber(protocol.PacketNumberSpaceInitial)
 	require.Greater(t, initialPN, initialPNs[1])
-	appDataPN, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	appDataPN, _ := sph.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	require.Greater(t, appDataPN, appDataPNs[1])
 	require.Equal(t, initialPN, appDataPN)
 }
@@ -1610,8 +1610,8 @@ func TestSentPacketHandlerRetryAfterPTO(t *testing.T) {
 	var packets packetTracker
 	start := monotime.Now()
 	now := start
-	pn1 := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(now, pn1, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn1)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false, 0)
+	pn1 := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(now, pn1, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn1)}, protocol.EncryptionInitial, protocol.ECNNon, 1000, false, false)
 
 	timeout := sph.GetLossDetectionTimeout()
 	require.NotZero(t, timeout)
@@ -1621,8 +1621,8 @@ func TestSentPacketHandlerRetryAfterPTO(t *testing.T) {
 
 	// send a retransmission for the first packet
 	now = timeout.Add(100 * time.Millisecond)
-	pn2 := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(now, pn2, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn2)}, protocol.EncryptionInitial, protocol.ECNNon, 900, false, false, 0)
+	pn2 := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(now, pn2, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn2)}, protocol.EncryptionInitial, protocol.ECNNon, 900, false, false)
 
 	const rtt = time.Second
 	sph.ResetForRetry(now.Add(rtt))
@@ -1660,9 +1660,9 @@ func TestSentPacketHandlerECN(t *testing.T) {
 	sph.(*sentPacketHandler).appData.congestion = cong
 
 	// ECN marks on non-1-RTT packets are ignored
-	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial), protocol.InvalidPacketNumber, nil, nil, protocol.EncryptionInitial, protocol.ECT1, 1200, false, false, 0)
-	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(0, protocol.PacketNumberSpaceHandshake), protocol.InvalidPacketNumber, nil, nil, protocol.EncryptionHandshake, protocol.ECT0, 1200, false, false, 0)
-	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData), protocol.InvalidPacketNumber, nil, nil, protocol.Encryption0RTT, protocol.ECNCE, 1200, false, false, 0)
+	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(protocol.PacketNumberSpaceInitial), protocol.InvalidPacketNumber, nil, nil, protocol.EncryptionInitial, protocol.ECT1, 1200, false, false)
+	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(protocol.PacketNumberSpaceHandshake), protocol.InvalidPacketNumber, nil, nil, protocol.EncryptionHandshake, protocol.ECT0, 1200, false, false)
+	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData), protocol.InvalidPacketNumber, nil, nil, protocol.Encryption0RTT, protocol.ECNCE, 1200, false, false)
 
 	// ECN is only used after handshake confirmation
 	require.Equal(t, protocol.ECNNon, sph.ECNMode(true))
@@ -1673,18 +1673,18 @@ func TestSentPacketHandlerECN(t *testing.T) {
 	var packets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time, ecn protocol.ECN) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 		ecnHandler.EXPECT().SentPacket(ti, pn, ecn)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, ecn, 1200, false, false, 0)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, ecn, 1200, false, false)
 		return pn
 	}
 
 	pns := make([]protocol.PacketNumber, 4)
 	now := monotime.Now()
 	pns[0] = sendPacket(t, now, protocol.ECT1)
-	ackOnly := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	ackOnly := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 	ecnHandler.EXPECT().SentPacket(now, ackOnly, protocol.ECT1)
-	sph.SentPacket(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECT1, 100, false, false, 0)
+	sph.SentPacket(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECT1, 100, false, false)
 	now = now.Add(time.Second)
 	pns[1] = sendPacket(t, now, protocol.ECT0)
 	pns[2] = sendPacket(t, now, protocol.ECT0)
@@ -1779,7 +1779,7 @@ func TestSentPacketHandlerECN(t *testing.T) {
 	ecnHandler.EXPECT().MigratedPath(gomock.Any())
 	sph.MigratedPath(now, 1200, false)
 	require.Equal(t, protocol.ECNUnsupported, sph.ECNMode(true))
-	sph.SentPacket(now, sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData), protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNUnsupported, 100, false, false, 0)
+	sph.SentPacket(now, sph.PopPacketNumber(protocol.PacketNumberSpaceAppData), protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNUnsupported, 100, false, false)
 }
 
 func TestSentPacketHandlerPathProbeBeforeLossTime(t *testing.T) {
@@ -1794,8 +1794,8 @@ func TestSentPacketHandlerPathProbeBeforeLossTime(t *testing.T) {
 
 	var packets packetTracker
 	sendPacket := func(ti monotime.Time, isPathProbe bool) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe)
 		return pn
 	}
 
@@ -1834,8 +1834,8 @@ func TestSentPacketHandlerPathProbe(t *testing.T) {
 	var packets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time, isPathProbe bool) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe)
 		return pn
 	}
 
@@ -1929,8 +1929,8 @@ func TestSentPacketHandlerECNAfterMigration(t *testing.T) {
 	ecnHandler.EXPECT().MigratedPath(now.Add(3 * rttStats.PTO(true)))
 	sph.MigratedPath(now, 1200, false)
 	require.Equal(t, protocol.ECNUnsupported, sph.ECNMode(true))
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNUnsupported, 1200, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNUnsupported, 1200, false, false)
 	// The ECN tracker keeps track of the ECN counts, which the peer reports for all paths.
 	ecnHandler.EXPECT().HandleNewlyAcked(gomock.Any(), int64(0), int64(0), int64(0))
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, protocol.Encryption1RTT, now.Add(time.Millisecond))
@@ -1975,8 +1975,8 @@ func testSentPacketHandlerECNEnabledByMigration(t *testing.T, cc congestion.Algo
 	require.Equal(t, protocol.ECNNon, sph.ECNMode(true))
 
 	// ECN validation starts once a packet sent after the old path drained is acknowledged
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(drainTime, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(drainTime, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, drainTime.Add(time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, expectedECN, sph.ECNMode(true))
@@ -2002,8 +2002,8 @@ func TestSentPacketHandlerMigratedPathWithPathProbes(t *testing.T) {
 
 	var packets packetTracker
 	for range 3 {
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true)
 	}
 	require.Equal(t, now.Add(pathProbePacketLossTimeout), sph.GetLossDetectionTimeout())
 
@@ -2040,8 +2040,8 @@ func TestSentPacketHandlerPathProbeAckAndLoss(t *testing.T) {
 	var packets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time, isPathProbe bool) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe)
 		return pn
 	}
 
@@ -2128,8 +2128,8 @@ func testSentPacketHandlerRandomized(t *testing.T, seed uint64) {
 	var packets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time, isPathProbe bool) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, isPathProbe)
 		return pn
 	}
 
@@ -2198,8 +2198,8 @@ func TestSentPacketHandlerSpuriousLoss(t *testing.T) {
 	var packets packetTracker
 	sendPacket := func(t *testing.T, ti monotime.Time) protocol.PacketNumber {
 		t.Helper()
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(ti, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
 		return pn
 	}
 
@@ -2351,12 +2351,12 @@ func TestSentPacketHandlerSpuriousLoss(t *testing.T) {
 
 	// MTU probes, path probes and ACK-only packets aren't tracked as spurious losses.
 	now = now.Add(3 * secondAckDelay)
-	mtuProbe := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, mtuProbe, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(mtuProbe)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, true, false, 0)
-	pathProbe := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, pathProbe, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pathProbe)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, 0)
-	ackOnly := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, 0)
+	mtuProbe := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, mtuProbe, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(mtuProbe)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, true, false)
+	pathProbe := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, pathProbe, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pathProbe)}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true)
+	ackOnly := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false)
 	var pn protocol.PacketNumber
 	for range 3 {
 		pn = sendPacket(t, now)
@@ -2411,7 +2411,7 @@ func benchmarkSendAndAcknowledge(b *testing.B, ackEvery, inFlight int) {
 	ranges := make([]wire.AckRange, 0, ackEvery)
 	for b.Loop() {
 		counter++
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 		sph.SentPacket(
 			now,
 			pn,
@@ -2422,7 +2422,6 @@ func benchmarkSendAndAcknowledge(b *testing.B, ackEvery, inFlight int) {
 			protocol.ECNNon,
 			1200,
 			false, false,
-			0,
 		)
 		now = now.Add(time.Millisecond)
 		pns = append(pns, pn)
@@ -2472,8 +2471,8 @@ func testSentPacketHandlerMultipathPragueECN(t *testing.T, useFactory bool, expe
 	sph.MigratedPathForPath(1, now, 1200)
 	drainTime := now.Add(3 * sph.GetPathRTTStats(1).PTO(true))
 	require.Equal(t, protocol.ECNNon, sph.ECNModeForPath(1))
-	pn := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(drainTime, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, 1)
+	pn := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(drainTime, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, 1)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn), PathID: 1, HasPathID: true}, protocol.Encryption1RTT, drainTime.Add(time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, expected, sph.ECNModeForPath(1))
@@ -2491,10 +2490,10 @@ func TestSentPacketHandlerMultipathLossTimeWithoutOutstandingPackets(t *testing.
 			sph.DropPackets(protocol.EncryptionHandshake, now)
 			sph.AddPath(1, true)
 
-			ackOnly := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-			sph.SentPacket(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
-			pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-			sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, pathID)
+			ackOnly := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			sph.SentPacketForPath(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
+			pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			sph.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, pathID)
 			ackTime := now.Add(100 * time.Millisecond)
 			_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn), PathID: pathID, HasPathID: true}, protocol.Encryption1RTT, ackTime)
 			require.NoError(t, err)

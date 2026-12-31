@@ -134,8 +134,9 @@ func (p *longHeaderPacket) EncryptionLevel() protocol.EncryptionLevel {
 func (p *longHeaderPacket) IsAckEliciting() bool { return ackhandler.HasAckElicitingFrames(p.frames) }
 
 type packetNumberManager interface {
-	PeekPacketNumber(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)
-	PopPacketNumber(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber
+	PeekPacketNumber(protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)
+	PopPacketNumber(protocol.PacketNumberSpace) protocol.PacketNumber
+	pathPacketNumberManager
 	GetAckFrequencyFrame(maxLen protocol.ByteCount, v protocol.Version) (ackhandler.Frame, bool)
 }
 
@@ -319,11 +320,11 @@ func (p *packetPacker) packConnectionClose(
 			if err != nil {
 				return nil, err
 			}
-			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 			size += p.shortHeaderPacketLength(connID, oneRTTPacketNumberLen, pl) + protocol.ByteCount(sealer.Overhead())
 		} else {
 			hdr = p.getLongHeader(encLevel, v)
-			if pn := p.pnManager.PopPacketNumber(0, encLevel.PacketNumberSpace()); pn != hdr.PacketNumber {
+			if pn := p.pnManager.PopPacketNumber(encLevel.PacketNumberSpace()); pn != hdr.PacketNumber {
 				return nil, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", hdr.PacketNumber, pn)
 			}
 			hdrs[i] = hdr
@@ -427,7 +428,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		)
 		if initialPayload.length > 0 {
 			// reserve the number before preparing the next coalesced packet
-			if pn := p.pnManager.PopPacketNumber(0, protocol.PacketNumberSpaceInitial); pn != initialHdr.PacketNumber {
+			if pn := p.pnManager.PopPacketNumber(protocol.PacketNumberSpaceInitial); pn != initialHdr.PacketNumber {
 				return nil, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", initialHdr.PacketNumber, pn)
 			}
 			size += p.longHeaderPacketLength(initialHdr, initialPayload, v) + protocol.ByteCount(initialSealer.Overhead())
@@ -452,7 +453,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 				v,
 			)
 			if handshakePayload.length > 0 {
-				if pn := p.pnManager.PopPacketNumber(0, protocol.PacketNumberSpaceHandshake); pn != handshakeHdr.PacketNumber {
+				if pn := p.pnManager.PopPacketNumber(protocol.PacketNumberSpaceHandshake); pn != handshakeHdr.PacketNumber {
 					return nil, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", handshakeHdr.PacketNumber, pn)
 				}
 				s := p.longHeaderPacketLength(handshakeHdr, handshakePayload, v) + protocol.ByteCount(handshakeSealer.Overhead())
@@ -478,7 +479,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 			if err != nil {
 				return nil, err
 			}
-			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+			oneRTTPacketNumber, oneRTTPacketNumberLen = p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 			hdrLen := wire.ShortHeaderLen(connID, oneRTTPacketNumberLen)
 			oneRTTPayload = p.maybeGetShortHeaderPacket(oneRTTSealer, hdrLen, maxSize-size, onlyAck, now, v, pathID)
 			if oneRTTPayload.length > 0 {
@@ -493,7 +494,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 			if zeroRTTSealer != nil {
 				zeroRTTHdr, zeroRTTPayload = p.maybeGetAppDataPacketFor0RTT(zeroRTTSealer, maxSize-size, now, p.get0RTTVersion(v))
 				if zeroRTTPayload.length > 0 {
-					if pn := p.pnManager.PopPacketNumber(0, protocol.PacketNumberSpaceAppData); pn != zeroRTTHdr.PacketNumber {
+					if pn := p.pnManager.PopPacketNumber(protocol.PacketNumberSpaceAppData); pn != zeroRTTHdr.PacketNumber {
 						return nil, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", zeroRTTHdr.PacketNumber, pn)
 					}
 					size += p.longHeaderPacketLength(zeroRTTHdr, zeroRTTPayload, p.get0RTTVersion(v)) + protocol.ByteCount(zeroRTTSealer.Overhead())
@@ -573,7 +574,7 @@ func (p *packetPacker) appendPacket(
 	if err != nil {
 		return shortHeaderPacket{}, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	connID, err := p.destConnID(pathID)
 	if err != nil {
 		return shortHeaderPacket{}, err
@@ -888,7 +889,7 @@ func (p *packetPacker) PackPTOProbePacket(
 	if pl.length == 0 {
 		return nil, nil
 	}
-	if pn := p.pnManager.PopPacketNumber(0, encLevel.PacketNumberSpace()); pn != hdr.PacketNumber {
+	if pn := p.pnManager.PopPacketNumber(encLevel.PacketNumberSpace()); pn != hdr.PacketNumber {
 		return nil, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", hdr.PacketNumber, pn)
 	}
 	size := p.longHeaderPacketLength(hdr, pl, v) + protocol.ByteCount(sealer.Overhead())
@@ -920,7 +921,7 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 	if err != nil {
 		return nil, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	hdrLen := wire.ShortHeaderLen(connID, pnLen)
 	maxPayloadSize := maxPacketSize - protocol.ByteCount(s.Overhead()) - hdrLen
 	immediateAckFrame := &wire.ImmediateAckFrame{}
@@ -971,7 +972,7 @@ func (p *packetPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.B
 		buffer.Release()
 		return shortHeaderPacket{}, nil, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	padding := size - p.shortHeaderPacketLength(connID, pnLen, pl) - protocol.ByteCount(s.Overhead())
 	kp := s.KeyPhase()
 	packet, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, size, s, true, v, pathID)
@@ -994,7 +995,7 @@ func (p *packetPacker) PackPathProbePacket(
 	if err != nil {
 		return shortHeaderPacket{}, nil, err
 	}
-	pn, pnLen := p.pnManager.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := p.pnManager.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	var l protocol.ByteCount
 	for _, f := range frames {
 		l += f.Frame.Length(v)
@@ -1022,7 +1023,7 @@ func (p *packetPacker) PackPathProbePacket(
 }
 
 func (p *packetPacker) getLongHeader(encLevel protocol.EncryptionLevel, v protocol.Version) *wire.ExtendedHeader {
-	pn, pnLen := p.pnManager.PeekPacketNumber(0, encLevel.PacketNumberSpace())
+	pn, pnLen := p.pnManager.PeekPacketNumber(encLevel.PacketNumberSpace())
 	hdr := &wire.ExtendedHeader{
 		PacketNumber:    pn,
 		PacketNumberLen: pnLen,
@@ -1135,7 +1136,7 @@ func (p *packetPacker) appendShortHeaderPacket(
 	}
 	buffer.Data = buffer.Data[:len(buffer.Data)+len(raw)]
 
-	if newPN := p.pnManager.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData); newPN != pn {
+	if newPN := p.pnManager.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData); newPN != pn {
 		return shortHeaderPacket{}, fmt.Errorf("packetPacker BUG: Peeked and Popped packet numbers do not match: expected %d, got %d", pn, newPN)
 	}
 	return shortHeaderPacket{

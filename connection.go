@@ -253,7 +253,7 @@ type Conn struct {
 	connStats utils.ConnectionStats
 
 	cryptoStreamManager   *cryptoStreamManager
-	sentPacketHandler     ackhandler.SentPacketHandler
+	sentPacketHandler     ackhandler.MultipathSentPacketHandler
 	receivedPacketHandler ackhandler.ReceivedPacketHandler
 	framer                *framer
 	connFlowController    *connectionFlowController
@@ -2188,7 +2188,7 @@ func (c *Conn) handleVersionNegotiationPacket(p receivedPacket) error {
 	}
 
 	c.logger.Infof("Switching to QUIC version %s.", newVersion)
-	nextPN, _ := c.sentPacketHandler.PeekPacketNumber(0, protocol.PacketNumberSpaceInitial)
+	nextPN, _ := c.sentPacketHandler.PeekPacketNumber(protocol.PacketNumberSpaceInitial)
 	return &errSwitchVersion{
 		nextPacketNumber: nextPN,
 		nextVersion:      newVersion,
@@ -3563,7 +3563,7 @@ func (c *Conn) appendOneShortHeaderPacket(buf *udp.PacketBuffer, maxSize protoco
 
 func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol.ECN, now monotime.Time) {
 	if p.IsPathProbePacket {
-		c.sentPacketHandler.SentPacket(
+		c.sentPacketHandler.SentPacketForPath(
 			now,
 			p.PacketNumber,
 			protocol.InvalidPacketNumber,
@@ -3583,7 +3583,7 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 	}
 
 	largestAcked, pathAcks := c.sentPacketAcks(&p)
-	c.sentPacketHandler.SentPacket(
+	c.sentPacketHandler.SentPacketForPath(
 		now,
 		p.PacketNumber,
 		largestAcked,
@@ -3634,7 +3634,6 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			p.length,
 			false,
 			false,
-			0,
 		)
 		if c.perspective == protocol.PerspectiveClient && p.EncryptionLevel() == protocol.EncryptionHandshake &&
 			!c.droppedInitialKeys {
@@ -3648,7 +3647,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			c.firstAckElicitingPacketAfterIdleSentTime = now
 		}
 		largestAcked, pathAcks := c.sentPacketAcks(p)
-		c.sentPacketHandler.SentPacket(
+		c.sentPacketHandler.SentPacketForPath(
 			now,
 			p.PacketNumber,
 			largestAcked,

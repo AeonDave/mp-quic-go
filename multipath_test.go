@@ -1496,9 +1496,9 @@ func TestMultipathFramesInReplayed1RTTPackets(t *testing.T) {
 func TestMultipathAckFrames(t *testing.T) {
 	sendPacket := func(c *Conn, pathID protocol.PathID) protocol.PacketNumber {
 		now := monotime.Now()
-		pn, _ := c.sentPacketHandler.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-		require.Equal(t, pn, c.sentPacketHandler.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData))
-		c.sentPacketHandler.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
+		pn, _ := c.sentPacketHandler.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+		require.Equal(t, pn, c.sentPacketHandler.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData))
+		c.sentPacketHandler.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
 		return pn
 	}
 
@@ -1543,9 +1543,9 @@ func TestMultipathSentPacketAcks(t *testing.T) {
 
 	t.Run("without multipath", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
-		sph := mockackhandler.NewMockSentPacketHandler(mockCtrl)
+		sph := mockackhandler.NewMockMultipathSentPacketHandler(mockCtrl)
 		tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptSentPacketHandler(sph))
-		sph.EXPECT().SentPacket(now, protocol.PacketNumber(5), protocol.PacketNumber(10), gomock.Any(), frames, protocol.Encryption1RTT, protocol.ECNNon, protocol.ByteCount(100), false, false, protocol.PathID(0))
+		sph.EXPECT().SentPacketForPath(now, protocol.PacketNumber(5), protocol.PacketNumber(10), gomock.Any(), frames, protocol.Encryption1RTT, protocol.ECNNon, protocol.ByteCount(100), false, false, protocol.PathID(0))
 		tc.conn.registerPackedShortHeaderPacket(shortHeaderPacket{
 			PacketNumber: 5,
 			Ack:          &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}},
@@ -1556,11 +1556,11 @@ func TestMultipathSentPacketAcks(t *testing.T) {
 
 	t.Run("with multipath", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
-		sph := mockackhandler.NewMockSentPacketHandler(mockCtrl)
+		sph := mockackhandler.NewMockMultipathSentPacketHandler(mockCtrl)
 		tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptSentPacketHandler(sph))
 		tc.conn.mp = newMultipathState(2, 2)
 		tc.conn.mp.active = true
-		sph.EXPECT().SentPacket(
+		sph.EXPECT().SentPacketForPath(
 			now, protocol.PacketNumber(5), protocol.InvalidPacketNumber, gomock.Any(), frames, protocol.Encryption1RTT, protocol.ECNNon, protocol.ByteCount(100), false, false, protocol.PathID(0),
 			ackhandler.PathAck{PathID: 0, LargestAcked: 10},
 			ackhandler.PathAck{PathID: 2, LargestAcked: 20},

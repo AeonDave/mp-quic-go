@@ -554,8 +554,8 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 
 // newTestProbePacket emulates the packer packing a path probe packet on path 0.
 func newTestProbePacket(c *Conn, frames []ackhandler.Frame) shortHeaderPacket {
-	pn, pnLen := c.sentPacketHandler.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
-	c.sentPacketHandler.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	pn, pnLen := c.sentPacketHandler.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+	c.sentPacketHandler.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 	return shortHeaderPacket{
 		PacketNumber:      pn,
 		PacketNumberLen:   pnLen,

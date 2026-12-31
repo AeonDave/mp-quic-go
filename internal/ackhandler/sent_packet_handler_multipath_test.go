@@ -107,12 +107,12 @@ func confirmHandshake(sph *sentPacketHandler, now monotime.Time) {
 }
 
 func sendPathPacket(sph *sentPacketHandler, tracker *pathPacketTracker, pathID protocol.PathID, t monotime.Time, size protocol.ByteCount) protocol.PacketNumber {
-	pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	ecn := protocol.ECNNon
 	if sph.enableECN {
 		ecn = sph.ECNModeForPath(pathID)
 	}
-	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(pathID, pn)}, protocol.Encryption1RTT, ecn, size, false, false, pathID)
+	sph.SentPacketForPath(t, pn, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(pathID, pn)}, protocol.Encryption1RTT, ecn, size, false, false, pathID)
 	return pn
 }
 
@@ -169,20 +169,20 @@ func getPathState(r *pathRecovery) pathState {
 
 func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
-	require.Equal(t, protocol.PacketNumber(0), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
-	require.Equal(t, protocol.PacketNumber(1), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
+	require.Equal(t, protocol.PacketNumber(0), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData))
+	require.Equal(t, protocol.PacketNumber(1), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData))
 	sph.EnableMultipath(nil)
 	// path 0 continues the packet number sequence used before
-	pn, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	pn, _ := sph.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	require.Equal(t, protocol.PacketNumber(2), pn)
-	require.Equal(t, protocol.PacketNumber(2), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
+	require.Equal(t, protocol.PacketNumber(2), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData))
 	// The next packet number is 3, unless the generator skips it to detect optimistic ACKs.
-	next0, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	next0, _ := sph.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	require.Contains(t, []protocol.PacketNumber{3, 4}, next0)
 
 	// paths 1 and 2 start at 0
 	for _, pathID := range []protocol.PathID{1, 2} {
-		pn, pnLen := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+		pn, pnLen := sph.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 		require.Zero(t, pn)
 		require.Equal(t, protocol.PacketNumberLengthForHeader(0, protocol.InvalidPacketNumber), pnLen)
 	}
@@ -190,15 +190,15 @@ func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 	// Send packets on paths 1 and 2 alternately, until both paths skipped two packet numbers.
 	now := monotime.Now()
 	send := func(pathID protocol.PathID) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, pathID)
+		pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+		sph.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, pathID)
 		return pn
 	}
 	popped := make(map[protocol.PathID][]protocol.PacketNumber)
 	skipped := make(map[protocol.PathID][]protocol.PacketNumber)
 	for len(skipped[1]) < 2 || len(skipped[2]) < 2 {
 		for _, pathID := range []protocol.PathID{1, 2} {
-			next, _ := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+			next, _ := sph.PeekPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 			pn := send(pathID)
 			require.Equal(t, next, pn)
 			pns := popped[pathID]
@@ -222,13 +222,13 @@ func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 		require.Equal(t, expected, slices.Collect(sph.paths[pathID].hist.SkippedPackets()))
 	}
 	// sending packets on one path doesn't affect the other paths
-	next1, _ := sph.PeekPacketNumber(1, protocol.PacketNumberSpaceAppData)
+	next1, _ := sph.PeekPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
 	for range 1000 {
 		send(2)
 	}
-	pn, _ = sph.PeekPacketNumber(1, protocol.PacketNumberSpaceAppData)
+	pn, _ = sph.PeekPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, next1, pn)
-	pn, _ = sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	pn, _ = sph.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	require.Equal(t, next0, pn)
 }
 
@@ -240,8 +240,8 @@ func TestSentPacketHandlerMultipathPacketNumberLength(t *testing.T) {
 	var pns []protocol.PacketNumber
 	for range 1 << 15 {
 		for _, pathID := range []protocol.PathID{1, 2} {
-			pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-			sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
+			pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			sph.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
 			if pathID == 1 {
 				pns = append(pns, pn)
 			}
@@ -250,10 +250,10 @@ func TestSentPacketHandlerMultipathPacketNumberLength(t *testing.T) {
 	_, err := sph.ReceivedAck(pathAck(1, pns...), protocol.Encryption1RTT, now)
 	require.NoError(t, err)
 	// The packet number length depends on the largest acknowledged packet of the path.
-	pn1, pnLen1 := sph.PeekPacketNumber(1, protocol.PacketNumberSpaceAppData)
+	pn1, pnLen1 := sph.PeekPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, protocol.PacketNumberLen2, pnLen1)
 	require.Equal(t, protocol.PacketNumberLengthForHeader(pn1, pns[len(pns)-1]), pnLen1)
-	pn2, pnLen2 := sph.PeekPacketNumber(2, protocol.PacketNumberSpaceAppData)
+	pn2, pnLen2 := sph.PeekPacketNumberForPath(2, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, protocol.PacketNumberLen3, pnLen2)
 	require.Equal(t, protocol.PacketNumberLengthForHeader(pn2, protocol.InvalidPacketNumber), pnLen2)
 }
@@ -423,7 +423,7 @@ func TestSentPacketHandlerMultipathAckValidation(t *testing.T) {
 		require.False(t, acked)
 		require.Equal(t, []protocol.PacketNumber{pn}, tracker.Lost(1))
 		// The path ID can't be used again.
-		require.Panics(t, func() { sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData) })
+		require.Panics(t, func() { sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData) })
 		sph.AddPath(1, true)
 		require.NotContains(t, sph.paths, protocol.PathID(1))
 	})
@@ -462,8 +462,8 @@ func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 	sendPathPacket(sph, tracker, 0, now, 1000)
 	// a path probe packet (e.g. containing a PATH_CHALLENGE)
 	var probeLost int
-	probePN := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, probePN, protocol.InvalidPacketNumber, nil, []Frame{{
+	probePN := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(now, probePN, protocol.InvalidPacketNumber, nil, []Frame{{
 		Frame:   &wire.PathChallengeFrame{},
 		Handler: &customFrameHandler{onLost: func(wire.Frame) { probeLost++ }},
 	}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, 1)
@@ -538,10 +538,10 @@ func TestSentPacketHandlerMultipathRemovePath0(t *testing.T) {
 
 // sendPathProbePacket sends a path probe packet (e.g. containing a PATH_CHALLENGE frame) on a path.
 func sendPathProbePacket(sph *sentPacketHandler, tracker *pathPacketTracker, pathID protocol.PathID, t monotime.Time) protocol.PacketNumber {
-	pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
 	frame := tracker.NewPingFrame(pathID, pn)
 	frame.Frame = &wire.PathChallengeFrame{}
-	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{frame}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, pathID)
+	sph.SentPacketForPath(t, pn, protocol.InvalidPacketNumber, nil, []Frame{frame}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, pathID)
 	return pn
 }
 
@@ -740,8 +740,8 @@ func TestSentPacketHandlerMultipathAckFrequency(t *testing.T) {
 	f, ok := sph.GetAckFrequencyFrame(protocol.MaxByteCount, protocol.Version1)
 	require.True(t, ok)
 	require.Equal(t, uint64(4), f.Frame.(*wire.AckFrequencyFrame).AckElicitingThreshold)
-	pn := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{f}, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, 1)
+	pn := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, []Frame{f}, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, 1)
 	// at most one frame is in flight on all paths
 	_, ok = sph.GetAckFrequencyFrame(protocol.MaxByteCount, protocol.Version1)
 	require.False(t, ok)
@@ -766,8 +766,8 @@ func TestSentPacketHandlerMultipathLossDetectionAlarm(t *testing.T) {
 	// the frames of Initial and Handshake packets are tracked as if they were sent on paths 100 and 101
 	cryptoTrackerPath := map[protocol.EncryptionLevel]protocol.PathID{protocol.EncryptionInitial: 100, protocol.EncryptionHandshake: 101}
 	sendCrypto := func(encLevel protocol.EncryptionLevel, t monotime.Time) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
-		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(cryptoTrackerPath[encLevel], pn)}, encLevel, protocol.ECNNon, 1000, false, false, 0)
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(cryptoTrackerPath[encLevel], pn)}, encLevel, protocol.ECNNon, 1000, false, false)
 		return pn
 	}
 
@@ -957,8 +957,8 @@ func testSentPacketHandlerMultipathPathProbeTimeout(t *testing.T, probePath prot
 	require.Equal(t, pto, now.Add(sph.paths[1].rttStats.PTO(true)))
 	// a path probe packet (e.g. containing a PATH_CHALLENGE)
 	var probeLost int
-	probePN := sph.PopPacketNumber(probePath, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, probePN, protocol.InvalidPacketNumber, nil, []Frame{{
+	probePN := sph.PopPacketNumberForPath(probePath, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(now, probePN, protocol.InvalidPacketNumber, nil, []Frame{{
 		Frame:   &wire.PathChallengeFrame{},
 		Handler: &customFrameHandler{onLost: func(wire.Frame) { probeLost++ }},
 	}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, probePath)
@@ -1003,8 +1003,8 @@ func testSentPacketHandlerMultipathPathProbeTimeout(t *testing.T, probePath prot
 func TestSentPacketHandlerMultipathAntiDeadlockPTO(t *testing.T) {
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
 	now := monotime.Now()
-	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false, 0)
+	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
+	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false)
 	// Packets sent on another path don't keep path 0 from sending an anti-deadlock probe packet.
 	sph.AddPath(1, true)
 	sendPathPacket(sph, newPathPacketTracker(), 1, now, 1000)
@@ -1381,8 +1381,8 @@ func TestSentPacketHandlerMultipathTrackedPacketsLimit(t *testing.T) {
 	sph.AddPath(2, true)
 	// send non-ack-eliciting packets, which are not congestion controlled
 	send := func(pathID protocol.PathID) {
-		pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
+		pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+		sph.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
 	}
 	for range protocol.MaxOutstandingSentPackets {
 		send(1)
@@ -1411,8 +1411,8 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 	confirmHandshake(sph, now)
 	tracker := newPathPacketTracker()
 	send := func(pathID protocol.PathID, largestAcked protocol.PacketNumber, acks ...PathAck) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(now, pn, largestAcked, nil, []Frame{tracker.NewPingFrame(pathID, pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, pathID, acks...)
+		pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+		sph.SentPacketForPath(now, pn, largestAcked, nil, []Frame{tracker.NewPingFrame(pathID, pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, pathID, acks...)
 		return pn
 	}
 	// an ACK frame (for path 0) and PATH_ACK frames for paths 1 and 2
@@ -1463,8 +1463,8 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelowPath0(t *testing.T) {
 	sph.EnableMultipath(nil)
 	now := monotime.Now()
 	tracker := newPathPacketTracker()
-	pn := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, pn, 10, nil, []Frame{tracker.NewPingFrame(1, pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 1,
+	pn := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(now, pn, 10, nil, []Frame{tracker.NewPingFrame(1, pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 1,
 		PathAck{PathID: 0, LargestAcked: 20}, PathAck{PathID: 2, LargestAcked: 30},
 	)
 	_, err := sph.ReceivedAck(pathAck(1, pn), protocol.Encryption1RTT, now)
@@ -2094,8 +2094,8 @@ func TestSentPacketHandlerMultipathOutstandingPackets(t *testing.T) {
 	}
 	sendPathProbePacket(sph, tracker, 1, now)
 	// an MTU probe packet
-	mtuPN := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
-	sph.SentPacket(now, mtuPN, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(1, mtuPN)}, protocol.Encryption1RTT, protocol.ECNNon, 1500, true, false, 1)
+	mtuPN := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(now, mtuPN, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(1, mtuPN)}, protocol.Encryption1RTT, protocol.ECNNon, 1500, true, false, 1)
 	sendPathPacket(sph, tracker, 0, now, 1000)
 
 	outstanding := func(pathID protocol.PathID) []protocol.PacketNumber {
@@ -2432,8 +2432,8 @@ func TestSentPacketHandlerMultipathPrimaryPathCongestionWindow(t *testing.T) {
 func TestSentPacketHandlerPathProbeLimit(t *testing.T) {
 	var packets packetTracker
 	sendPathProbe := func(sph *sentPacketHandler, now monotime.Time) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
-		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNUnsupported, 1200, false, true, 0)
+		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNUnsupported, 1200, false, true)
 		return pn
 	}
 

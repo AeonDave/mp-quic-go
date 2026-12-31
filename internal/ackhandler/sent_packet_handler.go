@@ -227,7 +227,7 @@ type sentPacketHandler struct {
 	packetObserver PacketObserver
 }
 
-var _ SentPacketHandler = &sentPacketHandler{}
+var _ MultipathSentPacketHandler = &sentPacketHandler{}
 
 func (h *sentPacketHandler) BytesInFlight() protocol.ByteCount {
 	return h.bytesInFlight
@@ -247,7 +247,7 @@ func NewSentPacketHandler(
 	pers protocol.Perspective,
 	qlogger qlogwriter.Recorder,
 	logger utils.Logger,
-) SentPacketHandler {
+) MultipathSentPacketHandler {
 	prague := cc == congestion.AlgorithmPrague
 	// Prague requires ECN.
 	congestion := congestion.NewRenoSender(rttStats, initialMaxDatagramSize, prague && enableECN, qlogger)
@@ -719,6 +719,23 @@ func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotim
 }
 
 func (h *sentPacketHandler) SentPacket(
+	t monotime.Time,
+	pn, largestAcked protocol.PacketNumber,
+	streamFrames []StreamFrame,
+	frames []Frame,
+	encLevel protocol.EncryptionLevel,
+	ecn protocol.ECN,
+	size protocol.ByteCount,
+	isPathMTUProbePacket bool,
+	isPathProbePacket bool,
+) {
+	h.SentPacketForPath(t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket, 0)
+}
+
+// SentPacketForPath is SentPacket for a packet sent on a path.
+// pathAcks are the PATH_ACK frames contained in the packet (IETF Multipath QUIC),
+// largestAcked refers to the ACK frame.
+func (h *sentPacketHandler) SentPacketForPath(
 	t monotime.Time,
 	pn, largestAcked protocol.PacketNumber,
 	streamFrames []StreamFrame,
@@ -1842,7 +1859,7 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		pto.ptoMode = SendPTOHandshake
 	case protocol.Encryption1RTT:
 		// skip a packet number in order to elicit an immediate ACK
-		pn := h.PopPacketNumber(ptoPathID, protocol.PacketNumberSpaceAppData)
+		pn := h.PopPacketNumberForPath(ptoPathID, protocol.PacketNumberSpaceAppData)
 		pto.hist.SkippedPacket(pn)
 		pto.ptoMode = SendPTOAppData
 	default:
@@ -1875,14 +1892,22 @@ func (h *sentPacketHandler) pathForPacketNumberSpace(pathID protocol.PathID, spa
 	return h.getOrCreatePath(pathID)
 }
 
-func (h *sentPacketHandler) PeekPacketNumber(pathID protocol.PathID, space protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
+func (h *sentPacketHandler) PeekPacketNumber(space protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
+	return h.PeekPacketNumberForPath(0, space)
+}
+
+func (h *sentPacketHandler) PeekPacketNumberForPath(pathID protocol.PathID, space protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
 	pnSpace := h.getPacketNumberSpace(space, pathID)
 	pn := h.pathForPacketNumberSpace(pathID, space).pns.Peek(space == protocol.PacketNumberSpaceAppData)
 	// See section 17.1 of RFC 9000.
 	return pn, protocol.PacketNumberLengthForHeader(pn, pnSpace.largestAcked)
 }
 
-func (h *sentPacketHandler) PopPacketNumber(pathID protocol.PathID, space protocol.PacketNumberSpace) protocol.PacketNumber {
+func (h *sentPacketHandler) PopPacketNumber(space protocol.PacketNumberSpace) protocol.PacketNumber {
+	return h.PopPacketNumberForPath(0, space)
+}
+
+func (h *sentPacketHandler) PopPacketNumberForPath(pathID protocol.PathID, space protocol.PacketNumberSpace) protocol.PacketNumber {
 	r := h.pathForPacketNumberSpace(pathID, space)
 	skipped, pn := r.pns.Pop(space == protocol.PacketNumberSpaceAppData)
 	if skipped {
