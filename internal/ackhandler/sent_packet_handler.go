@@ -227,7 +227,7 @@ type sentPacketHandler struct {
 	packetObserver PacketObserver
 }
 
-var _ MultipathSentPacketHandler = &sentPacketHandler{}
+var _ SentPacketHandler = &sentPacketHandler{}
 
 func (h *sentPacketHandler) BytesInFlight() protocol.ByteCount {
 	return h.bytesInFlight

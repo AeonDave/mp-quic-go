@@ -10,6 +10,8 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 )
 
+var _ MultipathSentPacketHandler = &sentPacketHandler{}
+
 // MultipathSentPacketHandler is the SentPacketHandler of a connection that might use IETF Multipath QUIC.
 // The methods of SentPacketHandler refer to path 0.
 type MultipathSentPacketHandler interface {

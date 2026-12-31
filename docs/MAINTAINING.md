@@ -147,9 +147,9 @@ Functions that work on one packet number space take the path:
 | `detectSpuriousLosses(ack, ackTime)` | `detectSpuriousLosses(ack, ackTime, r)` |
 | `getLossTimeAndSpace()` | `getLossTimeAndSpace(r)`, which also returns the path ID |
 | `getPTOTimeAndSpace(now)` | `getPTOTimeAndSpace(now, r)`, which also returns the path ID |
-| `SentPacket(...)` | `SentPacket(..., pathID, pathAcks...)`: the path, and the PATH_ACK frames contained in the packet |
-| `PeekPacketNumber(space)`, `PopPacketNumber(space)` | `PeekPacketNumber(pathID, space)`, `PopPacketNumber(pathID, space)` |
-| `IsPotentiallyDuplicate(pn, space)` | `IsPotentiallyDuplicate(pn, space, pathID)` |
+| `SentPacket(...)` | `SentPacketForPath(..., pathID, pathAcks...)`: the path, and the PATH_ACK frames contained in the packet |
+| `PeekPacketNumber(space)`, `PopPacketNumber(space)` | `PeekPacketNumberForPath(pathID, space)`, `PopPacketNumberForPath(pathID, space)` |
+| `IsPotentiallyDuplicate(pn, space)` | `IsPotentiallyDuplicateForPath(pathID, pn)` |
 
 `ReceivedAck` has the signature of quic-go: the acknowledged path is the frame's `PathID` (0 for ACK frames).
 Long header packets and single-path connections use path 0.
@@ -193,7 +193,8 @@ Other files:
 - The other files (`received_packet_history.go`, `lost_packet_tracker.go`, `packet_number_generator.go`, ...) are
   those of quic-go, except for the changes for persistent congestion (see below).
 
-The tests of quic-go stay, with the path ID 0 added where a signature changed. Most tests added by this module are in
+The tests of quic-go keep their calls. Where the packer now calls a `ForPath` method, the mock expectation names it,
+with path 0. Most tests added by this module are in
 `*_multipath_test.go`; the tests of the additions to `ack_eliciting.go`, and of the path probes in
 `MigratedPath`, are next to the tests of quic-go.
 
