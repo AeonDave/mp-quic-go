@@ -17,6 +17,14 @@ import (
 // The methods of quic-go's packer interface pack packets for path 0, and so do the ...ForPath methods if the path ID is 0.
 // All methods that take a path ID require that EnableMultipath was called, unless the path ID is 0.
 type pathPacker interface {
+	// SetAmplificationBudget sets the function that returns how many bytes can be sent on a path before its
+	// anti-amplification limit is reached. Datagrams containing PATH_RESPONSE frames are only expanded within that
+	// limit (section 8.2.2 of RFC 9000).
+	SetAmplificationBudget(func(protocol.PathID) protocol.ByteCount)
+	// Set0RTTVersion sets the version of 0-RTT packets, which always use the client's Chosen Version, even after
+	// compatible version negotiation (section 4.1 of RFC 9369).
+	Set0RTTVersion(protocol.Version)
+
 	AppendPacketForPath(_ protocol.PathID, _ *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, error)
 	PackAckOnlyPacketForPath(_ protocol.PathID, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
 	// PackPTOProbePacketForPath packs a 1-RTT probe packet.
@@ -121,6 +129,16 @@ type packerPaths struct {
 	// These are the counters of the paths that are not selected.
 	// Paths whose path IDs differ by a multiple of protocol.MaxMultipathPaths share an entry, which is harmless.
 	numNonAckElicitingAcks [protocol.MaxMultipathPaths]int
+}
+
+// SetAmplificationBudget sets the function that returns the anti-amplification limit of a path.
+func (p *packetPacker) SetAmplificationBudget(budget func(protocol.PathID) protocol.ByteCount) {
+	p.amplificationBudget = budget
+}
+
+// Set0RTTVersion sets the version of 0-RTT packets.
+func (p *packetPacker) Set0RTTVersion(v protocol.Version) {
+	p.zeroRTTVersion = v
 }
 
 // EnableMultipath enables IETF Multipath QUIC.

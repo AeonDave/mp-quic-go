@@ -182,7 +182,8 @@ func TestUnpackShortHeaderGreasedQUICBit(t *testing.T) {
 	t.Run("accepted", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		cs := mocks.NewMockCryptoSetup(mockCtrl)
-		unpacker := newPacketUnpacker(cs, 4).withGreasedQUICBit(true)
+		unpacker := newPacketUnpacker(cs, 4)
+		unpacker.AllowGreasedQUICBit()
 		opener := mocks.NewMockShortHeaderOpener(mockCtrl)
 		cs.EXPECT().Get1RTTOpener().Return(opener, nil)
 		opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any())

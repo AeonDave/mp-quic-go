@@ -108,6 +108,63 @@ type connExtension struct {
 	processingStartTime monotime.Time
 }
 
+// initExtension initializes the connExtension. The constructors call it right after creating the connIDManager:
+// preSetup already uses the peerConnIDs, and the token store the chosenVersion.
+// r is the pathReceiver for the Transport that the connection was dialed or accepted on.
+// clientDestConnID is empty for the client.
+func (c *Conn) initExtension(runner connRunner, r *pathReceiver, clientDestConnID protocol.ConnectionID) {
+	c.receiver = r
+	c.chosenVersion = c.version
+	c.clientDestConnIDLen = clientDestConnID.Len()
+	if c.perspective == protocol.PerspectiveClient {
+		c.peerHandshakeAddr = c.conn.RemoteAddr()
+		if tr, ok := runner.(*packetHandlerMap); ok {
+			c.handshakeTransport = (*Transport)(tr)
+		}
+	}
+	// The reset tokens need to be registered with all Transports, and not only with the runner.
+	c.resetTokenRunners = newResetTokenRunners(runner, r)
+	c.connIDManager.addStatelessResetToken = c.resetTokenRunners.AddResetToken
+	c.connIDManager.removeStatelessResetToken = c.resetTokenRunners.RemoveResetToken
+	c.peerConnIDs = newPathConnIDManagers(c.connIDManager)
+	c.setupMultipath()
+}
+
+// extendTransportParameters adds the transport parameters of the extensions.
+// The constructors call it before the parameters are logged and passed to the crypto setup.
+// For the server, destConnID is the client's source connection ID. preferredAddr is nil for the client.
+func (c *Conn) extendTransportParameters(params *wire.TransportParameters, srcConnID, destConnID protocol.ConnectionID, preferredAddr *serverPreferredAddr) {
+	params.GreaseQUICBit = c.config.EnableQUICBitGreasing
+	// The Available Versions of the server are its Fully Deployed Versions, those of the client are the versions that
+	// its first flight is compatible with (section 3 of RFC 9368).
+	if c.perspective == protocol.PerspectiveClient {
+		params.VersionInformation.AvailableVersions = protocol.CompatibleVersions(c.config.Versions, c.chosenVersion)
+		for _, v := range params.VersionInformation.AvailableVersions {
+			if v != c.chosenVersion {
+				c.compatibleVersions = append(c.compatibleVersions, v)
+			}
+		}
+	}
+	c.maybeAdvertiseMultipath(params, srcConnID, destConnID)
+	c.maybeAdvertiseAddressAdvertisement(params)
+	c.maybeAdvertiseAddressDiscovery(params)
+	if c.perspective == protocol.PerspectiveServer {
+		c.maybeAdvertisePreferredAddress(params, preferredAddr)
+	}
+}
+
+// extendPacking configures the packer and the unpacker. The constructors call it once both were created.
+func (c *Conn) extendPacking() {
+	if c.perspective == protocol.PerspectiveServer {
+		c.packer.SetAmplificationBudget(c.sentPacketHandler.AmplificationBudgetForPath)
+	} else {
+		c.packer.Set0RTTVersion(c.chosenVersion)
+	}
+	if c.config.EnableQUICBitGreasing {
+		c.unpacker.AllowGreasedQUICBit()
+	}
+}
+
 // useTicketFor0RTT returns the function that the server's crypto setup calls when a client uses a session ticket for
 // 0-RTT. Without a cache, 0-RTT is rejected.
 func useTicketFor0RTT(cache ZeroRTTReplayCache) func(handshake.SessionTicketID, time.Time) bool {

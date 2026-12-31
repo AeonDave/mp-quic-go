@@ -823,6 +823,78 @@ func (c *MockPackerPackPathProbePacketCall) DoAndReturn(f func(protocol.Connecti
 	return c
 }
 
+// Set0RTTVersion mocks base method.
+func (m *MockPacker) Set0RTTVersion(arg0 protocol.Version) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Set0RTTVersion", arg0)
+}
+
+// Set0RTTVersion indicates an expected call of Set0RTTVersion.
+func (mr *MockPackerMockRecorder) Set0RTTVersion(arg0 any) *MockPackerSet0RTTVersionCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Set0RTTVersion", reflect.TypeOf((*MockPacker)(nil).Set0RTTVersion), arg0)
+	return &MockPackerSet0RTTVersionCall{Call: call}
+}
+
+// MockPackerSet0RTTVersionCall wrap *gomock.Call
+type MockPackerSet0RTTVersionCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerSet0RTTVersionCall) Return() *MockPackerSet0RTTVersionCall {
+	c.Call = c.Call.Return()
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerSet0RTTVersionCall) Do(f func(protocol.Version)) *MockPackerSet0RTTVersionCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerSet0RTTVersionCall) DoAndReturn(f func(protocol.Version)) *MockPackerSet0RTTVersionCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// SetAmplificationBudget mocks base method.
+func (m *MockPacker) SetAmplificationBudget(arg0 func(protocol.PathID) protocol.ByteCount) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetAmplificationBudget", arg0)
+}
+
+// SetAmplificationBudget indicates an expected call of SetAmplificationBudget.
+func (mr *MockPackerMockRecorder) SetAmplificationBudget(arg0 any) *MockPackerSetAmplificationBudgetCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetAmplificationBudget", reflect.TypeOf((*MockPacker)(nil).SetAmplificationBudget), arg0)
+	return &MockPackerSetAmplificationBudgetCall{Call: call}
+}
+
+// MockPackerSetAmplificationBudgetCall wrap *gomock.Call
+type MockPackerSetAmplificationBudgetCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerSetAmplificationBudgetCall) Return() *MockPackerSetAmplificationBudgetCall {
+	c.Call = c.Call.Return()
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerSetAmplificationBudgetCall) Do(f func(func(protocol.PathID) protocol.ByteCount)) *MockPackerSetAmplificationBudgetCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerSetAmplificationBudgetCall) DoAndReturn(f func(func(protocol.PathID) protocol.ByteCount)) *MockPackerSetAmplificationBudgetCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // SetMaxDatagramFrameSize mocks base method.
 func (m *MockPacker) SetMaxDatagramFrameSize(arg0 protocol.ByteCount) {
 	m.ctrl.T.Helper()

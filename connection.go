@@ -303,7 +303,6 @@ var newConnection = func(
 		qlogTrace:           qlogTrace,
 		logger:              logger,
 		version:             v,
-		connExtension:       connExtension{chosenVersion: v, clientDestConnIDLen: clientDestConnID.Len()},
 	}
 	w := &wrappedConn{pathReceiver: pathReceiver{Conn: s}}
 	if qlogTrace != nil {
@@ -314,13 +313,12 @@ var newConnection = func(
 	} else {
 		s.logID = destConnID.String()
 	}
-	s.resetTokenRunners = newResetTokenRunners(runner, &w.pathReceiver)
 	s.connIDManager = newConnIDManager(
 		destConnID,
-		s.resetTokenRunners.AddResetToken,
-		s.resetTokenRunners.RemoveResetToken,
+		func(token protocol.StatelessResetToken) { runner.AddResetToken(token, &w.pathReceiver) },
+		runner.RemoveResetToken,
 	)
-	s.peerConnIDs = newPathConnIDManagers(s.connIDManager)
+	s.initExtension(runner, &w.pathReceiver, clientDestConnID)
 	s.connIDGenerator = newConnIDGenerator(
 		runner,
 		srcConnID,
@@ -344,7 +342,6 @@ var newConnection = func(
 		s.qlogger,
 		s.logger,
 	)
-	s.setupMultipath()
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	statelessResetToken := statelessResetter.GetStatelessResetToken(srcConnID)
 	params := &wire.TransportParameters{
@@ -369,11 +366,9 @@ var newConnection = func(
 		InitialSourceConnectionID: srcConnID,
 		RetrySourceConnectionID:   retrySrcConnID,
 		EnableResetStreamAt:       conf.EnableStreamResetPartialDelivery,
-		GreaseQUICBit:             conf.EnableQUICBitGreasing,
-		// The Available Versions are the Fully Deployed Versions (section 3 of RFC 9368).
 		VersionInformation: &wire.VersionInformation{
-			ChosenVersion:     v,
-			AvailableVersions: conf.Versions,
+			ChosenVersion:     s.version,
+			AvailableVersions: s.config.Versions,
 		},
 	}
 	if s.config.EnableDatagrams {
@@ -381,18 +376,9 @@ var newConnection = func(
 	} else {
 		params.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
-	// The client's source connection ID is the destination connection ID.
-	s.maybeAdvertiseMultipath(params, srcConnID, destConnID)
-	s.maybeAdvertiseAddressAdvertisement(params)
-	s.maybeAdvertiseAddressDiscovery(params)
-	s.maybeAdvertisePreferredAddress(params, preferredAddr)
+	s.extendTransportParameters(params, srcConnID, destConnID, preferredAddr)
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveServer)
-	}
-	// The server only switches versions if the application configured the versions (and their order).
-	var preferredVersions []protocol.Version
-	if conf.versionsConfigured {
-		preferredVersions = conf.Versions
 	}
 	cs := handshake.NewCryptoSetupServer(
 		clientDestConnID,
@@ -406,15 +392,12 @@ var newConnection = func(
 		s.qlogger,
 		logger,
 		s.version,
-		preferredVersions,
+		conf.serverPreferredVersions(),
 	)
 	s.cryptoStreamHandler = cs
-	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
-	// Datagrams containing PATH_RESPONSE frames are only expanded within the anti-amplification limit
-	// (section 8.2.2 of RFC 9000).
-	packer.amplificationBudget = s.sentPacketHandler.AmplificationBudgetForPath
-	s.packer = packer
-	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen).withGreasedQUICBit(s.config.EnableQUICBitGreasing)
+	s.packer = newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
+	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen)
+	s.extendPacking()
 	return w
 }
 
@@ -448,10 +431,6 @@ var newClientConnection = func(
 		qlogTrace:           qlogTrace,
 		versionNegotiated:   hasNegotiatedVersion,
 		version:             v,
-		connExtension:       connExtension{chosenVersion: v, peerHandshakeAddr: conn.RemoteAddr()},
-	}
-	if tr, ok := runner.(*packetHandlerMap); ok {
-		s.handshakeTransport = (*Transport)(tr)
 	}
 	w := &wrappedConn{pathReceiver: pathReceiver{Conn: s}}
 	if qlogTrace != nil {
@@ -467,13 +446,12 @@ var newClientConnection = func(
 		}
 		s.qlogger.RecordEvent(startedConnectionEvent(srcAddr, destAddr))
 	}
-	s.resetTokenRunners = newResetTokenRunners(runner, &w.pathReceiver)
 	s.connIDManager = newConnIDManager(
 		destConnID,
-		s.resetTokenRunners.AddResetToken,
-		s.resetTokenRunners.RemoveResetToken,
+		func(token protocol.StatelessResetToken) { runner.AddResetToken(token, &w.pathReceiver) },
+		runner.RemoveResetToken,
 	)
-	s.peerConnIDs = newPathConnIDManagers(s.connIDManager)
+	s.initExtension(runner, &w.pathReceiver, protocol.ConnectionID{})
 	s.connIDGenerator = newConnIDGenerator(
 		runner,
 		srcConnID,
@@ -509,7 +487,6 @@ var newClientConnection = func(
 		s.qlogger,
 		s.logger,
 	)
-	s.setupMultipath()
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	params := &wire.TransportParameters{
 		InitialMaxStreamDataBidiRemote: protocol.ByteCount(s.config.InitialStreamReceiveWindow),
@@ -530,26 +507,18 @@ var newClientConnection = func(
 		ActiveConnectionIDLimit:   protocol.MaxActiveConnectionIDs,
 		InitialSourceConnectionID: srcConnID,
 		EnableResetStreamAt:       conf.EnableStreamResetPartialDelivery,
-		GreaseQUICBit:             conf.EnableQUICBitGreasing,
-		// The Available Versions are the versions that the first flight is compatible with (section 3 of RFC 9368).
 		VersionInformation: &wire.VersionInformation{
-			ChosenVersion:     v,
-			AvailableVersions: protocol.CompatibleVersions(s.config.Versions, v),
+			ChosenVersion: s.version,
+			// without compatible version negotiation (RFC 9368, Section 2.3), only our own version is compatible
+			AvailableVersions: []protocol.Version{s.version},
 		},
-	}
-	for _, ver := range params.VersionInformation.AvailableVersions {
-		if ver != v {
-			s.compatibleVersions = append(s.compatibleVersions, ver)
-		}
 	}
 	if s.config.EnableDatagrams {
 		params.MaxDatagramFrameSize = wire.MaxDatagramSize
 	} else {
 		params.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
-	s.maybeAdvertiseMultipath(params, srcConnID, destConnID)
-	s.maybeAdvertiseAddressAdvertisement(params)
-	s.maybeAdvertiseAddressDiscovery(params)
+	s.extendTransportParameters(params, srcConnID, destConnID, nil)
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveClient)
 	}
@@ -566,11 +535,9 @@ var newClientConnection = func(
 		hasNegotiatedVersion,
 	)
 	s.cryptoStreamHandler = cs
-	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen).withGreasedQUICBit(s.config.EnableQUICBitGreasing)
-	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
-	// 0-RTT packets always use the Chosen Version, even after compatible version negotiation (section 4.1 of RFC 9369).
-	packer.zeroRTTVersion = s.chosenVersion
-	s.packer = packer
+	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen)
+	s.packer = newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
+	s.extendPacking()
 	if token != nil {
 		s.packer.SetToken(token.data)
 	}
@@ -617,7 +584,6 @@ func (c *Conn) preSetup(r *pathReceiver) {
 		c.perspective,
 	)
 	c.framer = newFramer(c.connFlowController, c.peerConnIDs, c.connIDGenerator)
-	c.receiver = r
 	c.receivedPackets.Init(r)
 	c.notifyReceivedPacket = make(chan struct{}, 1)
 	c.closeChan = make(chan struct{}, 1)

@@ -10,6 +10,8 @@ import (
 // A pathUnpacker unpacks the 1-RTT packets received on the paths of IETF Multipath QUIC.
 // The methods of quic-go's unpacker interface unpack the packets of path 0.
 type pathUnpacker interface {
+	// AllowGreasedQUICBit accepts short header packets with the QUIC Bit set to 0 (RFC 9287).
+	AllowGreasedQUICBit()
 	// UnpackShortHeaderForPath is UnpackShortHeader for a packet received on a path.
 	UnpackShortHeaderForPath(_ protocol.PathID, rcvTime monotime.Time, data []byte) (protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, []byte, error)
 }
@@ -21,10 +23,9 @@ type unpackerExtension struct {
 	allowGreasedQUICBit bool
 }
 
-// withGreasedQUICBit sets whether short header packets with the QUIC Bit set to 0 are accepted.
-func (u *packetUnpacker) withGreasedQUICBit(allow bool) *packetUnpacker {
-	u.allowGreasedQUICBit = allow
-	return u
+// AllowGreasedQUICBit accepts short header packets with the QUIC Bit set to 0 (RFC 9287).
+func (u *packetUnpacker) AllowGreasedQUICBit() {
+	u.allowGreasedQUICBit = true
 }
 
 func (e *unpackerExtension) parseShortHeader(data []byte, connIDLen int) (int, protocol.PacketNumber, protocol.PacketNumberLen, protocol.KeyPhaseBit, error) {

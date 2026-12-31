@@ -42,6 +42,42 @@ func (m *MockUnpacker) EXPECT() *MockUnpackerMockRecorder {
 	return m.recorder
 }
 
+// AllowGreasedQUICBit mocks base method.
+func (m *MockUnpacker) AllowGreasedQUICBit() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "AllowGreasedQUICBit")
+}
+
+// AllowGreasedQUICBit indicates an expected call of AllowGreasedQUICBit.
+func (mr *MockUnpackerMockRecorder) AllowGreasedQUICBit() *MockUnpackerAllowGreasedQUICBitCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AllowGreasedQUICBit", reflect.TypeOf((*MockUnpacker)(nil).AllowGreasedQUICBit))
+	return &MockUnpackerAllowGreasedQUICBitCall{Call: call}
+}
+
+// MockUnpackerAllowGreasedQUICBitCall wrap *gomock.Call
+type MockUnpackerAllowGreasedQUICBitCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockUnpackerAllowGreasedQUICBitCall) Return() *MockUnpackerAllowGreasedQUICBitCall {
+	c.Call = c.Call.Return()
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockUnpackerAllowGreasedQUICBitCall) Do(f func()) *MockUnpackerAllowGreasedQUICBitCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockUnpackerAllowGreasedQUICBitCall) DoAndReturn(f func()) *MockUnpackerAllowGreasedQUICBitCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // UnpackLongHeader mocks base method.
 func (m *MockUnpacker) UnpackLongHeader(hdr *wire.Header, data []byte) (*unpackedPacket, error) {
 	m.ctrl.T.Helper()
