@@ -3,12 +3,14 @@ package http3
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,6 +214,31 @@ func TestStreamCloseAfterFailedWrite(t *testing.T) {
 		require.Equal(t, 3, n)
 		require.NoError(t, str.Close())
 	})
+
+	t.Run("failed write that is completed later", func(t *testing.T) {
+		mockCtrl := gomock.NewController(t)
+		qstr := NewMockDatagramStream(mockCtrl)
+		qstr.EXPECT().StreamID().Return(quic.StreamID(42)).AnyTimes()
+		gomock.InOrder(
+			qstr.EXPECT().Write(gomock.Any()).DoAndReturn(func(b []byte) (int, error) { return len(b), nil }),
+			qstr.EXPECT().Write([]byte("foobar")).Return(3, os.ErrDeadlineExceeded),
+			qstr.EXPECT().Write([]byte("b")).Return(1, nil),
+			qstr.EXPECT().CancelWrite(quic.StreamErrorCode(ErrCodeRequestCanceled)),
+			qstr.EXPECT().Write([]byte("ar")).Return(2, nil),
+			qstr.EXPECT().Close(),
+		)
+		str := newStream(qstr, nil, nil, func(io.Reader, *headersFrame) error { return nil }, nil)
+		_, err := str.Write([]byte("foobar"))
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		// the frame is still incomplete
+		_, err = str.Write([]byte("b"))
+		require.NoError(t, err)
+		require.NoError(t, str.Close())
+		// now the frame is complete
+		_, err = str.Write([]byte("ar"))
+		require.NoError(t, err)
+		require.NoError(t, str.Close())
+	})
 }
 
 func TestStreamWrite(t *testing.T) {
@@ -221,7 +248,8 @@ func TestStreamWrite(t *testing.T) {
 	qstr.EXPECT().StreamID().Return(quic.StreamID(42)).AnyTimes()
 	qstr.EXPECT().Write(gomock.Any()).DoAndReturn(buf.Write).AnyTimes()
 	var eventRecorder events.Recorder
-	str := newStream(qstr, nil, nil, func(io.Reader, *headersFrame) error { return nil }, &eventRecorder)
+	clientConn, _ := newConnPair(t)
+	str := newStream(qstr, newRawConn(clientConn, false, nil, nopControlStrHandler, &eventRecorder, nil), nil, func(io.Reader, *headersFrame) error { return nil }, &eventRecorder)
 	str.Write([]byte("foo"))
 	str.Write([]byte("foobar"))
 
@@ -262,6 +290,74 @@ func TestStreamWrite(t *testing.T) {
 	)
 }
 
+func TestStreamWriteRetry(t *testing.T) {
+	data := []byte("foobar")
+	for cut := range len(getDataFrame(data)) {
+		t.Run(fmt.Sprintf("deadline after %d bytes", cut), func(t *testing.T) {
+			var buf bytes.Buffer
+			deadlineExpired := true
+			mockCtrl := gomock.NewController(t)
+			qstr := NewMockDatagramStream(mockCtrl)
+			qstr.EXPECT().StreamID().Return(quic.StreamID(42)).AnyTimes()
+			qstr.EXPECT().Write(gomock.Any()).DoAndReturn(func(b []byte) (int, error) {
+				if deadlineExpired && buf.Len()+len(b) > cut {
+					n, _ := buf.Write(b[:cut-buf.Len()])
+					return n, os.ErrDeadlineExceeded
+				}
+				return buf.Write(b)
+			}).AnyTimes()
+			str := newStream(qstr, nil, nil, nil, nil)
+
+			n, err := str.Write(data)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			// retry after extending the write deadline:
+			// the unfinished DATA frame is completed, and a new one is started for the rest
+			deadlineExpired = false
+			_, err = str.Write(slices.Concat(data[n:], []byte("baz")))
+			require.NoError(t, err)
+			require.Equal(t, append(getDataFrame(data), getDataFrame([]byte("baz"))...), buf.Bytes())
+		})
+	}
+}
+
+func TestStreamTryWriteAllAfterPartialWrite(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	qstr := NewMockDatagramStream(mockCtrl)
+	qstr.EXPECT().StreamID().Return(quic.StreamID(42)).AnyTimes()
+	qstr.EXPECT().Write((&dataFrame{Length: 6}).Append(nil)).DoAndReturn(io.Discard.Write)
+	qstr.EXPECT().Write([]byte("foobar")).Return(2, os.ErrDeadlineExceeded)
+	str := newStream(qstr, nil, nil, nil, nil)
+	_, err := str.Write([]byte("foobar"))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+	// the unfinished DATA frame is completed, and a new one is started for the rest
+	data := append([]byte("obar"), getDataFrame([]byte("baz"))...)
+	qstr.EXPECT().TryWriteAll(data).Return(quic.ErrWouldBlock)
+	require.ErrorIs(t, str.TryWriteAll([]byte("obarbaz")), quic.ErrWouldBlock)
+	// nothing was queued, so the next call sends the same data
+	qstr.EXPECT().TryWriteAll(data).Return(nil)
+	require.NoError(t, str.TryWriteAll([]byte("obarbaz")))
+}
+
+func TestStreamQlogWriteAfterConnectionClose(t *testing.T) {
+	clientConn, _ := newConnPair(t)
+	rec := &closeTrackingRecorder{closed: make(chan struct{})}
+	conn := newRawConn(clientConn, false, nil, nopControlStrHandler, rec, nil)
+	qstr, err := clientConn.OpenStream()
+	require.NoError(t, err)
+	str := newStream(conn.TrackStream(qstr), conn, nil, nil, rec)
+
+	clientConn.CloseWithError(0, "")
+	select {
+	case <-rec.closed:
+	case <-time.After(time.Second):
+		t.Fatal("timeout")
+	}
+	// closeTrackingRecorder panics if an event is recorded after Close
+	_, err = str.Write([]byte("foo"))
+	require.Error(t, err)
+}
+
 func TestStreamTryWriteAll(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	qstr := NewMockDatagramStream(mockCtrl)
@@ -270,7 +366,8 @@ func TestStreamTryWriteAll(t *testing.T) {
 	qstr.EXPECT().TryWriteAll(getDataFrame([]byte("blocked"))).Return(quic.ErrWouldBlock)
 
 	var eventRecorder events.Recorder
-	str := newStream(qstr, nil, nil, func(io.Reader, *headersFrame) error { return nil }, &eventRecorder)
+	clientConn, _ := newConnPair(t)
+	str := newStream(qstr, newRawConn(clientConn, false, nil, nopControlStrHandler, &eventRecorder, nil), nil, func(io.Reader, *headersFrame) error { return nil }, &eventRecorder)
 	require.NoError(t, str.TryWriteAll([]byte("foobar")))
 	require.ErrorIs(t, str.TryWriteAll([]byte("blocked")), quic.ErrWouldBlock)
 

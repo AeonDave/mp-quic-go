@@ -40,7 +40,7 @@ func queuedPathStatusFrames(c *Conn) ([]*wire.PathStatusFrame, []ackhandler.Fram
 func TestMultipathPathStatusSending(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -92,7 +92,7 @@ func TestMultipathPathStatusSending(t *testing.T) {
 func TestMultipathPathStatusBeforeValidation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		queuedFrames(c)
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -125,7 +125,7 @@ func TestMultipathPathStatusBeforeValidation(t *testing.T) {
 func TestMultipathPeerPathStatusForUnusedPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, handleTestFrame(t, c, &wire.PathStatusFrame{PathID: 0, SequenceNumber: 3}, protocol.Encryption1RTT))
 		require.NoError(t, handleTestFrame(t, c, &wire.PathStatusFrame{PathID: 1, SequenceNumber: 3, Backup: true}, protocol.Encryption1RTT))
 		require.Contains(t, c.mp.pendingPeerStatus, protocol.PathID(1))
@@ -171,7 +171,7 @@ func requireOnlyPath(t *testing.T, paths []protocol.PathID, id protocol.PathID) 
 func TestMultipathBackupPathScheduling(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		p := tc.newTestPath(pathConn)
@@ -208,7 +208,7 @@ func TestMultipathBackupPathScheduling(t *testing.T) {
 func TestMultipathPotentiallyFailedPathStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		p := tc.newTestPath(pathConn)
@@ -263,7 +263,7 @@ func TestMultipathPotentiallyFailedPathStatus(t *testing.T) {
 func TestMultipathPotentiallyFailedPathThenNewPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		queuedFrames(c)
 
 		handler := &countingFrameHandler{}
@@ -302,7 +302,7 @@ func TestMultipathPotentiallyFailedPathThenNewPath(t *testing.T) {
 func TestMultipathPotentiallyFailedPathWithoutBackup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn))

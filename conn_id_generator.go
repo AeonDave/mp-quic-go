@@ -14,14 +14,10 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
 
-type connRunnerCallbacks struct {
-	AddConnectionID    func(protocol.ConnectionID)
-	RemoveConnectionID func(protocol.ConnectionID)
-	ReplaceWithClosed  func([]protocol.ConnectionID, []byte, time.Duration)
-}
-
 // The memory address of the Transport is used as the key.
-type connRunners map[connRunner]connRunnerCallbacks
+// The value is the packetHandler that the connection's connection IDs are registered with on that Transport.
+// This is a pathReceiver, except for the Transports that a server uses for its preferred address.
+type connRunners map[connRunner]packetHandler
 
 // connIDLookup is implemented by the packet handler map of a Transport.
 type connIDLookup interface {
@@ -75,20 +71,20 @@ func (m *connIDGenerator) connIDInUse(connID protocol.ConnectionID) bool {
 }
 
 func (cr connRunners) AddConnectionID(id protocol.ConnectionID) {
-	for _, c := range cr {
-		c.AddConnectionID(id)
+	for r, h := range cr {
+		r.Add(id, h)
 	}
 }
 
 func (cr connRunners) RemoveConnectionID(id protocol.ConnectionID) {
-	for _, c := range cr {
-		c.RemoveConnectionID(id)
+	for r := range cr {
+		r.Remove(id)
 	}
 }
 
 func (cr connRunners) ReplaceWithClosed(ids []protocol.ConnectionID, b []byte, expiry time.Duration) {
-	for _, c := range cr {
-		c.ReplaceWithClosed(ids, b, expiry)
+	for r := range cr {
+		r.ReplaceWithClosed(ids, b, expiry)
 	}
 }
 
@@ -126,8 +122,8 @@ type connIDGenerator struct {
 	// The path of every connection ID that is active or about to be retired.
 	// The initial connection IDs belong to path 0.
 	pathOf                  map[protocol.ConnectionID]protocol.PathID
-	connIDsToRetire         []connIDToRetire       // sorted by t
-	initialClientDestConnID *protocol.ConnectionID // nil for the client
+	connIDsToRetire         []connIDToRetire      // sorted by t
+	initialClientDestConnID protocol.ConnectionID // invalid for the client
 
 	// the peer's active_connection_id_limit, applies to every path
 	activeConnIDLimit uint64
@@ -145,9 +141,9 @@ type connIDGenerator struct {
 func newConnIDGenerator(
 	runner connRunner,
 	initialConnectionID protocol.ConnectionID,
-	initialClientDestConnID *protocol.ConnectionID, // nil for the client
+	initialClientDestConnID protocol.ConnectionID, // invalid for the client
 	statelessResetter *statelessResetter,
-	callbacks connRunnerCallbacks,
+	handler *pathReceiver,
 	queueControlFrame func(wire.Frame),
 	generator ConnectionIDGenerator,
 ) *connIDGenerator {
@@ -164,13 +160,13 @@ func newConnIDGenerator(
 		pathOf:            map[protocol.ConnectionID]protocol.PathID{initialConnectionID: 0},
 		nextUnusedPathID:  1,
 		statelessResetter: statelessResetter,
-		connRunners:       map[connRunner]connRunnerCallbacks{runner: callbacks},
+		connRunners:       connRunners{runner: handler},
 		queueControlFrame: queueControlFrame,
 	}
 	m.initialClientDestConnID = initialClientDestConnID
-	if initialClientDestConnID != nil {
-		m.pathOf[*initialClientDestConnID] = 0
-		m.initialConnIDs = append(m.initialConnIDs, *initialClientDestConnID)
+	if initialClientDestConnID.Valid() {
+		m.pathOf[initialClientDestConnID] = 0
+		m.initialConnIDs = append(m.initialConnIDs, initialClientDestConnID)
 	}
 	return m
 }
@@ -443,10 +439,18 @@ func (m *connIDGenerator) issueNewConnID(id protocol.PathID, p *pathSrcConnIDs) 
 }
 
 func (m *connIDGenerator) SetHandshakeComplete(connIDExpiry monotime.Time) {
-	if m.initialClientDestConnID != nil {
-		m.queueConnIDForRetiring(*m.initialClientDestConnID, connIDExpiry)
-		m.initialClientDestConnID = nil
+	if m.initialClientDestConnID.Valid() {
+		m.queueConnIDForRetiring(m.initialClientDestConnID, connIDExpiry)
+		m.initialClientDestConnID = protocol.ConnectionID{}
 	}
+}
+
+// IsInitialClientDestConnID reports whether the connection ID is the one the client used on its Initial packets.
+// It returns false on the client, and once the handshake is complete.
+// It also returns false if this endpoint selected the same connection ID for the connection: After a Retry with a
+// zero-length Source Connection ID, all packets sent by the client have a zero-length Destination Connection ID.
+func (m *connIDGenerator) IsInitialClientDestConnID(id protocol.ConnectionID) bool {
+	return m.initialClientDestConnID.Valid() && m.initialClientDestConnID == id && m.path0.active[0] != id
 }
 
 func (m *connIDGenerator) RemoveRetiredConnIDs(now monotime.Time) {
@@ -464,8 +468,8 @@ func (m *connIDGenerator) RemoveRetiredConnIDs(now monotime.Time) {
 }
 
 func (m *connIDGenerator) RemoveAll() {
-	if m.initialClientDestConnID != nil {
-		m.connRunners.RemoveConnectionID(*m.initialClientDestConnID)
+	if m.initialClientDestConnID.Valid() {
+		m.connRunners.RemoveConnectionID(m.initialClientDestConnID)
 	}
 	for _, connID := range m.path0.active {
 		m.connRunners.RemoveConnectionID(connID)
@@ -512,8 +516,8 @@ func (m *connIDGenerator) ReplaceWithClosedPaths(connClose map[protocol.PathID][
 // allConnIDs returns all connection IDs that are active or about to be retired.
 func (m *connIDGenerator) allConnIDs() []protocol.ConnectionID {
 	connIDs := make([]protocol.ConnectionID, 0, len(m.pathOf))
-	if m.initialClientDestConnID != nil {
-		connIDs = append(connIDs, *m.initialClientDestConnID)
+	if m.initialClientDestConnID.Valid() {
+		connIDs = append(connIDs, m.initialClientDestConnID)
 	}
 	for _, connID := range m.path0.active {
 		connIDs = append(connIDs, connID)
@@ -529,22 +533,32 @@ func (m *connIDGenerator) allConnIDs() []protocol.ConnectionID {
 	return connIDs
 }
 
-func (m *connIDGenerator) AddConnRunner(runner connRunner, r connRunnerCallbacks) {
+// Handler returns the pathReceiver that the connection IDs are registered with on the transport.
+func (m *connIDGenerator) Handler(runner connRunner) (*pathReceiver, bool) {
+	h, ok := m.connRunners[runner].(*pathReceiver)
+	return h, ok
+}
+
+// AddConnRunner registers all connection IDs with the packetHandler on the transport.
+// It returns false if the transport was already added.
+func (m *connIDGenerator) AddConnRunner(runner connRunner, h packetHandler) bool {
 	// The transport might have already been added earlier.
-	// This happens if the application migrates back to and old path.
+	// This happens for every PATH_CHALLENGE sent on the transport after the first one (including retransmissions),
+	// and if the application migrates back to an old path.
 	if _, ok := m.connRunners[runner]; ok {
-		return
+		return false
 	}
-	m.connRunners[runner] = r
-	if m.initialClientDestConnID != nil {
-		r.AddConnectionID(*m.initialClientDestConnID)
+	m.connRunners[runner] = h
+	if m.initialClientDestConnID.Valid() {
+		runner.Add(m.initialClientDestConnID, h)
 	}
 	for _, connID := range m.path0.active {
-		r.AddConnectionID(connID)
+		runner.Add(connID, h)
 	}
 	for _, p := range m.paths {
 		for _, connID := range p.active {
-			r.AddConnectionID(connID)
+			runner.Add(connID, h)
 		}
 	}
+	return true
 }

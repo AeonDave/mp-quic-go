@@ -768,6 +768,9 @@ func (c *Conn) openPath(h *mpPathHandle, id protocol.PathID, now monotime.Time) 
 	if c.logger.Debug() {
 		c.logger.Debugf("Opening path %d to %s.", id, path.conn.RemoteAddr())
 	}
+	if c.qlogger != nil {
+		c.qlogTupleAssigned(multipathTupleID(id), path.conn.LocalAddr(), path.conn.RemoteAddr())
+	}
 	c.startPathValidation(path, now)
 	// The status set before the path was opened is sent together with the first PATH_CHALLENGE.
 	path.status = h.getStatus()
@@ -787,6 +790,9 @@ func (c *Conn) newServerPath(id protocol.PathID, p receivedPacket) {
 	}
 	if c.logger.Debug() {
 		c.logger.Debugf("Peer opened path %d from %s.", id, p.remoteAddr)
+	}
+	if c.qlogger != nil {
+		c.qlogTupleAssigned(multipathTupleID(id), path.conn.LocalAddr(), p.remoteAddr)
 	}
 	c.startPathValidation(path, p.rcvTime)
 }
@@ -1384,6 +1390,7 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 		return nil
 	}
 	prevAddr, prevInfo := conn.RemoteAddr(), path.info
+	prevLocalAddr := conn.LocalAddr() // only for logging
 	slot, ok := pm.SwitchToTuple(p.remoteAddr, localAddr)
 	if c.logger.Debug() {
 		c.logger.Debugf("Path %d migrated to %s.", path.id, p.remoteAddr)
@@ -1407,6 +1414,10 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 		c.peerConnIDs.UseConnIDForTuple(path.id, slot, prevSlot)
 	}
 	c.migrateMultipathPath(path, p.remoteAddr, p.info, p.rcvTime)
+	if prevSlot != invalidPathID {
+		// The previous 4-tuple is assigned its own TupleID, which is used for validating it.
+		c.qlogTupleAssigned(multipathProbeTupleID(path.id, prevSlot), prevLocalAddr, prevAddr)
+	}
 	// Section 9.3 of RFC 9000: the server SHOULD send a new address validation token.
 	c.addValidatedClientAddr(p.remoteAddr)
 	return nil
@@ -1457,7 +1468,12 @@ func (c *Conn) sendMultipathProbeToTuple(
 	}
 	// ECN is not used on unvalidated paths.
 	ecn := c.sentPacketHandler.ECNMode(false)
-	c.logShortHeaderPacket(packet, ecn, buf.Len())
+	var tupleID string
+	if c.qlogger != nil {
+		slot, _ := path.migration.TupleID(remoteAddr, info.addr.Unmap())
+		tupleID = multipathProbeTupleID(path.id, slot)
+	}
+	c.logShortHeaderPacketWithDatagramPayloadChecksum(packet, ecn, buf.Len(), false, 0, tupleID)
 	c.registerPackedShortHeaderPacket(packet, ecn, now)
 	if err := c.pathSendConn(path).WriteTo(buf.Data, remoteAddr, info); err != nil {
 		c.logger.Debugf("Error sending path probe packet on path %d to %s: %s", path.id, remoteAddr, err)
@@ -1523,6 +1539,9 @@ func (c *Conn) migrateMultipathPath(path *mpPath, remoteAddr net.Addr, info pack
 	}
 	conn.ChangeRemoteAddr(remoteAddr, info)
 	path.info = info
+	if c.qlogger != nil {
+		c.qlogTupleAssigned(multipathTupleID(path.id), conn.LocalAddr(), remoteAddr)
+	}
 	c.observedAddrPathSwitched(path.id, multipathObservationTuple(remoteAddr, info))
 	c.mp.failures.remove(path.id)
 	c.mp.statusUpdateDue = true

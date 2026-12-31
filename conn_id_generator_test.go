@@ -16,6 +16,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// connIDTracker is a connRunner that records the connection IDs it is called with.
+type connIDTracker struct {
+	added, removed, replaced []protocol.ConnectionID
+	handlers                 []packetHandler // the packetHandlers that the connection IDs were added with
+	replacedWith             []byte
+}
+
+var _ connRunner = &connIDTracker{}
+
+func (t *connIDTracker) Add(connID protocol.ConnectionID, h packetHandler) bool {
+	t.added = append(t.added, connID)
+	t.handlers = append(t.handlers, h)
+	return true
+}
+
+func (t *connIDTracker) Remove(connID protocol.ConnectionID) { t.removed = append(t.removed, connID) }
+
+func (t *connIDTracker) ReplaceWithClosed(connIDs []protocol.ConnectionID, b []byte, _ time.Duration) {
+	t.replaced = append(t.replaced, connIDs...)
+	t.replacedWith = b
+}
+
+func (t *connIDTracker) AddResetToken(protocol.StatelessResetToken, packetHandler) {}
+func (t *connIDTracker) RemoveResetToken(protocol.StatelessResetToken)             {}
+
 func TestConnIDGeneratorIssueAndRetire(t *testing.T) {
 	t.Run("with initial client destination connection ID", func(t *testing.T) {
 		testConnIDGeneratorIssueAndRetire(t, true)
@@ -26,60 +51,52 @@ func TestConnIDGeneratorIssueAndRetire(t *testing.T) {
 }
 
 func testConnIDGeneratorIssueAndRetire(t *testing.T, hasInitialClientDestConnID bool) {
-	var (
-		added   []protocol.ConnectionID
-		removed []protocol.ConnectionID
-	)
+	var tracker connIDTracker
 	var queuedFrames []wire.Frame
 	sr := newStatelessResetter(&StatelessResetKey{1, 2, 3, 4})
-	var initialClientDestConnID *protocol.ConnectionID
+	var initialClientDestConnID protocol.ConnectionID
 	if hasInitialClientDestConnID {
-		connID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-		initialClientDestConnID = &connID
+		initialClientDestConnID = protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	}
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tracker,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
 		initialClientDestConnID,
 		sr,
-		connRunnerCallbacks{
-			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-			RemoveConnectionID: func(c protocol.ConnectionID) { removed = append(removed, c) },
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(f wire.Frame) { queuedFrames = append(queuedFrames, f) },
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
 
-	require.Empty(t, added)
+	require.Empty(t, tracker.added)
 	require.NoError(t, g.SetMaxActiveConnIDs(4))
-	require.Len(t, added, 3)
+	require.Len(t, tracker.added, 3)
 	require.Len(t, queuedFrames, 3)
-	require.Empty(t, removed)
+	require.Empty(t, tracker.removed)
 	connIDs := make(map[uint64]protocol.ConnectionID)
 	// connection IDs 1, 2 and 3 were issued
 	for i, f := range queuedFrames {
 		ncid := f.(*wire.NewConnectionIDFrame)
 		require.EqualValues(t, i+1, ncid.SequenceNumber)
-		require.Equal(t, ncid.ConnectionID, added[i])
+		require.Equal(t, ncid.ConnectionID, tracker.added[i])
 		require.Equal(t, ncid.StatelessResetToken, sr.GetStatelessResetToken(ncid.ConnectionID))
 		connIDs[ncid.SequenceNumber] = ncid.ConnectionID
 	}
 
 	// completing the handshake retires the initial client destination connection ID
-	added = added[:0]
+	tracker.added = tracker.added[:0]
 	queuedFrames = queuedFrames[:0]
 	now := monotime.Now()
 	g.SetHandshakeComplete(now)
-	require.Empty(t, added)
+	require.Empty(t, tracker.added)
 	require.Empty(t, queuedFrames)
-	require.Empty(t, removed)
+	require.Empty(t, tracker.removed)
 	g.RemoveRetiredConnIDs(now)
 	if hasInitialClientDestConnID {
-		require.Equal(t, []protocol.ConnectionID{*initialClientDestConnID}, removed)
-		removed = removed[:0]
+		require.Equal(t, []protocol.ConnectionID{initialClientDestConnID}, tracker.removed)
+		tracker.removed = tracker.removed[:0]
 	} else {
-		require.Empty(t, removed)
+		require.Empty(t, tracker.removed)
 	}
 
 	// it's invalid to retire a connection ID that hasn't been issued yet
@@ -94,44 +111,40 @@ func testConnIDGeneratorIssueAndRetire(t *testing.T, hasInitialClientDestConnID 
 	// retiring a connection ID makes us issue a new one
 	require.NoError(t, g.Retire(2, protocol.ParseConnectionID([]byte{3, 3, 3, 3}), monotime.Now()))
 	g.RemoveRetiredConnIDs(monotime.Now())
-	require.Equal(t, []protocol.ConnectionID{connIDs[2]}, removed)
+	require.Equal(t, []protocol.ConnectionID{connIDs[2]}, tracker.removed)
 	require.Len(t, queuedFrames, 1)
 	require.EqualValues(t, 4, queuedFrames[0].(*wire.NewConnectionIDFrame).SequenceNumber)
 	queuedFrames = queuedFrames[:0]
-	removed = removed[:0]
+	tracker.removed = tracker.removed[:0]
 
 	// duplicate retirements don't do anything
 	require.NoError(t, g.Retire(2, protocol.ParseConnectionID([]byte{3, 3, 3, 3}), monotime.Now()))
 	g.RemoveRetiredConnIDs(monotime.Now())
 	require.Empty(t, queuedFrames)
-	require.Empty(t, removed)
+	require.Empty(t, tracker.removed)
 
 	// retiring the initial connection ID doesn't make us issue a new one
 	require.NoError(t, g.Retire(0, protocol.ParseConnectionID([]byte{3, 3, 3, 3}), monotime.Now()))
 	g.RemoveRetiredConnIDs(monotime.Now())
-	require.Equal(t, []protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, removed)
+	require.Equal(t, []protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, tracker.removed)
 	require.Empty(t, queuedFrames)
 }
 
 func TestConnIDGeneratorRetiring(t *testing.T) {
 	initialConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-	var added, removed []protocol.ConnectionID
+	var tracker connIDTracker
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tracker,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
-		&initialConnID,
+		initialConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-			RemoveConnectionID: func(c protocol.ConnectionID) { removed = append(removed, c) },
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(f wire.Frame) {},
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
 	require.NoError(t, g.SetMaxActiveConnIDs(6))
-	require.Empty(t, removed)
-	require.Len(t, added, 5)
+	require.Empty(t, tracker.removed)
+	require.Len(t, tracker.added, 5)
 
 	now := monotime.Now()
 
@@ -142,22 +155,71 @@ func TestConnIDGeneratorRetiring(t *testing.T) {
 	for i := range 5 {
 		t2 := now.Add(time.Duration(rand.IntN(1000)) * time.Millisecond)
 		require.NoError(t, g.Retire(uint64(i+1), protocol.ParseConnectionID([]byte{9, 9, 9, 9}), t2))
-		retirements[added[i]] = t2
+		retirements[tracker.added[i]] = t2
 
 		if rand.IntN(2) == 0 {
 			now = now.Add(time.Duration(rand.IntN(500)) * time.Millisecond)
 			g.RemoveRetiredConnIDs(now)
-			for _, r := range removed {
+			for _, r := range tracker.removed {
 				require.Contains(t, retirements, r)
 				require.LessOrEqual(t, retirements[r], now)
 				delete(retirements, r)
 			}
-			removed = removed[:0]
+			tracker.removed = tracker.removed[:0]
 			for _, r := range retirements {
 				require.Greater(t, r, now)
 			}
 		}
 	}
+}
+
+func TestConnIDGeneratorIsInitialClientDestConnID(t *testing.T) {
+	srcConnID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
+	initialClientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
+
+	t.Run("server", func(t *testing.T) {
+		g := newConnIDGenerator(
+			&connIDTracker{},
+			srcConnID,
+			initialClientDestConnID,
+			newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
+			&pathReceiver{},
+			func(f wire.Frame) {},
+			&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
+		)
+		require.True(t, g.IsInitialClientDestConnID(initialClientDestConnID))
+		require.False(t, g.IsInitialClientDestConnID(srcConnID))
+
+		g.SetHandshakeComplete(monotime.Now())
+		require.False(t, g.IsInitialClientDestConnID(initialClientDestConnID))
+	})
+
+	// a server that uses zero-length connection IDs sent a Retry
+	t.Run("server, after a Retry with a zero-length connection ID", func(t *testing.T) {
+		g := newConnIDGenerator(
+			&connIDTracker{},
+			protocol.ZeroLengthConnectionID,
+			protocol.ZeroLengthConnectionID,
+			newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
+			&pathReceiver{},
+			func(f wire.Frame) {},
+			&protocol.DefaultConnectionIDGenerator{ConnLen: 0},
+		)
+		require.False(t, g.IsInitialClientDestConnID(protocol.ZeroLengthConnectionID))
+	})
+
+	t.Run("client", func(t *testing.T) {
+		g := newConnIDGenerator(
+			&connIDTracker{},
+			srcConnID,
+			protocol.ConnectionID{},
+			newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
+			&pathReceiver{},
+			func(f wire.Frame) {},
+			&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
+		)
+		require.False(t, g.IsInitialClientDestConnID(initialClientDestConnID))
+	})
 }
 
 func TestConnIDGeneratorRemoveAll(t *testing.T) {
@@ -170,43 +232,35 @@ func TestConnIDGeneratorRemoveAll(t *testing.T) {
 }
 
 func testConnIDGeneratorRemoveAll(t *testing.T, hasInitialClientDestConnID bool) {
-	var initialClientDestConnID *protocol.ConnectionID
+	var initialClientDestConnID protocol.ConnectionID
 	if hasInitialClientDestConnID {
-		connID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-		initialClientDestConnID = &connID
+		initialClientDestConnID = protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	}
-	var (
-		added   []protocol.ConnectionID
-		removed []protocol.ConnectionID
-	)
+	var tracker connIDTracker
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tracker,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
 		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-			RemoveConnectionID: func(c protocol.ConnectionID) { removed = append(removed, c) },
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(f wire.Frame) {},
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
 
 	require.NoError(t, g.SetMaxActiveConnIDs(1000))
-	require.Len(t, added, protocol.MaxIssuedConnectionIDs-1)
+	require.Len(t, tracker.added, protocol.MaxIssuedConnectionIDs-1)
 
 	g.RemoveAll()
 	if hasInitialClientDestConnID {
-		require.Len(t, removed, protocol.MaxIssuedConnectionIDs+1)
-		require.Contains(t, removed, *initialClientDestConnID)
+		require.Len(t, tracker.removed, protocol.MaxIssuedConnectionIDs+1)
+		require.Contains(t, tracker.removed, initialClientDestConnID)
 	} else {
-		require.Len(t, removed, protocol.MaxIssuedConnectionIDs)
+		require.Len(t, tracker.removed, protocol.MaxIssuedConnectionIDs)
 	}
-	for _, id := range added {
-		require.Contains(t, removed, id)
+	for _, id := range tracker.added {
+		require.Contains(t, tracker.removed, id)
 	}
-	require.Contains(t, removed, protocol.ParseConnectionID([]byte{1, 1, 1, 1}))
+	require.Contains(t, tracker.removed, protocol.ParseConnectionID([]byte{1, 1, 1, 1}))
 }
 
 func TestConnIDGeneratorReplaceWithClosed(t *testing.T) {
@@ -219,120 +273,102 @@ func TestConnIDGeneratorReplaceWithClosed(t *testing.T) {
 }
 
 func testConnIDGeneratorReplaceWithClosed(t *testing.T, hasInitialClientDestConnID bool) {
-	var initialClientDestConnID *protocol.ConnectionID
+	var initialClientDestConnID protocol.ConnectionID
 	if hasInitialClientDestConnID {
-		connID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-		initialClientDestConnID = &connID
+		initialClientDestConnID = protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	}
-	var (
-		added        []protocol.ConnectionID
-		replaced     []protocol.ConnectionID
-		replacedWith []byte
-	)
+	var tracker connIDTracker
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tracker,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
 		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-			RemoveConnectionID: func(c protocol.ConnectionID) { t.Fatal("didn't expect conn ID removals") },
-			ReplaceWithClosed: func(connIDs []protocol.ConnectionID, b []byte, _ time.Duration) {
-				replaced = connIDs
-				replacedWith = b
-			},
-		},
+		&pathReceiver{},
 		func(f wire.Frame) {},
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
 
 	require.NoError(t, g.SetMaxActiveConnIDs(1000))
-	require.Len(t, added, protocol.MaxIssuedConnectionIDs-1)
+	require.Len(t, tracker.added, protocol.MaxIssuedConnectionIDs-1)
 	// Retire two of these connection ID.
 	// This makes us issue two more connection IDs.
 	require.NoError(t, g.Retire(3, protocol.ParseConnectionID([]byte{1, 1, 1, 1}), monotime.Now()))
 	require.NoError(t, g.Retire(4, protocol.ParseConnectionID([]byte{1, 1, 1, 1}), monotime.Now()))
-	require.Len(t, added, protocol.MaxIssuedConnectionIDs+1)
+	require.Len(t, tracker.added, protocol.MaxIssuedConnectionIDs+1)
 
 	g.ReplaceWithClosed([]byte("foobar"), time.Second)
-	expected := append([]protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, added...)
+	expected := append([]protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, tracker.added...)
 	if hasInitialClientDestConnID {
-		expected = append(expected, *initialClientDestConnID)
+		expected = append(expected, initialClientDestConnID)
 	}
-	require.ElementsMatch(t, expected, replaced)
-	require.Equal(t, []byte("foobar"), replacedWith)
+	require.ElementsMatch(t, expected, tracker.replaced)
+	require.Equal(t, []byte("foobar"), tracker.replacedWith)
+	require.Empty(t, tracker.removed)
 }
 
 func TestConnIDGeneratorAddConnRunner(t *testing.T) {
 	initialConnID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
 	clientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 
-	type connIDTracker struct {
-		added, removed, replaced []protocol.ConnectionID
-	}
-
-	var tracker1, tracker2, tracker3 connIDTracker
-	runner1 := connRunnerCallbacks{
-		AddConnectionID:    func(c protocol.ConnectionID) { tracker1.added = append(tracker1.added, c) },
-		RemoveConnectionID: func(c protocol.ConnectionID) { tracker1.removed = append(tracker1.removed, c) },
-		ReplaceWithClosed: func(connIDs []protocol.ConnectionID, _ []byte, _ time.Duration) {
-			tracker1.replaced = append(tracker1.replaced, connIDs...)
-		},
-	}
-	runner2 := connRunnerCallbacks{
-		AddConnectionID:    func(c protocol.ConnectionID) { tracker2.added = append(tracker2.added, c) },
-		RemoveConnectionID: func(c protocol.ConnectionID) { tracker2.removed = append(tracker2.removed, c) },
-		ReplaceWithClosed: func(connIDs []protocol.ConnectionID, _ []byte, _ time.Duration) {
-			tracker2.replaced = append(tracker2.replaced, connIDs...)
-		},
-	}
-	runner3 := connRunnerCallbacks{
-		AddConnectionID:    func(c protocol.ConnectionID) { tracker3.added = append(tracker3.added, c) },
-		RemoveConnectionID: func(c protocol.ConnectionID) { tracker3.removed = append(tracker3.removed, c) },
-		ReplaceWithClosed: func(connIDs []protocol.ConnectionID, _ []byte, _ time.Duration) {
-			tracker3.replaced = append(tracker3.replaced, connIDs...)
-		},
-	}
-
 	sr := newStatelessResetter(&StatelessResetKey{1, 2, 3, 4})
 	var queuedFrames []wire.Frame
 
-	tr := &packetHandlerMap{}
+	var tracker1, tracker2 connIDTracker
+	h1 := &pathReceiver{}
 	g := newConnIDGenerator(
-		tr,
+		&tracker1,
 		initialConnID,
-		&clientDestConnID,
+		clientDestConnID,
 		sr,
-		runner1,
+		h1,
 		func(f wire.Frame) { queuedFrames = append(queuedFrames, f) },
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
 	require.NoError(t, g.SetMaxActiveConnIDs(3))
 	require.Len(t, tracker1.added, 2)
+	h, ok := g.Handler(&tracker1)
+	require.True(t, ok)
+	require.Same(t, h1, h)
 
 	// add the second runner - it should get all existing connection IDs
-	g.AddConnRunner(&packetHandlerMap{}, runner2)
+	h2 := &pathReceiver{}
+	_, ok = g.Handler(&tracker2)
+	require.False(t, ok)
+	require.True(t, g.AddConnRunner(&tracker2, h2))
+	h, ok = g.Handler(&tracker2)
+	require.True(t, ok)
+	require.Same(t, h2, h)
 	require.Len(t, tracker1.added, 2) // unchanged
 	require.ElementsMatch(t,
 		[]protocol.ConnectionID{initialConnID, clientDestConnID, tracker1.added[0], tracker1.added[1]},
 		tracker2.added,
 	)
+	for _, h := range tracker2.handlers {
+		require.Same(t, h2, h)
+	}
 
 	// adding the same transport again doesn't do anything
-	trCopy := tr
-	g.AddConnRunner(trCopy, runner3)
-	require.Empty(t, tracker3.added)
+	require.False(t, g.AddConnRunner(&tracker1, &pathReceiver{}))
+	require.Len(t, tracker1.added, 2)
+	h, ok = g.Handler(&tracker1)
+	require.True(t, ok)
+	require.Same(t, h1, h)
 
-	var connIDToRetire protocol.ConnectionID
-	var seqToRetire uint64
+	// new connection IDs are added to both runners, with their respective handlers
+	tracker1.added, tracker1.handlers = nil, nil
+	tracker2.added, tracker2.handlers = nil, nil
 	ncid := queuedFrames[0].(*wire.NewConnectionIDFrame)
-	connIDToRetire = ncid.ConnectionID
-	seqToRetire = ncid.SequenceNumber
+	require.NoError(t, g.Retire(ncid.SequenceNumber, protocol.ParseConnectionID([]byte{3, 3, 3, 3}), monotime.Now()))
+	require.Len(t, tracker1.added, 1)
+	require.Equal(t, tracker1.added, tracker2.added)
+	require.Len(t, tracker1.handlers, 1)
+	require.Same(t, h1, tracker1.handlers[0])
+	require.Len(t, tracker2.handlers, 1)
+	require.Same(t, h2, tracker2.handlers[0])
 
-	require.NoError(t, g.Retire(seqToRetire, protocol.ParseConnectionID([]byte{3, 3, 3, 3}), monotime.Now()))
 	g.RemoveRetiredConnIDs(monotime.Now())
-	require.Equal(t, []protocol.ConnectionID{connIDToRetire}, tracker1.removed)
-	require.Equal(t, []protocol.ConnectionID{connIDToRetire}, tracker2.removed)
+	require.Equal(t, []protocol.ConnectionID{ncid.ConnectionID}, tracker1.removed)
+	require.Equal(t, []protocol.ConnectionID{ncid.ConnectionID}, tracker2.removed)
 
 	tracker1.removed = nil
 	tracker2.removed = nil
@@ -355,16 +391,8 @@ func TestConnIDGeneratorAddConnRunner(t *testing.T) {
 // connIDGeneratorTracker records the connection IDs added to and removed from the connection runner,
 // and the frames queued by the connIDGenerator.
 type connIDGeneratorTracker struct {
-	added, removed []protocol.ConnectionID
-	frames         []wire.Frame
-}
-
-func (tr *connIDGeneratorTracker) callbacks() connRunnerCallbacks {
-	return connRunnerCallbacks{
-		AddConnectionID:    func(c protocol.ConnectionID) { tr.added = append(tr.added, c) },
-		RemoveConnectionID: func(c protocol.ConnectionID) { tr.removed = append(tr.removed, c) },
-		ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-	}
+	connIDTracker
+	frames []wire.Frame
 }
 
 func (tr *connIDGeneratorTracker) queueControlFrame(f wire.Frame) { tr.frames = append(tr.frames, f) }
@@ -387,13 +415,13 @@ func (tr *connIDGeneratorTracker) popPathNewConnectionIDFrames(t *testing.T) []*
 	return frames
 }
 
-func newMultipathTestConnIDGenerator(tr *connIDGeneratorTracker, initialClientDestConnID *protocol.ConnectionID) *connIDGenerator {
+func newMultipathTestConnIDGenerator(tr *connIDGeneratorTracker, initialClientDestConnID protocol.ConnectionID) *connIDGenerator {
 	return newConnIDGenerator(
-		&packetHandlerMap{},
+		tr,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
 		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		tr.callbacks(),
+		&pathReceiver{},
 		tr.queueControlFrame,
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
@@ -402,7 +430,7 @@ func newMultipathTestConnIDGenerator(tr *connIDGeneratorTracker, initialClientDe
 func TestConnIDGeneratorMultipathUnusedPaths(t *testing.T) {
 	var tr connIDGeneratorTracker
 	sr := newStatelessResetter(&StatelessResetKey{1, 2, 3, 4})
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(4))
 	require.Len(t, tr.frames, 3)
 	for _, f := range tr.frames {
@@ -460,7 +488,7 @@ func TestConnIDGeneratorMultipathUnusedPaths(t *testing.T) {
 
 func TestConnIDGeneratorMultipathMaxPathID(t *testing.T) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(2))
 	tr.frames = tr.frames[:0]
 	tr.added = tr.added[:0]
@@ -483,11 +511,11 @@ func TestConnIDGeneratorMultipathMaxPathID(t *testing.T) {
 func TestConnIDGeneratorMultipathZeroLengthConnIDs(t *testing.T) {
 	var tr connIDGeneratorTracker
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tr,
+		protocol.ZeroLengthConnectionID,
 		protocol.ConnectionID{},
-		nil,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		tr.callbacks(),
+		&pathReceiver{},
 		tr.queueControlFrame,
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 0},
 	)
@@ -501,7 +529,7 @@ func TestConnIDGeneratorMultipathZeroLengthConnIDs(t *testing.T) {
 
 func TestConnIDGeneratorMultipathPath0(t *testing.T) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(3))
 	require.Len(t, tr.frames, 2)
 	connIDs := []protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}
@@ -561,7 +589,7 @@ func TestConnIDGeneratorMultipathReplaceInitialConnID(t *testing.T) {
 
 func testConnIDGeneratorMultipathReplaceInitialConnID(t *testing.T, retireBeforeEnabling bool) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(2))
 	require.Len(t, tr.frames, 1)
 	tr.frames = tr.frames[:0]
@@ -620,7 +648,7 @@ func TestConnIDGeneratorMultipathTopUpPath(t *testing.T) {
 
 func testConnIDGeneratorMultipathTopUpPath(t *testing.T, limit uint64, expected int) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(limit))
 	tr.frames = tr.frames[:0]
 	tr.added = tr.added[:0]
@@ -654,7 +682,7 @@ func testConnIDGeneratorMultipathTopUpPath(t *testing.T, limit uint64, expected 
 
 func TestConnIDGeneratorMultipathRetireForPath(t *testing.T) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(3))
 	tr.frames = tr.frames[:0]
 	tr.added = tr.added[:0]
@@ -731,7 +759,7 @@ func TestConnIDGeneratorMultipathRetireForPath(t *testing.T) {
 
 func TestConnIDGeneratorMultipathAbandonPath(t *testing.T) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(4))
 	tr.frames = tr.frames[:0]
 	tr.added = tr.added[:0]
@@ -814,7 +842,7 @@ func TestConnIDGeneratorMultipathAbandonPath(t *testing.T) {
 // another one. The state kept for these path IDs must not grow with their number.
 func TestConnIDGeneratorMultipathAbandonManyUnusedPaths(t *testing.T) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(4))
 	tr.frames = tr.frames[:0]
 	tr.added = tr.added[:0]
@@ -854,7 +882,7 @@ func TestConnIDGeneratorMultipathAbandonManyUnusedPaths(t *testing.T) {
 
 func TestConnIDGeneratorMultipathAbandonPath0(t *testing.T) {
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 	require.NoError(t, g.SetMaxActiveConnIDs(3))
 	path0ConnIDs := append([]protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, tr.added...)
 	tr.frames = tr.frames[:0]
@@ -880,7 +908,7 @@ func TestConnIDGeneratorMultipathAbandonPath0(t *testing.T) {
 func TestConnIDGeneratorPathForConnID(t *testing.T) {
 	var tr connIDGeneratorTracker
 	initialClientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-	g := newMultipathTestConnIDGenerator(&tr, &initialClientDestConnID)
+	g := newMultipathTestConnIDGenerator(&tr, initialClientDestConnID)
 	for _, connID := range []protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1}), initialClientDestConnID} {
 		id, ok := g.PathForConnID(connID)
 		require.True(t, ok)
@@ -917,23 +945,17 @@ func TestConnIDGeneratorMultipathConnRunners(t *testing.T) {
 }
 
 func testConnIDGeneratorMultipathConnRunners(t *testing.T, hasInitialClientDestConnID bool) {
-	var initialClientDestConnID *protocol.ConnectionID
+	var initialClientDestConnID protocol.ConnectionID
 	if hasInitialClientDestConnID {
-		connID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-		initialClientDestConnID = &connID
+		initialClientDestConnID = protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	}
 	var tr1 connIDGeneratorTracker
-	var replaced1 []protocol.ConnectionID
-	callbacks1 := tr1.callbacks()
-	callbacks1.ReplaceWithClosed = func(connIDs []protocol.ConnectionID, _ []byte, _ time.Duration) {
-		replaced1 = append(replaced1, connIDs...)
-	}
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tr1,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
 		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		callbacks1,
+		&pathReceiver{},
 		tr1.queueControlFrame,
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
@@ -963,7 +985,7 @@ func testConnIDGeneratorMultipathConnRunners(t *testing.T, hasInitialClientDestC
 	// all connection IDs that were added and not removed
 	registered := append([]protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, tr1.added...)
 	if hasInitialClientDestConnID {
-		registered = append(registered, *initialClientDestConnID)
+		registered = append(registered, initialClientDestConnID)
 	}
 	require.Empty(t, tr1.removed)
 	require.Len(t, g.pathOf, len(registered))
@@ -975,7 +997,7 @@ func testConnIDGeneratorMultipathConnRunners(t *testing.T, hasInitialClientDestC
 	// The new runner learns all active connection IDs of all paths, including those of abandoned paths
 	// (packets might still arrive on these paths), but not those that the peer retired.
 	var tr2 connIDGeneratorTracker
-	g.AddConnRunner(&packetHandlerMap{}, tr2.callbacks())
+	g.AddConnRunner(&tr2, &pathReceiver{})
 	var expectedActive []protocol.ConnectionID
 	for _, connID := range registered {
 		if connID != path1ConnID {
@@ -994,7 +1016,7 @@ func testConnIDGeneratorMultipathConnRunners(t *testing.T, hasInitialClientDestC
 	registered = slices.DeleteFunc(registered, func(connID protocol.ConnectionID) bool { return slices.Contains(path3ConnIDs, connID) })
 
 	g.ReplaceWithClosed([]byte("foobar"), time.Second)
-	require.ElementsMatch(t, registered, replaced1)
+	require.ElementsMatch(t, registered, tr1.replaced)
 
 	g.RemoveAll()
 	require.ElementsMatch(t, registered, tr1.removed)
@@ -1025,7 +1047,7 @@ func testConnIDGeneratorMultipathRandomized(t *testing.T, seed uint64) {
 	const limit = 4
 	r := rand.New(rand.NewPCG(seed, 42))
 	var tr connIDGeneratorTracker
-	g := newMultipathTestConnIDGenerator(&tr, nil)
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
 
 	initialConnID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
 	registered := map[protocol.ConnectionID]struct{}{initialConnID: {}}
@@ -1228,11 +1250,11 @@ func TestConnIDGeneratorMultipathGenerationFailure(t *testing.T) {
 	var tr connIDGeneratorTracker
 	connIDGen := &failingConnIDGenerator{ConnectionIDGenerator: &protocol.DefaultConnectionIDGenerator{ConnLen: 5}}
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tr,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
-		nil,
+		protocol.ConnectionID{},
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		tr.callbacks(),
+		&pathReceiver{},
 		tr.queueControlFrame,
 		connIDGen,
 	)
@@ -1265,28 +1287,35 @@ func TestConnIDGeneratorMultipathGenerationFailure(t *testing.T) {
 	require.Empty(t, tr.frames)
 }
 
+// replaceCallsTracker is a connIDTracker that records every ReplaceWithClosed call.
+type replaceCallsTracker struct {
+	*connIDTracker
+	calls []replaceCall
+}
+
+type replaceCall struct {
+	connIDs []protocol.ConnectionID
+	packet  []byte
+	expiry  time.Duration
+}
+
+func (tr *replaceCallsTracker) ReplaceWithClosed(connIDs []protocol.ConnectionID, packet []byte, expiry time.Duration) {
+	tr.calls = append(tr.calls, replaceCall{connIDs: connIDs, packet: packet, expiry: expiry})
+}
+
 // With the multipath extension, a packet received after the connection was closed is answered with the
 // CONNECTION_CLOSE packet of the path that it was received on. Packets received on other paths, e.g. abandoned paths,
 // are not answered.
 func TestConnIDGeneratorMultipathReplaceWithClosedPaths(t *testing.T) {
 	initialClientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	var tr connIDGeneratorTracker
-	type replaceCall struct {
-		connIDs []protocol.ConnectionID
-		packet  []byte
-	}
-	var calls []replaceCall
-	callbacks := tr.callbacks()
-	callbacks.ReplaceWithClosed = func(connIDs []protocol.ConnectionID, packet []byte, expiry time.Duration) {
-		require.Equal(t, time.Second, expiry)
-		calls = append(calls, replaceCall{connIDs: connIDs, packet: packet})
-	}
+	runner := &replaceCallsTracker{connIDTracker: &tr.connIDTracker}
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		runner,
 		protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
-		&initialClientDestConnID,
+		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		callbacks,
+		&pathReceiver{},
 		tr.queueControlFrame,
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 	)
@@ -1324,7 +1353,11 @@ func TestConnIDGeneratorMultipathReplaceWithClosedPaths(t *testing.T) {
 		0: []byte("close on path 0"),
 		1: []byte("close on path 1"),
 	}, time.Second)
+	calls := runner.calls
 	require.Len(t, calls, 3)
+	for _, call := range calls {
+		require.Equal(t, time.Second, call.expiry)
+	}
 	require.ElementsMatch(t, path0ConnIDs, calls[0].connIDs)
 	require.Equal(t, []byte("close on path 0"), calls[0].packet)
 	require.ElementsMatch(t, path1ConnIDs, calls[1].connIDs)
@@ -1344,19 +1377,15 @@ func TestConnIDGeneratorPreferredAddress(t *testing.T) {
 			name = "with multipath"
 		}
 		t.Run(name, func(t *testing.T) {
-			var added, removed []protocol.ConnectionID
+			var tracker connIDTracker
 			var queuedFrames []wire.Frame
 			sr := newStatelessResetter(&StatelessResetKey{1, 2, 3, 4})
 			g := newConnIDGenerator(
-				&packetHandlerMap{},
+				&tracker,
 				protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
-				nil,
+				protocol.ConnectionID{},
 				sr,
-				connRunnerCallbacks{
-					AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-					RemoveConnectionID: func(c protocol.ConnectionID) { removed = append(removed, c) },
-					ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-				},
+				&pathReceiver{},
 				func(f wire.Frame) { queuedFrames = append(queuedFrames, f) },
 				&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
 			)
@@ -1364,7 +1393,7 @@ func TestConnIDGeneratorPreferredAddress(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 5, connID.Len())
 			require.Equal(t, sr.GetStatelessResetToken(connID), token)
-			require.Equal(t, []protocol.ConnectionID{connID}, added)
+			require.Equal(t, []protocol.ConnectionID{connID}, tracker.added)
 			require.Empty(t, queuedFrames)
 			id, ok := g.PathForConnID(connID)
 			require.True(t, ok)
@@ -1392,7 +1421,7 @@ func TestConnIDGeneratorPreferredAddress(t *testing.T) {
 			require.NoError(t, g.Retire(1, protocol.ParseConnectionID([]byte{1, 1, 1, 1}), monotime.Now()))
 			require.Len(t, queuedFrames, 1)
 			g.RemoveRetiredConnIDs(monotime.Now().Add(time.Hour))
-			require.Equal(t, []protocol.ConnectionID{connID}, removed)
+			require.Equal(t, []protocol.ConnectionID{connID}, tracker.removed)
 
 			require.Panics(t, func() { g.IssuePreferredAddressConnID() })
 		})
@@ -1415,6 +1444,16 @@ func (g *sequenceConnIDGenerator) GenerateConnectionID() (protocol.ConnectionID,
 
 func (g *sequenceConnIDGenerator) ConnectionIDLen() int { return 4 }
 
+// connIDLookupTracker is a connIDTracker for a Transport that also has other connections.
+type connIDLookupTracker struct {
+	connIDTracker
+	tr *packetHandlerMap
+}
+
+func (l *connIDLookupTracker) Get(connID protocol.ConnectionID) (packetHandler, bool) {
+	return l.tr.Get(connID)
+}
+
 // A connection ID is never issued twice on a connection (section 5.1 of RFC 9000),
 // and not used by two connections of a Transport (section 10.3.2 of RFC 9000).
 func TestConnIDGeneratorUniqueConnIDs(t *testing.T) {
@@ -1424,26 +1463,23 @@ func TestConnIDGeneratorUniqueConnIDs(t *testing.T) {
 	connID4 := protocol.ParseConnectionID([]byte{4, 4, 4, 4})
 	connID5 := protocol.ParseConnectionID([]byte{5, 5, 5, 5})
 
-	tr := &packetHandlerMap{handlers: map[protocol.ConnectionID]packetHandler{otherConnID: &mockPacketHandler{}}}
+	tracker := &connIDLookupTracker{
+		tr: &packetHandlerMap{handlers: map[protocol.ConnectionID]packetHandler{otherConnID: &mockPacketHandler{}}},
+	}
 	gen := &sequenceConnIDGenerator{
 		connIDs: []protocol.ConnectionID{initialConnID, initialClientDestConnID, otherConnID, connID4, connID4, connID5},
 	}
-	var added []protocol.ConnectionID
 	g := newConnIDGenerator(
-		tr,
+		tracker,
 		initialConnID,
-		&initialClientDestConnID,
+		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-			RemoveConnectionID: func(protocol.ConnectionID) {},
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(wire.Frame) {},
 		gen,
 	)
 	require.NoError(t, g.SetMaxActiveConnIDs(3))
-	require.Equal(t, []protocol.ConnectionID{connID4, connID5}, added)
+	require.Equal(t, []protocol.ConnectionID{connID4, connID5}, tracker.added)
 	require.Empty(t, gen.connIDs)
 
 	// The retired connection ID is kept until it is removed, so it is not issued again.
@@ -1463,22 +1499,14 @@ func TestConnIDGeneratorNeverReissuesConnIDs(t *testing.T) {
 	const connLen = 4
 	initialConnID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
 	initialClientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
-	issued := make(map[protocol.ConnectionID]struct{})
-	var numIssued int
+	var tracker connIDTracker
 	var lastSeq uint64
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tracker,
 		initialConnID,
-		&initialClientDestConnID,
+		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID: func(c protocol.ConnectionID) {
-				issued[c] = struct{}{}
-				numIssued++
-			},
-			RemoveConnectionID: func(protocol.ConnectionID) {},
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(f wire.Frame) { lastSeq = f.(*wire.NewConnectionIDFrame).SequenceNumber },
 		&protocol.DefaultConnectionIDGenerator{ConnLen: connLen},
 	)
@@ -1494,8 +1522,12 @@ func TestConnIDGeneratorNeverReissuesConnIDs(t *testing.T) {
 		g.RemoveRetiredConnIDs(now)
 		require.Equal(t, i+1, lastSeq)
 	}
-	require.Equal(t, n+1, numIssued)
-	require.Len(t, issued, numIssued)
+	require.Len(t, tracker.added, n+1)
+	issued := make(map[protocol.ConnectionID]struct{})
+	for _, connID := range tracker.added {
+		issued[connID] = struct{}{}
+	}
+	require.Len(t, issued, len(tracker.added))
 	require.NotContains(t, issued, initialConnID)
 	require.NotContains(t, issued, initialClientDestConnID)
 	for connID := range issued {
@@ -1509,22 +1541,18 @@ func TestConnIDGeneratorDoesntIssueInitialConnIDs(t *testing.T) {
 	initialClientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	connID3 := protocol.ParseConnectionID([]byte{3, 3, 3, 3})
 	gen := &sequenceConnIDGenerator{connIDs: []protocol.ConnectionID{connID3}}
-	var added []protocol.ConnectionID
+	var tracker connIDTracker
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&tracker,
 		initialConnID,
-		&initialClientDestConnID,
+		initialClientDestConnID,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
-			RemoveConnectionID: func(protocol.ConnectionID) {},
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(wire.Frame) {},
 		gen,
 	)
 	require.NoError(t, g.SetMaxActiveConnIDs(2))
-	require.Equal(t, []protocol.ConnectionID{connID3}, added)
+	require.Equal(t, []protocol.ConnectionID{connID3}, tracker.added)
 
 	// the initial connection IDs are retired and removed
 	now := monotime.Now()
@@ -1539,7 +1567,7 @@ func TestConnIDGeneratorDoesntIssueInitialConnIDs(t *testing.T) {
 	connID4 := protocol.ParseConnectionID([]byte{4, 4, 4, 4})
 	gen.connIDs = []protocol.ConnectionID{initialConnID, initialClientDestConnID, connID4}
 	require.NoError(t, g.Retire(1, initialConnID, now))
-	require.Equal(t, []protocol.ConnectionID{connID3, connID4}, added)
+	require.Equal(t, []protocol.ConnectionID{connID3, connID4}, tracker.added)
 	require.Empty(t, gen.connIDs)
 }
 
@@ -1547,21 +1575,17 @@ func TestConnIDGeneratorDoesntIssueInitialConnIDs(t *testing.T) {
 // PROTOCOL_VIOLATION (section 19.16 of RFC 9000).
 func TestConnIDGeneratorZeroLengthRetire(t *testing.T) {
 	g := newConnIDGenerator(
-		&packetHandlerMap{},
+		&connIDTracker{},
+		protocol.ZeroLengthConnectionID,
 		protocol.ConnectionID{},
-		nil,
 		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
-		connRunnerCallbacks{
-			AddConnectionID:    func(protocol.ConnectionID) {},
-			RemoveConnectionID: func(protocol.ConnectionID) {},
-			ReplaceWithClosed:  func([]protocol.ConnectionID, []byte, time.Duration) {},
-		},
+		&pathReceiver{},
 		func(wire.Frame) { t.Fatal("didn't expect any frames") },
 		&protocol.DefaultConnectionIDGenerator{ConnLen: 0},
 	)
 	require.NoError(t, g.SetMaxActiveConnIDs(4))
 	for _, seq := range []uint64{0, 1, 2} {
-		err := g.Retire(seq, protocol.ConnectionID{}, monotime.Now().Add(time.Second))
+		err := g.Retire(seq, protocol.ZeroLengthConnectionID, monotime.Now().Add(time.Second))
 		var transportErr *qerr.TransportError
 		require.ErrorAs(t, err, &transportErr)
 		require.Equal(t, qerr.ProtocolViolation, transportErr.ErrorCode)

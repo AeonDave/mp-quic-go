@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"fmt"
 	"net"
 	"slices"
 	"testing"
@@ -13,10 +14,29 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
+	"github.com/AeonDave/mp-quic-go/qlog"
+	"github.com/AeonDave/mp-quic-go/testutils/events"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+// loggedTuples returns the qlog events of the 4-tuples: the assignment of TupleIDs to 4-tuples,
+// and the packets sent and received on them. Repeated events are only returned once.
+func loggedTuples(r *events.Recorder) []string {
+	var tuples []string
+	for _, ev := range r.Events(qlog.TupleAssigned{}, qlog.PacketSent{}, qlog.PacketReceived{}) {
+		switch ev := ev.(type) {
+		case qlog.TupleAssigned:
+			tuples = append(tuples, fmt.Sprintf("assigned %q: %s", ev.TupleID, ev.Remote.IPv4))
+		case qlog.PacketSent:
+			tuples = append(tuples, fmt.Sprintf("sent on %q", ev.Tuple))
+		case qlog.PacketReceived:
+			tuples = append(tuples, fmt.Sprintf("received on %q", ev.Tuple))
+		}
+	}
+	return slices.Compact(tuples)
+}
 
 // newMigratingMockPathConn returns a mock sendConn whose remote address can be changed using ChangeRemoteAddr.
 func newMigratingMockPathConn(mockCtrl *gomock.Controller, remoteAddr net.Addr, capabilities ...connCapabilities) *MockSendConn {
@@ -51,7 +71,7 @@ func decodeTestTokens(t *testing.T, frames []*wire.NewTokenFrame) []*handshake.T
 func TestMultipathServerPathMigration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.mp.validatedClientAddrs = []net.Addr{c.conn.RemoteAddr()}
 		for seq := range uint64(3) {
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, seq)))
@@ -145,7 +165,7 @@ func TestMultipathServerPathMigration(t *testing.T) {
 // The client provides 3 connection IDs for path 1. The returned sendConn of the path can migrate.
 func (tc *mpPathTestConn) acceptMigratingServerPath(t *testing.T, clientAddr net.Addr) *MockSendConn {
 	t.Helper()
-	c := tc.conn
+	c := tc.conn.Conn
 	for seq := range uint64(3) {
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, seq)))
 	}
@@ -171,7 +191,7 @@ func (tc *mpPathTestConn) acceptMigratingServerPath(t *testing.T, clientAddr net
 func TestMultipathServerPathMigrationValidatesPathMTU(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		pathConn := tc.acceptMigratingServerPath(t, clientAddr)
 
@@ -236,7 +256,7 @@ func TestMultipathServerPathMigrationValidatesPathMTU(t *testing.T) {
 func TestMultipathServerPathMigrationValidatesPreviousAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		pathConn := tc.acceptMigratingServerPath(t, clientAddr)
 
@@ -304,7 +324,7 @@ func TestMultipathServerPathMigrationValidatesPreviousAddress(t *testing.T) {
 func TestMultipathPathResponseOnActivePathIsNonProbing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -345,7 +365,7 @@ func TestMultipathPathResponseOnActivePathIsNonProbing(t *testing.T) {
 func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		for seq := range uint64(3) {
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, seq)))
 		}
@@ -393,13 +413,69 @@ func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 	})
 }
 
+// Every path is assigned a TupleID in the qlog, and so is every other 4-tuple that is validated on a path.
+// When the path migrates, its TupleID is assigned to the new 4-tuple.
+func TestMultipathServerPathMigrationTuples(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
+		c := tc.conn.Conn
+		var recorder events.Recorder
+		c.qlogger = &recorder
+		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
+		pathConn := tc.acceptMigratingServerPath(t, clientAddr)
+		require.Equal(t, []string{
+			`assigned "path1": 1.2.3.5:5678`,
+			`received on "path1"`,
+			`sent on "path1"`,
+			`received on "path1"`,
+		}, loggedTuples(&recorder))
+
+		// packets on path 0 use the TupleID ""
+		recorder.Clear()
+		_, err := tc.receivePacket(t, 0, c.conn.RemoteAddr(), packetInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, []string{`received on ""`}, loggedTuples(&recorder))
+
+		// the new 4-tuple is validated
+		recorder.Clear()
+		natAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
+		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, packetInfo{})
+		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			`assigned "path1-0": 5.6.7.8:9999`,
+			`received on "path1-0"`,
+			`sent on "path1-0"`,
+		}, loggedTuples(&recorder))
+
+		// The path migrates. The previous 4-tuple is validated.
+		recorder.Clear()
+		challenges, _ := sentProbeFrames(tc.probes, 1)
+		require.Len(t, challenges, 1)
+		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		require.NoError(t, err)
+		require.Equal(t, natAddr, pathConn.RemoteAddr())
+		pathConn.EXPECT().WriteTo(gomock.Any(), clientAddr, packetInfo{})
+		require.NoError(t, c.triggerSending(monotime.Now()))
+		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			`received on "path1-0"`,
+			`assigned "path1": 5.6.7.8:9999`,
+			`assigned "path1-1": 1.2.3.5:5678`,
+			`sent on "path1-1"`,
+			`received on "path1"`,
+		}, loggedTuples(&recorder))
+	})
+}
+
 // The connection ID provided in the preferred_address transport parameter is the connection ID of path 0
 // with sequence number 1 (section 2.2 of draft-ietf-quic-multipath-21).
 // When path 0 migrates to the preferred address, the client accepts packets from that address on path 0.
 func TestMultipathPreferredAddressPath0(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		preferredConnID := protocol.ParseConnectionID([]byte{0xa, 0xb, 0xc, 0xd})
 		preferredToken := protocol.StatelessResetToken{0xa}
 		require.NoError(t, c.connIDManager.AddFromPreferredAddress(preferredConnID, preferredToken))
@@ -441,7 +517,7 @@ func TestMultipathPreferredAddressPath0(t *testing.T) {
 func TestMultipathTokensForValidatedAddresses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 5, 5)
-		c := tc.conn
+		c := tc.conn.Conn
 		handshakeAddr := c.conn.RemoteAddr()
 		c.mp.validatedClientAddrs = []net.Addr{handshakeAddr}
 		queuedFrames(c)
@@ -470,7 +546,7 @@ func TestMultipathTokensForValidatedAddresses(t *testing.T) {
 func TestMultipathMigrationResetsPathMTU(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConnWithOpts(t, protocol.PerspectiveServer, 3, 3, mpPathTestConnOpts{pmtud: true})
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		pathConn := newMigratingMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{DF: true})

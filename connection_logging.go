@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
@@ -113,10 +114,89 @@ func (c *Conn) logLongHeaderPacket(p *longHeaderPacket, ecn protocol.ECN, datagr
 }
 
 func (c *Conn) logShortHeaderPacket(p shortHeaderPacket, ecn protocol.ECN, size protocol.ByteCount) {
-	c.logShortHeaderPacketWithDatagramPayloadChecksum(p, ecn, size, false, 0)
+	c.logShortHeaderPacketWithDatagramPayloadChecksum(p, ecn, size, false, 0, c.activeTupleID(protocol.PathID(p.PathID)))
 }
 
-func (c *Conn) logShortHeaderPacketWithDatagramPayloadChecksum(p shortHeaderPacket, ecn protocol.ECN, size protocol.ByteCount, isCoalesced bool, datagramPayloadChecksum qlog.DatagramPayloadChecksum) {
+// The TupleIDs used for the server's preferred address (client only).
+// Once the client migrated to the preferred address, it is the 4-tuple of the active path (or path 0),
+// and the client might still receive packets from the server's original address.
+const (
+	preferredAddrTupleID = "preferred"
+	originalAddrTupleID  = "original"
+)
+
+// multipathTupleID returns the TupleID of the 4-tuple that a path of IETF Multipath QUIC currently uses.
+// Path 0 uses the TupleID "". When a path migrates, its TupleID is assigned to the new 4-tuple.
+func multipathTupleID(id protocol.PathID) string {
+	if id == 0 {
+		return ""
+	}
+	return "path" + strconv.FormatUint(uint64(id), 10)
+}
+
+// multipathProbeTupleID returns the TupleID of another 4-tuple that is validated on a path of IETF Multipath QUIC,
+// see tupleManager.
+func multipathProbeTupleID(id protocol.PathID, tuple pathID) string {
+	return "path" + strconv.FormatUint(uint64(id), 10) + "-" + strconv.FormatInt(int64(tuple), 10)
+}
+
+// activeTupleID returns the TupleID of the 4-tuple that packets are sent on.
+// The path ID is only used with IETF Multipath QUIC.
+func (c *Conn) activeTupleID(id protocol.PathID) string {
+	if c.mp == nil || !c.mp.active {
+		return ""
+	}
+	return multipathTupleID(id)
+}
+
+// receivedTupleID returns the TupleID of the 4-tuple that a packet was received on.
+// path is the RFC 9000 path, mpPathID is the path of IETF Multipath QUIC.
+// It must only be called if the connection has a qlogger.
+func (c *Conn) receivedTupleID(p receivedPacket, path pathID, mpPathID protocol.PathID) string {
+	if path != activePathID {
+		return strconv.FormatInt(int64(path), 10)
+	}
+	if m := c.prefAddrMigration; m != nil && mpPathID == 0 {
+		isPreferredAddr := peerAddrsEqual(p.remoteAddr, m.addr)
+		switch {
+		case isPreferredAddr && m.validating():
+			return preferredAddrTupleID
+		case !isPreferredAddr && m.state == preferredAddrMigrated:
+			return originalAddrTupleID
+		}
+	}
+	if c.mp == nil || !c.mp.active {
+		return ""
+	}
+	// Only the client migrates paths. The server validates the new 4-tuple, see handleMultipathPacketOnPath.
+	if mpPath := c.mp.paths[mpPathID]; c.perspective == protocol.PerspectiveServer &&
+		mpPath != nil && mpPath.state != mpPathAbandoned && !pathUsesAddrs(c.pathSendConn(mpPath), p.remoteAddr, p.info) {
+		id, isNew := c.pathMigrationManager(mpPath).TupleID(p.remoteAddr, p.info.addr.Unmap())
+		tupleID := multipathProbeTupleID(mpPathID, id)
+		if isNew {
+			c.qlogger.RecordEvent(tupleAssignedEvent(tupleID, c.localAddrForPacketInfo(p.remoteAddr, p.info), p.remoteAddr))
+		}
+		return tupleID
+	}
+	return multipathTupleID(mpPathID)
+}
+
+// localAddrForPacketInfo returns the local address used for sending packets with this packet info.
+func (c *Conn) localAddrForPacketInfo(remoteAddr net.Addr, info packetInfo) net.Addr {
+	if !info.addr.IsValid() {
+		return c.conn.LocalAddr()
+	}
+	return c.conn.newPathConn(remoteAddr, info).LocalAddr()
+}
+
+// qlogTupleAssigned logs that a TupleID is assigned to a 4-tuple.
+func (c *Conn) qlogTupleAssigned(tupleID string, local, remote net.Addr) {
+	if c.qlogger != nil {
+		c.qlogger.RecordEvent(tupleAssignedEvent(tupleID, local, remote))
+	}
+}
+
+func (c *Conn) logShortHeaderPacketWithDatagramPayloadChecksum(p shortHeaderPacket, ecn protocol.ECN, size protocol.ByteCount, isCoalesced bool, datagramPayloadChecksum qlog.DatagramPayloadChecksum, tuple string) {
 	if c.logger.Debug() && !isCoalesced {
 		c.logger.Debugf("-> Sending packet %d (%d bytes) for connection %s, 1-RTT (ECN: %s)", p.PacketNumber, size, c.logID, ecn)
 	}
@@ -177,6 +257,8 @@ func (c *Conn) logShortHeaderPacketWithDatagramPayloadChecksum(p shortHeaderPack
 			DatagramPayloadChecksum: datagramPayloadChecksum,
 			Frames:                  fs,
 			ECN:                     toQlogECN(ecn),
+			IsMTUProbePacket:        p.IsPathMTUProbePacket,
+			Tuple:                   tuple,
 		})
 	}
 }
@@ -196,6 +278,7 @@ func (c *Conn) logCoalescedPacket(packet *coalescedPacket, ecn protocol.ECN) {
 				packet.shortHdrPacket.Length,
 				false,
 				datagramPayloadChecksum,
+				c.activeTupleID(protocol.PathID(packet.shortHdrPacket.PathID)),
 			)
 			return
 		}
@@ -209,13 +292,13 @@ func (c *Conn) logCoalescedPacket(packet *coalescedPacket, ecn protocol.ECN) {
 		c.logLongHeaderPacket(p, ecn, datagramPayloadChecksum)
 	}
 	if p := packet.shortHdrPacket; p != nil {
-		c.logShortHeaderPacketWithDatagramPayloadChecksum(*p, ecn, p.Length, true, datagramPayloadChecksum)
+		c.logShortHeaderPacketWithDatagramPayloadChecksum(*p, ecn, p.Length, true, datagramPayloadChecksum, c.activeTupleID(protocol.PathID(p.PathID)))
 	}
 }
 
-func (c *Conn) qlogTransportParameters(tp *wire.TransportParameters, sentBy protocol.Perspective, restore bool) {
+func (c *Conn) qlogTransportParameters(tp *wire.TransportParameters, sentBy protocol.Perspective) {
 	ev := qlog.ParametersSet{
-		Restore:                         restore,
+		SentBy:                          sentBy,
 		OriginalDestinationConnectionID: tp.OriginalDestinationConnectionID,
 		InitialSourceConnectionID:       tp.InitialSourceConnectionID,
 		RetrySourceConnectionID:         tp.RetrySourceConnectionID,
@@ -297,12 +380,12 @@ func toQlogPacketType(pt protocol.PacketType) qlog.PacketType {
 	return qpt
 }
 
-func toPathEndpointInfo(addr *net.UDPAddr) qlog.PathEndpointInfo {
+func toTupleEndpointInfo(addr *net.UDPAddr) qlog.TupleEndpointInfo {
 	if addr == nil {
-		return qlog.PathEndpointInfo{}
+		return qlog.TupleEndpointInfo{}
 	}
 
-	var info qlog.PathEndpointInfo
+	var info qlog.TupleEndpointInfo
 	if addr.IP == nil || addr.IP.To4() != nil {
 		addrPort := netip.AddrPortFrom(netip.AddrFrom4([4]byte(addr.IP.To4())), uint16(addr.Port))
 		if addrPort.IsValid() {
@@ -317,14 +400,25 @@ func toPathEndpointInfo(addr *net.UDPAddr) qlog.PathEndpointInfo {
 	return info
 }
 
-// startedConnectionEvent builds a StartedConnection event using consistent logic
+func startedConnectionEvent(local, remote *net.UDPAddr) qlog.StartedConnection {
+	localInfo, remoteInfo := toTupleEndpointInfos(local, remote)
+	return qlog.StartedConnection{Local: localInfo, Remote: remoteInfo}
+}
+
+func tupleAssignedEvent(tupleID string, local, remote net.Addr) qlog.TupleAssigned {
+	localAddr, _ := local.(*net.UDPAddr)
+	remoteAddr, _ := remote.(*net.UDPAddr)
+	localInfo, remoteInfo := toTupleEndpointInfos(localAddr, remoteAddr)
+	return qlog.TupleAssigned{TupleID: tupleID, Local: localInfo, Remote: remoteInfo}
+}
+
+// toTupleEndpointInfos converts the local and remote address using consistent logic
 // for both endpoints. If the local address is unspecified (e.g., dual-stack
 // listener), it selects the family based on the remote address and uses the
 // unspecified address of that family with the local port.
-func startedConnectionEvent(local, remote *net.UDPAddr) qlog.StartedConnection {
-	var localInfo, remoteInfo qlog.PathEndpointInfo
+func toTupleEndpointInfos(local, remote *net.UDPAddr) (localInfo, remoteInfo qlog.TupleEndpointInfo) {
 	if remote != nil {
-		remoteInfo = toPathEndpointInfo(remote)
+		remoteInfo = toTupleEndpointInfo(remote)
 	}
 	if local != nil {
 		if local.IP == nil || local.IP.IsUnspecified() {
@@ -341,8 +435,8 @@ func startedConnectionEvent(local, remote *net.UDPAddr) qlog.StartedConnection {
 				}
 			}
 		} else {
-			localInfo = toPathEndpointInfo(local)
+			localInfo = toTupleEndpointInfo(local)
 		}
 	}
-	return qlog.StartedConnection{Local: localInfo, Remote: remoteInfo}
+	return localInfo, remoteInfo
 }

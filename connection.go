@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +22,6 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
-	"github.com/AeonDave/mp-quic-go/internal/utils/ringbuffer"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
@@ -87,6 +87,18 @@ func (p *receivedPacket) Clone() *receivedPacket {
 	}
 }
 
+// A pathReceiver is the packetHandler that a connection registers on every Transport it uses:
+// the one it was dialed or accepted on, and the ones added via AddPath.
+// It allows the connection to tell which Transport a packet was received on.
+type pathReceiver struct {
+	*Conn
+	id pathID // the ID of the first path that used the Transport, also used as its qlog TupleID
+}
+
+var _ packetHandler = &pathReceiver{}
+
+func (r *pathReceiver) handlePacket(p receivedPacket) { r.queuePacket(p, r) }
+
 type connRunner interface {
 	Add(protocol.ConnectionID, packetHandler) bool
 	Remove(protocol.ConnectionID)
@@ -100,13 +112,13 @@ type closeError struct {
 	immediate bool
 }
 
-type errCloseForRecreating struct {
+type errSwitchVersion struct {
 	nextPacketNumber protocol.PacketNumber
 	nextVersion      protocol.Version
 }
 
-func (e *errCloseForRecreating) Error() string {
-	return "closing connection in order to recreate it"
+func (e *errSwitchVersion) Error() string {
+	return "closing connection to switch to a different QUIC version"
 }
 
 var deadlineSendImmediately = monotime.Time(42 * time.Millisecond) // any value > time.Time{} and before time.Now() is fine
@@ -140,7 +152,7 @@ type Conn struct {
 	handshakeDestConnID protocol.ConnectionID
 	// Set for the client. Destination connection ID used on the first Initial sent.
 	origDestConnID protocol.ConnectionID
-	retrySrcConnID *protocol.ConnectionID // only set for the client (and if a Retry was performed)
+	retrySrcConnID protocol.ConnectionID // only set for the client (and if a Retry was performed)
 
 	srcConnIDLen int
 	// Only set for the server: the length of the destination connection ID of the client's Initial packets
@@ -262,8 +274,9 @@ type Conn struct {
 
 	notifyReceivedPacket chan struct{}
 	sendingScheduled     chan struct{}
-	receivedPacketMx     sync.Mutex
-	receivedPackets      ringbuffer.RingBuffer[receivedPacket]
+	receivedPackets      receivedPacketQueue
+	// receiver is the pathReceiver for the Transport that the connection was dialed or accepted on.
+	receiver *pathReceiver
 
 	// closeChan is used to notify the run loop that it should terminate
 	closeChan chan struct{}
@@ -333,8 +346,8 @@ type connTestHooks struct {
 }
 
 type wrappedConn struct {
-	testHooks *connTestHooks
-	*Conn
+	testHooks    *connTestHooks
+	pathReceiver // for the Transport that the connection was dialed or accepted on
 }
 
 var newConnection = func(
@@ -343,7 +356,7 @@ var newConnection = func(
 	conn sendConn,
 	runner connRunner,
 	origDestConnID protocol.ConnectionID,
-	retrySrcConnID *protocol.ConnectionID,
+	retrySrcConnID protocol.ConnectionID,
 	clientDestConnID protocol.ConnectionID,
 	destConnID protocol.ConnectionID,
 	srcConnID protocol.ConnectionID,
@@ -375,6 +388,7 @@ var newConnection = func(
 		version:             v,
 		chosenVersion:       v,
 	}
+	w := &wrappedConn{pathReceiver: pathReceiver{Conn: s}}
 	if qlogTrace != nil {
 		s.qlogger = qlogTrace.AddProducer()
 	}
@@ -383,7 +397,7 @@ var newConnection = func(
 	} else {
 		s.logID = destConnID.String()
 	}
-	s.resetTokenRunners = newResetTokenRunners(runner, s)
+	s.resetTokenRunners = newResetTokenRunners(runner, &w.pathReceiver)
 	s.connIDManager = newConnIDManager(
 		destConnID,
 		s.resetTokenRunners.AddResetToken,
@@ -394,17 +408,13 @@ var newConnection = func(
 	s.connIDGenerator = newConnIDGenerator(
 		runner,
 		srcConnID,
-		&clientDestConnID,
+		clientDestConnID,
 		statelessResetter,
-		connRunnerCallbacks{
-			AddConnectionID:    func(connID protocol.ConnectionID) { runner.Add(connID, s) },
-			RemoveConnectionID: runner.Remove,
-			ReplaceWithClosed:  runner.ReplaceWithClosed,
-		},
+		&w.pathReceiver,
 		s.queueControlFrame,
 		connIDGenerator,
 	)
-	s.preSetup()
+	s.preSetup(&w.pathReceiver)
 	s.rttStats.SetInitialRTT(rtt)
 	s.sentPacketHandler = ackhandler.NewSentPacketHandler(
 		0,
@@ -461,7 +471,7 @@ var newConnection = func(
 	s.maybeAdvertiseAddressDiscovery(params)
 	s.maybeAdvertisePreferredAddress(params, preferredAddr)
 	if s.qlogger != nil {
-		s.qlogTransportParameters(params, protocol.PerspectiveServer, false)
+		s.qlogTransportParameters(params, protocol.PerspectiveServer)
 	}
 	// The server only switches versions if the application configured the versions (and their order).
 	var preferredVersions []protocol.Version
@@ -490,7 +500,7 @@ var newConnection = func(
 	s.packer = packer
 	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen, s.config.EnableQUICBitGreasing)
 	s.cryptoStreamManager = newCryptoStreamManager(s.initialStream, s.handshakeStream, s.oneRTTStream)
-	return &wrappedConn{Conn: s}
+	return w
 }
 
 // useTicketFor0RTT returns the function that the server's crypto setup calls when a client uses a session ticket for
@@ -538,6 +548,7 @@ var newClientConnection = func(
 	if tr, ok := runner.(*packetHandlerMap); ok {
 		s.handshakeTransport = (*Transport)(tr)
 	}
+	w := &wrappedConn{pathReceiver: pathReceiver{Conn: s}}
 	if qlogTrace != nil {
 		s.qlogger = qlogTrace.AddProducer()
 	}
@@ -551,7 +562,7 @@ var newClientConnection = func(
 		}
 		s.qlogger.RecordEvent(startedConnectionEvent(srcAddr, destAddr))
 	}
-	s.resetTokenRunners = newResetTokenRunners(runner, s)
+	s.resetTokenRunners = newResetTokenRunners(runner, &w.pathReceiver)
 	s.connIDManager = newConnIDManager(
 		destConnID,
 		s.resetTokenRunners.AddResetToken,
@@ -562,18 +573,14 @@ var newClientConnection = func(
 	s.connIDGenerator = newConnIDGenerator(
 		runner,
 		srcConnID,
-		nil,
+		protocol.ConnectionID{},
 		statelessResetter,
-		connRunnerCallbacks{
-			AddConnectionID:    func(connID protocol.ConnectionID) { runner.Add(connID, s) },
-			RemoveConnectionID: runner.Remove,
-			ReplaceWithClosed:  runner.ReplaceWithClosed,
-		},
+		&w.pathReceiver,
 		s.queueControlFrame,
 		connIDGenerator,
 	)
 	s.ctx, s.ctxCancel = context.WithCancelCause(ctx)
-	s.preSetup()
+	s.preSetup(&w.pathReceiver)
 	if len(tlsConf.ServerName) > 0 {
 		s.tokenStoreKey = tlsConf.ServerName
 	} else {
@@ -641,7 +648,7 @@ var newClientConnection = func(
 	s.maybeAdvertiseAddressAdvertisement(params)
 	s.maybeAdvertiseAddressDiscovery(params)
 	if s.qlogger != nil {
-		s.qlogTransportParameters(params, protocol.PerspectiveClient, false)
+		s.qlogTransportParameters(params, protocol.PerspectiveClient)
 	}
 	cs := handshake.NewCryptoSetupClient(
 		destConnID,
@@ -665,10 +672,11 @@ var newClientConnection = func(
 	if token != nil {
 		s.packer.SetToken(token.data)
 	}
-	return &wrappedConn{Conn: s}
+	return w
 }
 
-func (c *Conn) preSetup() {
+// r is the pathReceiver for the Transport that the connection was dialed or accepted on.
+func (c *Conn) preSetup(r *pathReceiver) {
 	c.largestRcvdAppData = protocol.InvalidPacketNumber
 	c.initialStream = newInitialCryptoStream(c.perspective == protocol.PerspectiveClient)
 	c.handshakeStream = newCryptoStream()
@@ -704,10 +712,12 @@ func (c *Conn) preSetup() {
 		c.newFlowController,
 		uint64(c.config.MaxIncomingStreams),
 		uint64(c.config.MaxIncomingUniStreams),
+		c.config.RequireStreamCreditRelease,
 		c.perspective,
 	)
 	c.framer = newFramer(c.connFlowController)
-	c.receivedPackets.Init(8)
+	c.receiver = r
+	c.receivedPackets.Init(r)
 	c.notifyReceivedPacket = make(chan struct{}, 1)
 	c.closeChan = make(chan struct{}, 1)
 	c.sendingScheduled = make(chan struct{}, 1)
@@ -728,17 +738,8 @@ func (c *Conn) run() (err error) {
 	defer func() { c.ctxCancel(err) }()
 	defer c.releaseMultipath()
 
-	defer func() {
-		// drain queued packets that will never be processed
-		c.receivedPacketMx.Lock()
-		defer c.receivedPacketMx.Unlock()
-
-		for !c.receivedPackets.Empty() {
-			p := c.receivedPackets.PopFront()
-			p.buffer.Decrement()
-			p.buffer.MaybeRelease()
-		}
-	}()
+	// drain queued packets that will never be processed
+	defer c.receivedPackets.Clear()
 
 	// LocalAddr, RemoteAddr and ConnectionStats can be called concurrently with the run loop,
 	// which replaces c.conn when the client switches to a new path (RFC 9000 connection migration).
@@ -788,7 +789,8 @@ runLoop:
 			queue := c.undecryptablePacketsToProcess
 			c.undecryptablePacketsToProcess = nil
 			for _, p := range queue {
-				processed, err := c.handleOnePacket(p.receivedPacket, p.checksum)
+				// undecryptable packets are only queued during the handshake, i.e. on the active path
+				processed, err := c.handleOnePacket(p.receivedPacket, p.checksum, activePathID)
 				if err != nil {
 					c.setCloseError(&closeError{err: err})
 					break runLoop
@@ -884,7 +886,7 @@ runLoop:
 		if c.perspective == protocol.PerspectiveClient {
 			pm := c.pathManagerOutgoing.Load()
 			if pm != nil {
-				tr, id, ok := pm.ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
+				id, tr, ok := pm.ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
 				if ok {
 					c.switchToNewPath(tr, id, now)
 				}
@@ -928,9 +930,7 @@ runLoop:
 	c.sendQueue.Close() // close the send queue before sending the CONNECTION_CLOSE
 	c.handleCloseError(closeErr)
 	if c.qlogger != nil {
-		if _, ok := errors.AsType[*errCloseForRecreating](closeErr.err); !ok {
-			c.qlogger.Close()
-		}
+		c.qlogger.Close()
 	}
 	c.logger.Infof("Connection %s closed.", c.logID)
 	c.timer.Stop()
@@ -996,6 +996,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 		c.connState.SupportsAddressDiscovery.Send = a.send
 		c.connState.SupportsAddressDiscovery.Receive = a.receive
 	}
+	c.connState.RequireStreamCreditRelease = c.config.RequireStreamCreditRelease
 	c.connState.GSO = c.primarySendConn().capabilities().GSO
 	return c.connState
 }
@@ -1155,11 +1156,17 @@ func (c *Conn) switchToNewPath(tr *Transport, id pathID, now monotime.Time) {
 	// which wasn't used on any other path. The connection ID used so far is retired (section 9.5 of RFC 9000).
 	// If the path was used before, the connection ID used for probing it was retired when the client switched to
 	// another path, and a new one is used. The switch is delayed until one is available, see HasConnIDForPath.
-	if !c.connIDManager.UseConnIDForPath(id, invalidPathID) {
-		if _, ok := c.connIDManager.GetConnIDForPath(id); ok {
-			c.connIDManager.UseConnIDForPath(id, invalidPathID)
+	c.connIDManager.SwitchToPath(id)
+
+	// The connection is registered with the Transport, since it was probed before switching to it.
+	if h, ok := c.connIDGenerator.Handler((*packetHandlerMap)(tr)); ok {
+		if prev := c.receivedPackets.SwapActive(h); prev != h && c.qlogger != nil {
+			// from now on, the old path needs to be logged with its own TupleID
+			c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(prev.id), 10), c.conn.LocalAddr(), c.conn.RemoteAddr()))
+			c.qlogger.RecordEvent(tupleAssignedEvent("", tr.Conn.LocalAddr(), c.conn.RemoteAddr()))
 		}
 	}
+
 	initialPacketSize := c.config.newPathPacketSize()
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -1208,6 +1215,7 @@ func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 		c.qlogger.RecordEvent(qlog.ALPNInformation{
 			ChosenALPN: c.cryptoStreamHandler.ConnectionState().NegotiatedProtocol,
 		})
+		c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateHandshakeComplete})
 	}
 
 	// The server applies transport parameters right away, but the client side has to wait for handshake completion.
@@ -1257,6 +1265,9 @@ func (c *Conn) handleHandshakeConfirmed(now monotime.Time) error {
 	c.handshakeConfirmed = true
 	c.cryptoStreamHandler.SetHandshakeConfirmed()
 	c.connIDManager.SetHandshakeComplete()
+	if c.qlogger != nil {
+		c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateHandshakeConfirmed})
+	}
 
 	if !c.config.DisablePathMTUDiscovery && c.conn.capabilities().DF {
 		c.mtuDiscoverer.Start(now)
@@ -1272,35 +1283,28 @@ func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
 	// Process packets from the receivedPackets queue.
 	// Limit the number of packets to process to maxPacketsToProcess,
 	// so we eventually get a chance to send out an ACK when receiving a lot of packets.
-	c.receivedPacketMx.Lock()
-
 	if c.receivedPackets.Empty() {
-		c.receivedPacketMx.Unlock()
 		return false, nil
 	}
 
-	var hasMorePackets bool
 	c.processingStartTime = monotime.Now()
 	defer func() { c.processingStartTime = 0 }()
 	for range maxPacketsToProcess {
-		p := c.receivedPackets.PopFront()
-		c.receivedPacketMx.Unlock()
+		p, path, ok := c.receivedPackets.Pop()
+		if !ok {
+			return wasProcessed, nil
+		}
 
 		var datagramPayloadChecksum qlog.DatagramPayloadChecksum
 		if c.qlogger != nil && wire.IsLongHeaderPacket(p.data[0]) {
 			datagramPayloadChecksum = qlog.CalculateDatagramPayloadChecksum(p.data)
 		}
-		processed, err := c.handleOnePacket(p, datagramPayloadChecksum)
+		processed, err := c.handleOnePacket(p, datagramPayloadChecksum, path)
 		if err != nil {
 			return false, err
 		}
 		if processed {
 			wasProcessed = true
-		}
-		c.receivedPacketMx.Lock()
-		hasMorePackets = !c.receivedPackets.Empty()
-		if !hasMorePackets {
-			break
 		}
 		// Prioritize sending of new CRYPTO data.
 		// This is especially relevant when processing 0-RTT packets.
@@ -1308,9 +1312,8 @@ func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
 			break
 		}
 	}
-	c.receivedPacketMx.Unlock()
 
-	if hasMorePackets {
+	if !c.receivedPackets.Empty() {
 		select {
 		case c.notifyReceivedPacket <- struct{}{}:
 		default:
@@ -1331,7 +1334,11 @@ func (c *Conn) ackTime(rcvTime monotime.Time) monotime.Time {
 	return rcvTime
 }
 
-func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.DatagramPayloadChecksum) (wasProcessed bool, _ error) {
+func (c *Conn) handleOnePacket(
+	rp receivedPacket,
+	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
+	path pathID, // only for logging
+) (wasProcessed bool, _ error) {
 	// A client discards packets from unknown server addresses (section 9 of RFC 9000).
 	// With IETF Multipath QUIC, every path has its own server address, see multipathReceivePathID.
 	if c.perspective == protocol.PerspectiveClient && len(rp.data) > 0 &&
@@ -1339,7 +1346,7 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 		!c.isKnownServerAddr0(rp.remoteAddr) {
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Raw:                     qlog.RawInfo{Length: int(rp.Size())},
+				Raw:                     qlog.RawInfo{Length: int(rp.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropUnexpectedPacket,
 			})
@@ -1375,7 +1382,7 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 			if err != nil {
 				if c.qlogger != nil {
 					c.qlogger.RecordEvent(qlog.PacketDropped{
-						Raw:                     qlog.RawInfo{Length: len(data)},
+						Raw:                     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 						DatagramPayloadChecksum: datagramPayloadChecksum,
 						Trigger:                 qlog.PacketDropHeaderParseError,
 					})
@@ -1386,8 +1393,8 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 			if destConnID != lastConnID {
 				if c.qlogger != nil {
 					c.qlogger.RecordEvent(qlog.PacketDropped{
-						Header:                  qlog.PacketHeader{DestConnectionID: destConnID},
-						Raw:                     qlog.RawInfo{Length: len(data)},
+						Header:                  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, DestConnectionID: destConnID},
+						Raw:                     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 						DatagramPayloadChecksum: datagramPayloadChecksum,
 						Trigger:                 qlog.PacketDropUnknownConnectionID,
 					})
@@ -1407,14 +1414,14 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 				if c.qlogger != nil {
 					if err == wire.ErrUnsupportedVersion {
 						c.qlogger.RecordEvent(qlog.PacketDropped{
-							Header:                  qlog.PacketHeader{Version: hdr.Version},
-							Raw:                     qlog.RawInfo{Length: len(data)},
+							Header:                  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, Version: hdr.Version},
+							Raw:                     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 							DatagramPayloadChecksum: datagramPayloadChecksum,
 							Trigger:                 qlog.PacketDropUnsupportedVersion,
 						})
 					} else {
 						c.qlogger.RecordEvent(qlog.PacketDropped{
-							Raw:                     qlog.RawInfo{Length: len(data)},
+							Raw:                     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 							DatagramPayloadChecksum: datagramPayloadChecksum,
 							Trigger:                 qlog.PacketDropHeaderParseError,
 						})
@@ -1428,7 +1435,7 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 			if !c.acceptsVersion(hdr) {
 				if c.qlogger != nil {
 					c.qlogger.RecordEvent(qlog.PacketDropped{
-						Raw:                     qlog.RawInfo{Length: len(data)},
+						Raw:                     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 						DatagramPayloadChecksum: datagramPayloadChecksum,
 						Trigger:                 qlog.PacketDropUnexpectedVersion,
 					})
@@ -1461,7 +1468,7 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 			if counter > 0 {
 				p.buffer.Split()
 			}
-			processed, err := c.handleShortHeaderPacket(p, counter > 0, datagramPayloadChecksum)
+			processed, err := c.handleShortHeaderPacket(p, counter > 0, datagramPayloadChecksum, path)
 			if err != nil {
 				return false, err
 			}
@@ -1496,6 +1503,7 @@ func (c *Conn) handleShortHeaderPacket(
 	p receivedPacket,
 	isCoalesced bool,
 	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
+	path pathID, // only for logging
 ) (wasProcessed bool, _ error) {
 	var wasQueued bool
 
@@ -1520,7 +1528,7 @@ func (c *Conn) handleShortHeaderPacket(
 					PacketType:   qlog.PacketType1RTT,
 					PacketNumber: protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: len(p.data)},
+				Raw:                     qlog.RawInfo{Length: len(p.data), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropHeaderParseError,
 			})
@@ -1557,7 +1565,7 @@ func (c *Conn) handleShortHeaderPacket(
 						DestConnectionID: destConnID,
 						PacketNumber:     protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: len(p.data)},
+					Raw:                     qlog.RawInfo{Length: len(p.data), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: datagramPayloadChecksum,
 					Trigger:                 dropReason,
 				})
@@ -1600,7 +1608,7 @@ func (c *Conn) handleShortHeaderPacket(
 					DestConnectionID: destConnID,
 					PacketNumber:     pn,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropUnexpectedPacket,
 			})
@@ -1632,7 +1640,7 @@ func (c *Conn) handleShortHeaderPacket(
 					PacketType:   qlog.PacketType1RTT,
 					PacketNumber: pn,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropDuplicate,
 			})
@@ -1640,8 +1648,37 @@ func (c *Conn) handleShortHeaderPacket(
 		return false, nil
 	}
 
+	// In RFC 9000, only the client can migrate between paths, so only the server receives packets from different addresses.
+	// With IETF Multipath QUIC, every path migrates on its own, see handleMultipathPacketOnPath.
+	// A server that sent a preferred address distinguishes the paths from the preferred address.
+	// The path is created before handling the frames, so that the packet can be logged with the path's tuple.
+	local := c.prefAddr.localAddr(p.info)
+	checkPath := c.perspective == protocol.PerspectiveServer && (c.mp == nil || !c.mp.active) &&
+		(!addrsEqual(p.remoteAddr, c.RemoteAddr()) || local != c.prefAddr.currentLocalAddr())
+	if checkPath {
+		if c.pathManager == nil {
+			c.pathManager = newPathManager(
+				c.connIDManager.GetConnIDForPath,
+				c.connIDManager.RetireConnIDForPath,
+				func() time.Duration { return c.rttStats.PTO(true) },
+				c.logger,
+			)
+		}
+		if id, isNew, ok := c.pathManager.GetOrCreatePathOnLocalAddr(p.remoteAddr, local, p.info, p.rcvTime); ok {
+			path = id
+			if isNew && c.qlogger != nil {
+				c.qlogger.RecordEvent(tupleAssignedEvent(
+					strconv.FormatInt(int64(id), 10),
+					c.localAddrForPacketInfo(p.remoteAddr, p.info),
+					p.remoteAddr,
+				))
+			}
+		}
+	}
+
 	var log func([]qlog.Frame)
 	if c.qlogger != nil {
+		tuple := c.receivedTupleID(p, path, mpPathID)
 		log = func(frames []qlog.Frame) {
 			c.qlogger.RecordEvent(qlog.PacketReceived{
 				Header: qlog.PacketHeader{
@@ -1659,6 +1696,7 @@ func (c *Conn) handleShortHeaderPacket(
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Frames:                  frames,
 				ECN:                     toQlogECN(p.ecn),
+				Tuple:                   tuple,
 			})
 		}
 	}
@@ -1685,20 +1723,10 @@ func (c *Conn) handleShortHeaderPacket(
 		c.queuePathResponses(mpPathID, pathChallenges)
 		return true, nil
 	}
-	// A server that sent a preferred address distinguishes the paths from the preferred address.
-	local := c.prefAddr.localAddr(p.info)
-	if addrsEqual(p.remoteAddr, c.RemoteAddr()) && local == c.prefAddr.currentLocalAddr() {
+	if !checkPath {
 		// The client validates the current path (see section 8.2 of RFC 9000).
 		c.queuePathResponses(mpPathID, pathChallenges)
 		return true, nil
-	}
-	if c.pathManager == nil {
-		c.pathManager = newPathManager(
-			c.connIDManager.GetConnIDForPath,
-			c.connIDManager.RetireConnIDForPath,
-			func() time.Duration { return c.rttStats.PTO(true) },
-			c.logger,
-		)
 	}
 	// RFC 9000 connection migration sends the PATH_RESPONSE frames in probe packets right away.
 	// The anti-amplification limit applies until the client's address is validated (section 8 of RFC 9000):
@@ -1737,6 +1765,7 @@ func (c *Conn) handleShortHeaderPacket(
 		return true, nil
 	}
 	prevAddr, prevLocal, prevInfo := c.conn.RemoteAddr(), c.prefAddr.currentLocalAddr(), sendConnInfo(c.conn)
+	prevLocalAddr := c.conn.LocalAddr() // only for logging
 	id, ok := c.pathManager.SwitchToPathOnLocalAddr(p.remoteAddr, local)
 	prevID := invalidPathID
 	if c.prefAddr.isMigration(mpPathID, p.info) {
@@ -1765,6 +1794,14 @@ func (c *Conn) handleShortHeaderPacket(
 		c.mtuDiscoverer.Start(p.rcvTime)
 	}
 	c.conn.ChangeRemoteAddr(p.remoteAddr, p.info)
+	if c.qlogger != nil {
+		// the TupleID "" refers to the active path
+		c.qlogger.RecordEvent(tupleAssignedEvent("", c.conn.LocalAddr(), p.remoteAddr))
+		if prevID != invalidPathID {
+			// the previous path is assigned its own TupleID, which is used for validating it
+			c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(prevID), 10), prevLocalAddr, prevAddr))
+		}
+	}
 	return true, nil
 }
 
@@ -1786,6 +1823,10 @@ func (c *Conn) respondOnProbedPath(p receivedPacket, challenges []*wire.PathChal
 	if !isInactive {
 		return false, nil
 	}
+	// The response is sent directly, so enforce the send loop's limit on tracked packets.
+	if c.sentPacketHandler.SendMode(p.rcvTime) == ackhandler.SendNone {
+		return true, nil
+	}
 	if !ok {
 		c.logger.Debugf("Not answering PATH_CHALLENGE frames on path from %s: no connection ID available.", p.transport.conn.LocalAddr())
 		return true, nil
@@ -1805,7 +1846,11 @@ func (c *Conn) respondOnProbedPath(p receivedPacket, challenges []*wire.PathChal
 	if c.logger.Debug() {
 		c.logger.Debugf("sending path probe packet from %s", p.transport.conn.LocalAddr())
 	}
-	c.logShortHeaderPacket(probe, protocol.ECNNon, buf.Len())
+	var tuple string
+	if h, ok := c.connIDGenerator.Handler((*packetHandlerMap)(p.transport)); ok {
+		tuple = strconv.FormatInt(int64(h.id), 10)
+	}
+	c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, protocol.ECNNon, buf.Len(), false, 0, tuple)
 	c.registerPackedShortHeaderPacket(probe, protocol.ECNNon, p.rcvTime)
 	// Failing to send the packet (e.g. because the network is unreachable) doesn't close the connection.
 	if _, err := p.transport.WriteTo(buf.Data, p.remoteAddr); err != nil {
@@ -1922,7 +1967,11 @@ func (c *Conn) sendPathProbe(
 	c.logger.Debugf("sending path probe packet to %s", remoteAddr)
 	// ECN is not used on unvalidated paths.
 	ecn := c.sentPacketHandler.ECNMode(false)
-	c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, ecn, buf.Len(), false, datagramPayloadChecksum)
+	var tuple string
+	if id, ok := c.pathManager.PathID(remoteAddr, c.prefAddr.localAddr(info)); ok {
+		tuple = strconv.FormatInt(int64(id), 10)
+	}
+	c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, ecn, buf.Len(), false, datagramPayloadChecksum, tuple)
 	c.registerPackedShortHeaderPacket(probe, ecn, now)
 	c.sendQueue.SendProbe(buf, remoteAddr, info)
 	return probe.Length, true, nil
@@ -1969,7 +2018,7 @@ func (c *Conn) handleLongHeaderPacket(p receivedPacket, hdr *wire.Header, datagr
 					PacketType:   qlog.PacketTypeInitial,
 					PacketNumber: protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropUnknownConnectionID,
 			})
@@ -1985,7 +2034,7 @@ func (c *Conn) handleLongHeaderPacket(p receivedPacket, hdr *wire.Header, datagr
 					PacketType:   qlog.PacketTypeInitial,
 					PacketNumber: protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropUnexpectedPacket,
 			})
@@ -2001,11 +2050,30 @@ func (c *Conn) handleLongHeaderPacket(p receivedPacket, hdr *wire.Header, datagr
 					PacketType:   qlog.PacketType0RTT,
 					PacketNumber: protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropUnexpectedPacket,
 			})
 		}
+		return false, nil
+	}
+	// The client switches to the server's connection ID before it can send Handshake packets.
+	if hdr.Type == protocol.PacketTypeHandshake && c.connIDGenerator.IsInitialClientDestConnID(hdr.DestConnectionID) {
+		if c.qlogger != nil {
+			c.qlogger.RecordEvent(qlog.PacketDropped{
+				Header: qlog.PacketHeader{
+					PacketType:       qlog.PacketTypeHandshake,
+					DestConnectionID: hdr.DestConnectionID,
+					SrcConnectionID:  hdr.SrcConnectionID,
+					PacketNumber:     protocol.InvalidPacketNumber,
+					Version:          hdr.Version,
+				},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
+				DatagramPayloadChecksum: datagramPayloadChecksum,
+				Trigger:                 qlog.PacketDropUnknownConnectionID,
+			})
+		}
+		c.logger.Debugf("Dropping Handshake packet (%d bytes) sent to the client's Initial destination connection ID: %s", p.Size(), hdr.DestConnectionID)
 		return false, nil
 	}
 
@@ -2060,9 +2128,9 @@ func (c *Conn) handleUnpackError(err error, p receivedPacket, pt qlog.PacketType
 					DestConnectionID: connID,
 					PacketNumber:     protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
-				Trigger:                 qlog.PacketDropKeyUnavailable,
+				Trigger:                 qlog.PacketDropKeysUnavailable,
 			})
 		}
 		c.logger.Debugf("Dropping %s packet (%d bytes) because we already dropped the keys.", pt, p.Size())
@@ -2076,7 +2144,7 @@ func (c *Conn) handleUnpackError(err error, p receivedPacket, pt qlog.PacketType
 					DestConnectionID: connID,
 					PacketNumber:     protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropUnexpectedVersion,
 			})
@@ -2103,7 +2171,7 @@ func (c *Conn) handleUnpackError(err error, p receivedPacket, pt qlog.PacketType
 					DestConnectionID: connID,
 					PacketNumber:     protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropPayloadDecryptError,
 			})
@@ -2121,7 +2189,7 @@ func (c *Conn) handleUnpackError(err error, p receivedPacket, pt qlog.PacketType
 						DestConnectionID: connID,
 						PacketNumber:     protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: int(p.Size())},
+					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: datagramPayloadChecksum,
 					Trigger:                 qlog.PacketDropHeaderParseError,
 				})
@@ -2140,12 +2208,13 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  hdr.SrcConnectionID,
 					DestConnectionID: hdr.DestConnectionID,
 					Version:          hdr.Version,
 				},
-				Raw:     qlog.RawInfo{Length: len(data)},
+				Raw:     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedPacket,
 			})
 		}
@@ -2156,12 +2225,13 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  hdr.SrcConnectionID,
 					DestConnectionID: hdr.DestConnectionID,
 					Version:          hdr.Version,
 				},
-				Raw:     qlog.RawInfo{Length: len(data)},
+				Raw:     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedPacket,
 			})
 		}
@@ -2173,12 +2243,13 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  hdr.SrcConnectionID,
 					DestConnectionID: hdr.DestConnectionID,
 					Version:          hdr.Version,
 				},
-				Raw:     qlog.RawInfo{Length: len(data)},
+				Raw:     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedPacket,
 			})
 		}
@@ -2197,12 +2268,13 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  hdr.SrcConnectionID,
 					DestConnectionID: hdr.DestConnectionID,
 					Version:          hdr.Version,
 				},
-				Raw:     qlog.RawInfo{Length: len(data)},
+				Raw:     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropPayloadDecryptError,
 			})
 		}
@@ -2228,7 +2300,7 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 	c.receivedRetry = true
 	c.sentPacketHandler.ResetForRetry(rcvTime)
 	c.handshakeDestConnID = newDestConnID
-	c.retrySrcConnID = &newDestConnID
+	c.retrySrcConnID = newDestConnID
 	c.cryptoStreamHandler.ChangeConnectionID(newDestConnID)
 	c.packer.SetToken(hdr.Token)
 	c.connIDManager.ChangeInitialConnID(newDestConnID)
@@ -2247,7 +2319,7 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 				Version:          hdr.Version,
 				Token:            &qlog.Token{Raw: hdr.Token},
 			},
-			Raw: qlog.RawInfo{Length: len(data)},
+			Raw: qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 		})
 	}
 
@@ -2257,23 +2329,23 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 
 func (c *Conn) handleVersionNegotiationPacket(p receivedPacket) error {
 	if c.perspective == protocol.PerspectiveServer || // servers never receive version negotiation packets
-		c.receivedFirstPacket || c.versionNegotiated { // ignore delayed / duplicated version negotiation packets
+		c.receivedFirstPacket || c.receivedRetry || c.versionNegotiated { // ignore version negotiation packets received after any other packet
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-				Raw:     qlog.RawInfo{Length: int(p.Size())},
+				Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+				Raw:     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedPacket,
 			})
 		}
 		return nil
 	}
 
-	src, dest, supportedVersions, err := wire.ParseVersionNegotiationPacket(p.data)
+	dest, src, supportedVersions, err := wire.ParseVersionNegotiationPacket(p.data)
 	if err != nil {
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-				Raw:     qlog.RawInfo{Length: int(p.Size())},
+				Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+				Raw:     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropHeaderParseError,
 			})
 		}
@@ -2281,11 +2353,24 @@ func (c *Conn) handleVersionNegotiationPacket(p receivedPacket) error {
 		return nil
 	}
 
+	// The Source Connection ID must echo the Destination Connection ID of our Initial.
+	if !bytes.Equal(src, c.origDestConnID.Bytes()) {
+		if c.qlogger != nil {
+			c.qlogger.RecordEvent(qlog.PacketDropped{
+				Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+				Raw:     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
+				Trigger: qlog.PacketDropUnexpectedSourceConnectionID,
+			})
+		}
+		c.logger.Debugf("Ignoring Version Negotiation packet with unexpected source connection ID: %s (expected %s)", src, c.origDestConnID)
+		return nil
+	}
+
 	if slices.Contains(supportedVersions, c.version) {
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-				Raw:     qlog.RawInfo{Length: int(p.Size())},
+				Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+				Raw:     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedVersion,
 			})
 		}
@@ -2323,7 +2408,7 @@ func (c *Conn) handleVersionNegotiationPacket(p receivedPacket) error {
 
 	c.logger.Infof("Switching to QUIC version %s.", newVersion)
 	nextPN, _ := c.sentPacketHandler.PeekPacketNumber(0, protocol.PacketNumberSpaceInitial)
-	return &errCloseForRecreating{
+	return &errSwitchVersion{
 		nextPacketNumber: nextPN,
 		nextVersion:      newVersion,
 	}
@@ -2378,6 +2463,7 @@ func (c *Conn) handleUnpackedLongHeaderPacket(
 					destAddr = addr
 				}
 				c.qlogger.RecordEvent(startedConnectionEvent(srcAddr, destAddr))
+				c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateAttempted})
 			}
 		}
 	}
@@ -2700,28 +2786,25 @@ func (c *Conn) handleFrame(
 	return pathChallenge, err
 }
 
-// handlePacket is called by the server with a new packet
-func (c *Conn) handlePacket(p receivedPacket) {
-	c.receivedPacketMx.Lock()
+// queuePacket queues a packet received by the pathReceiver source,
+// i.e. on the Transport that source is registered with.
+func (c *Conn) queuePacket(p receivedPacket, source *pathReceiver) {
 	// Discard packets once the amount of queued packets is larger than
 	// the channel size, protocol.MaxConnUnprocessedPackets
-	if c.receivedPackets.Len() >= protocol.MaxConnUnprocessedPackets {
+	if !c.receivedPackets.Push(p, source) {
 		if c.qlogger != nil {
 			var datagramPayloadChecksum qlog.DatagramPayloadChecksum
 			if wire.IsLongHeaderPacket(p.data[0]) {
 				datagramPayloadChecksum = qlog.CalculateDatagramPayloadChecksum(p.data)
 			}
 			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropDOSPrevention,
 			})
 		}
-		c.receivedPacketMx.Unlock()
 		return
 	}
-	c.receivedPackets.PushBack(p)
-	c.receivedPacketMx.Unlock()
 
 	select {
 	case c.notifyReceivedPacket <- struct{}{}:
@@ -2791,6 +2874,9 @@ func (c *Conn) handleHandshakeEvents(now monotime.Time) error {
 			switch ev.Kind {
 			case handshake.EventReceivedHandshakeReadKeys:
 				err = c.cryptoStreamManager.Finish(protocol.EncryptionInitial)
+				if c.qlogger != nil {
+					c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateHandshakeStarted})
+				}
 			case handshake.EventReceived1RTTReadKeys:
 				err = c.cryptoStreamManager.Finish(protocol.EncryptionHandshake)
 			}
@@ -3036,14 +3122,13 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 		defer func() { closeErr.err = e }()
 	}
 
-	var (
-		statelessResetErr     *StatelessResetError
-		versionNegotiationErr *VersionNegotiationError
-		recreateErr           *errCloseForRecreating
-		applicationErr        *ApplicationError
-		transportErr          *TransportError
-	)
-	var isRemoteClose, isStatelessReset bool
+	_, isStatelessReset := errors.AsType[*StatelessResetError](e)
+	_, isVersionNegotiation := errors.AsType[*VersionNegotiationError](e)
+	_, isSwitchVersion := errors.AsType[*errSwitchVersion](e)
+	applicationErr, isApplicationError := errors.AsType[*ApplicationError](e)
+	transportErr, isTransportError := errors.AsType[*TransportError](e)
+
+	var isRemoteClose bool
 	var trigger qlog.ConnectionCloseTrigger
 	var reason string
 	var transportErrorCode *qlog.TransportErrorCode
@@ -3052,17 +3137,15 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 	case errors.Is(e, qerr.ErrIdleTimeout),
 		errors.Is(e, qerr.ErrHandshakeTimeout):
 		trigger = qlog.ConnectionCloseTriggerIdleTimeout
-	case errors.As(e, &statelessResetErr):
-		isStatelessReset = true
+	case isStatelessReset:
 		trigger = qlog.ConnectionCloseTriggerStatelessReset
-	case errors.As(e, &versionNegotiationErr):
+	case isVersionNegotiation, isSwitchVersion:
 		trigger = qlog.ConnectionCloseTriggerVersionMismatch
-	case errors.As(e, &recreateErr):
-	case errors.As(e, &applicationErr):
+	case isApplicationError:
 		isRemoteClose = applicationErr.Remote
 		reason = applicationErr.ErrorMessage
 		applicationErrorCode = &applicationErr.ErrorCode
-	case errors.As(e, &transportErr):
+	case isTransportError:
 		isRemoteClose = transportErr.Remote
 		reason = transportErr.ErrorMessage
 		transportErrorCode = &transportErr.ErrorCode
@@ -3090,9 +3173,9 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 	// handler map when it is closed, so we need to make sure that this happens last.
 	defer c.peerConnIDs.Close()
 
-	if c.qlogger != nil && !errors.As(e, &recreateErr) {
+	if c.qlogger != nil {
 		initiator := qlog.InitiatorLocal
-		if isRemoteClose {
+		if isRemoteClose || trigger == qlog.ConnectionCloseTriggerStatelessReset {
 			initiator = qlog.InitiatorRemote
 		}
 		c.qlogger.RecordEvent(qlog.ConnectionClosed{
@@ -3102,6 +3185,7 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 			Trigger:          trigger,
 			Reason:           reason,
 		})
+		c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateClosed})
 	}
 
 	// With IETF Multipath QUIC, the closing and draining states last for 3 times the largest PTO among all paths
@@ -3119,8 +3203,8 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 		return
 	}
 	// Don't send out any CONNECTION_CLOSE if this is an error that occurred
-	// before we even sent out the first packet.
-	if c.perspective == protocol.PerspectiveClient && !c.sentFirstPacket {
+	// before we even sent out the first packet, or if we're switching to a different QUIC version.
+	if isSwitchVersion || (c.perspective == protocol.PerspectiveClient && !c.sentFirstPacket) {
 		c.connIDGenerator.RemoveAll()
 		return
 	}
@@ -3156,30 +3240,22 @@ func (c *Conn) restoreTransportParameters(params *wire.TransportParameters) {
 		c.logger.Debugf("Restoring Transport Parameters: %s", params)
 	}
 	if c.qlogger != nil {
-		c.qlogger.RecordEvent(qlog.ParametersSet{
-			Restore:                         true,
-			Initiator:                       qlog.InitiatorRemote,
-			SentBy:                          c.perspective,
-			OriginalDestinationConnectionID: params.OriginalDestinationConnectionID,
-			InitialSourceConnectionID:       params.InitialSourceConnectionID,
-			RetrySourceConnectionID:         params.RetrySourceConnectionID,
-			StatelessResetToken:             params.StatelessResetToken,
-			DisableActiveMigration:          params.DisableActiveMigration,
-			MaxIdleTimeout:                  params.MaxIdleTimeout,
-			MaxUDPPayloadSize:               params.MaxUDPPayloadSize,
-			AckDelayExponent:                params.AckDelayExponent,
-			MaxAckDelay:                     params.MaxAckDelay,
-			ActiveConnectionIDLimit:         params.ActiveConnectionIDLimit,
-			InitialMaxData:                  params.InitialMaxData,
-			InitialMaxStreamDataBidiLocal:   params.InitialMaxStreamDataBidiLocal,
-			InitialMaxStreamDataBidiRemote:  params.InitialMaxStreamDataBidiRemote,
-			InitialMaxStreamDataUni:         params.InitialMaxStreamDataUni,
-			InitialMaxStreamsBidi:           int64(params.MaxBidiStreamNum),
-			InitialMaxStreamsUni:            int64(params.MaxUniStreamNum),
-			MaxDatagramFrameSize:            params.MaxDatagramFrameSize,
-			EnableResetStreamAt:             params.EnableResetStreamAt,
-			AddressDiscovery:                qlogAddressDiscovery(params.AddressDiscovery),
-		})
+		ev := qlog.ParametersRestored{
+			ActiveConnectionIDLimit:        params.ActiveConnectionIDLimit,
+			InitialMaxData:                 params.InitialMaxData,
+			InitialMaxStreamDataBidiLocal:  params.InitialMaxStreamDataBidiLocal,
+			InitialMaxStreamDataBidiRemote: params.InitialMaxStreamDataBidiRemote,
+			InitialMaxStreamDataUni:        params.InitialMaxStreamDataUni,
+			InitialMaxStreamsBidi:          int64(params.MaxBidiStreamNum),
+			InitialMaxStreamsUni:           int64(params.MaxUniStreamNum),
+			MaxDatagramFrameSize:           params.MaxDatagramFrameSize,
+			EnableResetStreamAt:            params.EnableResetStreamAt,
+			AddressDiscovery:               qlogAddressDiscovery(params.AddressDiscovery),
+		}
+		if params.HasInitialMaxPathID {
+			ev.InitialMaxPathID = &params.InitialMaxPathID
+		}
+		c.qlogger.RecordEvent(ev)
 	}
 
 	c.peerParams = params
@@ -3190,7 +3266,7 @@ func (c *Conn) restoreTransportParameters(params *wire.TransportParameters) {
 
 func (c *Conn) handleTransportParameters(params *wire.TransportParameters) error {
 	if c.qlogger != nil {
-		c.qlogTransportParameters(params, c.perspective.Opposite(), false)
+		c.qlogTransportParameters(params, c.perspective.Opposite())
 	}
 	if err := c.checkTransportParameters(params); err != nil {
 		return &qerr.TransportError{
@@ -3248,14 +3324,14 @@ func (c *Conn) checkTransportParameters(params *wire.TransportParameters) error 
 	if params.OriginalDestinationConnectionID != c.origDestConnID {
 		return fmt.Errorf("expected original_destination_connection_id to equal %s, is %s", c.origDestConnID, params.OriginalDestinationConnectionID)
 	}
-	if c.retrySrcConnID != nil { // a Retry was performed
-		if params.RetrySourceConnectionID == nil {
+	if c.retrySrcConnID.Valid() { // a Retry was performed
+		if !params.RetrySourceConnectionID.Valid() {
 			return errors.New("missing retry_source_connection_id")
 		}
-		if *params.RetrySourceConnectionID != *c.retrySrcConnID {
-			return fmt.Errorf("expected retry_source_connection_id to equal %s, is %s", c.retrySrcConnID, *params.RetrySourceConnectionID)
+		if params.RetrySourceConnectionID != c.retrySrcConnID {
+			return fmt.Errorf("expected retry_source_connection_id to equal %s, is %s", c.retrySrcConnID, params.RetrySourceConnectionID)
 		}
-	} else if params.RetrySourceConnectionID != nil {
+	} else if params.RetrySourceConnectionID.Valid() {
 		return errors.New("received retry_source_connection_id, although no Retry was performed")
 	}
 	// A server that uses a zero-length connection ID must not send a preferred address (section 18.2 of RFC 9000).
@@ -3362,7 +3438,8 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 					return err
 				}
 				c.logger.Debugf("sending path probe packet from %s", c.LocalAddr())
-				c.logShortHeaderPacket(probe, protocol.ECNNon, buf.Len())
+				h, _ := c.connIDGenerator.Handler((*packetHandlerMap)(tr))
+				c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, protocol.ECNNon, buf.Len(), false, 0, strconv.FormatInt(int64(h.id), 10))
 				c.registerPackedShortHeaderPacket(probe, protocol.ECNNon, now)
 				// Failing to send a probe packet (e.g. because the new network is unreachable)
 				// must not close the connection. The probe will be declared lost.
@@ -3403,6 +3480,9 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		packet, err := c.packer.PackCoalescedPacket(false, c.maxPacketSize(), now, c.version, 0)
 		if err != nil || packet == nil {
 			return err
+		}
+		if !c.sentFirstPacket && c.perspective == protocol.PerspectiveClient && c.qlogger != nil {
+			c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateAttempted})
 		}
 		c.sentFirstPacket = true
 		if err := c.sendPackedCoalescedPacket(packet, c.sentPacketHandler.ECNMode(packet.IsOnlyShortHeaderPacket()), now); err != nil {
@@ -3450,10 +3530,7 @@ func (c *Conn) sendPacketsWithoutGSO(now monotime.Time) error {
 			return nil
 		}
 		// Prioritize receiving of packets over sending out more packets.
-		c.receivedPacketMx.Lock()
-		hasPackets := !c.receivedPackets.Empty()
-		c.receivedPacketMx.Unlock()
-		if hasPackets {
+		if !c.receivedPackets.Empty() {
 			c.pacingDeadline = deadlineSendImmediately
 			return nil
 		}
@@ -3511,10 +3588,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 		}
 
 		// Prioritize receiving of packets over sending out more packets.
-		c.receivedPacketMx.Lock()
-		hasPackets := !c.receivedPackets.Empty()
-		c.receivedPacketMx.Unlock()
-		if hasPackets {
+		if !c.receivedPackets.Empty() {
 			c.pacingDeadline = deadlineSendImmediately
 			return nil
 		}
@@ -4070,7 +4144,7 @@ func (c *Conn) tryQueueingUndecryptablePacket(p receivedPacket, pt qlog.PacketTy
 					PacketType:   pt,
 					PacketNumber: protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: datagramPayloadChecksum,
 				Trigger:                 qlog.PacketDropDOSPrevention,
 			})
@@ -4085,7 +4159,7 @@ func (c *Conn) tryQueueingUndecryptablePacket(p receivedPacket, pt qlog.PacketTy
 				PacketType:   pt,
 				PacketNumber: protocol.InvalidPacketNumber,
 			},
-			Raw:                     qlog.RawInfo{Length: int(p.Size())},
+			Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 			DatagramPayloadChecksum: datagramPayloadChecksum,
 		})
 	}
@@ -4119,6 +4193,10 @@ func (c *Conn) onStreamCompleted(id protocol.StreamID) {
 		c.closeLocal(err)
 	}
 	c.framer.RemoveActiveStream(id)
+}
+
+func (c *Conn) onStreamCreditReleased(id protocol.StreamID) {
+	c.streamsMap.ReleaseStreamCredit(id)
 }
 
 func (c *Conn) updateStreamPriority(id protocol.StreamID) {
@@ -4241,15 +4319,9 @@ func (c *Conn) addPath(t *Transport) (*Path, error) {
 	}
 	return c.newMultipathPath(func() sendConn {
 		runner := (*packetHandlerMap)(t)
-		c.connIDGenerator.AddConnRunner(
-			runner,
-			connRunnerCallbacks{
-				AddConnectionID:    func(connID protocol.ConnectionID) { runner.Add(connID, c) },
-				RemoveConnectionID: runner.Remove,
-				ReplaceWithClosed:  runner.ReplaceWithClosed,
-			},
-		)
-		c.resetTokenRunners.AddRunner(runner, c)
+		// The connection ID determines the path of a packet. All packets are processed in the order they were received.
+		c.connIDGenerator.AddConnRunner(runner, c.receiver)
+		c.resetTokenRunners.AddRunner(runner, c.receiver)
 		return newSendConn(t.conn, remoteAddr, packetInfo{}, c.logger)
 	}), nil
 }
@@ -4268,17 +4340,15 @@ func (c *Conn) addSinglePath(t *Transport) (*Path, error) {
 	return c.getPathManager().NewPath(
 		t,
 		200*time.Millisecond, // initial RTT estimate
-		func() {
+		// Called on the run loop every time a PATH_CHALLENGE is sent on the Transport.
+		// The pathReceiver is ignored if the connection is already registered with the Transport.
+		func(id pathID) {
 			runner := (*packetHandlerMap)(t)
-			c.connIDGenerator.AddConnRunner(
-				runner,
-				connRunnerCallbacks{
-					AddConnectionID:    func(connID protocol.ConnectionID) { runner.Add(connID, c) },
-					RemoveConnectionID: runner.Remove,
-					ReplaceWithClosed:  runner.ReplaceWithClosed,
-				},
-			)
-			c.resetTokenRunners.AddRunner(runner, c)
+			r := &pathReceiver{Conn: c, id: id}
+			if c.connIDGenerator.AddConnRunner(runner, r) && c.qlogger != nil {
+				c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(id), 10), t.Conn.LocalAddr(), c.conn.RemoteAddr()))
+			}
+			c.resetTokenRunners.AddRunner(runner, r)
 		},
 	), nil
 }

@@ -285,7 +285,6 @@ func (h *sentPacketHandler) qlogRecoveryParametersSet(r *pathRecovery, initial b
 		return
 	}
 	ev := qlog.RecoveryParametersSet{
-		EncryptionLevel:         protocol.Encryption1RTT,
 		ReorderingThreshold:     packetThreshold,
 		PacketThresholdDisabled: r.packetThresholdDisabled,
 		TimeThreshold:           float64(8+r.timeThresholdEighths) / 8,
@@ -798,7 +797,7 @@ func (h *sentPacketHandler) SentPacket(
 }
 
 func (h *sentPacketHandler) qlogMetricsUpdated() {
-	var metricsUpdatedEvent qlog.MetricsUpdated
+	metricsUpdatedEvent := h.lastMetrics
 	var updated bool
 	if h.rttStats.HasMeasurement() {
 		if h.lastMetrics.MinRTT != h.rttStats.MinRTT() {
@@ -1359,15 +1358,15 @@ func (h *sentPacketHandler) setLossDetectionTimer(now monotime.Time) {
 	if !hasAlarm && !oldAlarm.Time.IsZero() {
 		h.logger.Debugf("Canceling loss detection timer.")
 		if h.qlogger != nil {
-			h.qlogger.RecordEvent(qlog.LossTimerUpdated{
-				Type: qlog.LossTimerUpdateTypeCancelled,
+			h.qlogger.RecordEvent(qlog.TimerUpdated{
+				Type: qlog.TimerEventTypeCancelled,
 			})
 		}
 	}
 
 	if h.qlogger != nil && hasAlarm && newAlarm != oldAlarm {
-		h.qlogger.RecordEvent(qlog.LossTimerUpdated{
-			Type:      qlog.LossTimerUpdateTypeSet,
+		h.qlogger.RecordEvent(qlog.TimerUpdated{
+			Type:      qlog.TimerEventTypeSet,
 			TimerType: newAlarm.TimerType,
 			EncLevel:  newAlarm.EncryptionLevel,
 			Time:      newAlarm.Time.ToTime(),
@@ -1588,8 +1587,9 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				}
 				if h.qlogger != nil {
 					h.qlogger.RecordEvent(qlog.PacketLost{
-						Header:  h.qlogPacketHeader(p, pn),
-						Trigger: qlog.PacketLossTimeThreshold,
+						Header:           h.qlogPacketHeader(p, pn),
+						IsMTUProbePacket: p.IsPathMTUProbePacket,
+						Trigger:          qlog.PacketLossTimeThreshold,
 					})
 				}
 			}
@@ -1601,8 +1601,9 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				}
 				if h.qlogger != nil {
 					h.qlogger.RecordEvent(qlog.PacketLost{
-						Header:  h.qlogPacketHeader(p, pn),
-						Trigger: qlog.PacketLossReorderingThreshold,
+						Header:           h.qlogPacketHeader(p, pn),
+						IsMTUProbePacket: p.IsPathMTUProbePacket,
+						Trigger:          qlog.PacketLossReorderingThreshold,
 					})
 				}
 			}
@@ -1716,8 +1717,8 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 			h.logger.Debugf("Loss detection alarm fired in loss timer mode. Loss time: %s", earliestLossTime)
 		}
 		if h.qlogger != nil {
-			h.qlogger.RecordEvent(qlog.LossTimerUpdated{
-				Type:      qlog.LossTimerUpdateTypeExpired,
+			h.qlogger.RecordEvent(qlog.TimerUpdated{
+				Type:      qlog.TimerEventTypeExpired,
 				TimerType: qlog.TimerTypeACK,
 				EncLevel:  encLevel,
 			})
@@ -1767,8 +1768,8 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		}
 	}
 	if h.qlogger != nil {
-		h.qlogger.RecordEvent(qlog.LossTimerUpdated{
-			Type:      qlog.LossTimerUpdateTypeExpired,
+		h.qlogger.RecordEvent(qlog.TimerUpdated{
+			Type:      qlog.TimerEventTypeExpired,
 			TimerType: qlog.TimerTypePTO,
 			EncLevel:  encLevel,
 		})
@@ -2091,7 +2092,10 @@ func (h *sentPacketHandler) DeclareOutstandingLost(pathID protocol.PathID, now m
 			h.logger.Debugf("\tlost packet %d (path %d potentially failed)", pn, pathID)
 		}
 		if h.qlogger != nil {
-			h.qlogger.RecordEvent(qlog.PacketLost{Header: h.qlogPacketHeader(p, pn)})
+			h.qlogger.RecordEvent(qlog.PacketLost{
+				Header:           h.qlogPacketHeader(p, pn),
+				IsMTUProbePacket: p.IsPathMTUProbePacket,
+			})
 		}
 		r.lostPackets.Add(pn, p.SendTime)
 		r.hist.DeclareLost(pn)
@@ -2265,8 +2269,8 @@ func (h *sentPacketHandler) ResetForRetry(now monotime.Time) {
 	if h.qlogger != nil {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: 0})
 		if !oldAlarm.Time.IsZero() {
-			h.qlogger.RecordEvent(qlog.LossTimerUpdated{
-				Type: qlog.LossTimerUpdateTypeCancelled,
+			h.qlogger.RecordEvent(qlog.TimerUpdated{
+				Type: qlog.TimerEventTypeCancelled,
 			})
 		}
 	}
@@ -2279,6 +2283,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 		return
 	}
 	h.rttStats.ResetForPathMigration()
+	h.lastMetrics = qlog.MetricsUpdated{}
 	h.appData.firstRTTSampleTime = 0
 	h.appData.resetReordering()
 	h.declareAllLostForMigration(&h.appData)
@@ -2335,6 +2340,8 @@ func (h *sentPacketHandler) MigratedPathForPath(pathID protocol.PathID, now mono
 	var qlogger qlogwriter.Recorder
 	if r == &h.appData {
 		qlogger = h.qlogger
+		// The metrics are only logged for path 0.
+		h.lastMetrics = qlog.MetricsUpdated{}
 	}
 	r.congestion = h.newPathCongestionController(r.id, r.rttStats, initialMaxDatagramSize, qlogger)
 	// The new path might not have the same ECN capability (section 9.2 of RFC 9000).

@@ -228,7 +228,7 @@ func (c *preferredAddrConn) capabilities() connCapabilities {
 // A preferredAddrPacketHandler passes the packets received by a Transport used for the preferred address
 // (see PreferredAddress) to a connection. The connection recognizes them by the preferred address in the packet info.
 type preferredAddrPacketHandler struct {
-	*Conn
+	*pathReceiver // of the Transport that the connection was accepted on
 
 	// the preferred addresses that the Transport receives packets for, invalid if it doesn't
 	ipv4, ipv6 netip.Addr
@@ -241,7 +241,7 @@ func (h *preferredAddrPacketHandler) handlePacket(p receivedPacket) {
 		ip = h.ipv6
 	}
 	p.info.addr = ip
-	h.Conn.handlePacket(p)
+	h.pathReceiver.handlePacket(p)
 }
 
 // preferredAddrServer is the state of a server connection that sent the preferred_address transport parameter.
@@ -331,15 +331,8 @@ func (c *Conn) maybeAdvertisePreferredAddress(params *wire.TransportParameters, 
 
 	for _, t := range conf.transports {
 		runner := (*packetHandlerMap)(t.tr)
-		h := &preferredAddrPacketHandler{Conn: c, ipv4: t.ipv4, ipv6: t.ipv6}
-		c.connIDGenerator.AddConnRunner(
-			runner,
-			connRunnerCallbacks{
-				AddConnectionID:    func(connID protocol.ConnectionID) { runner.Add(connID, h) },
-				RemoveConnectionID: runner.Remove,
-				ReplaceWithClosed:  runner.ReplaceWithClosed,
-			},
-		)
+		h := &preferredAddrPacketHandler{pathReceiver: c.receiver, ipv4: t.ipv4, ipv6: t.ipv6}
+		c.connIDGenerator.AddConnRunner(runner, h)
 		// A client that lost its state sends stateless resets to the address it sends to (section 10.3.1 of RFC 9000).
 		c.resetTokenRunners.AddRunner(runner, h)
 	}
@@ -487,6 +480,9 @@ func (c *Conn) startPreferredAddrValidation(now monotime.Time) {
 	m := c.prefAddrMigration
 	m.state = preferredAddrValidating
 	m.firstValidChallenge = len(m.challenges)
+	if c.qlogger != nil {
+		c.qlogTupleAssigned(preferredAddrTupleID, c.conn.LocalAddr(), m.addr)
+	}
 	m.nextProbe = now
 	pto := c.rttStats.PTO(true)
 	m.probeInterval = pto
@@ -548,7 +544,11 @@ func (c *Conn) sendPreferredAddrProbe(connID protocol.ConnectionID, frames []ack
 	if c.logger.Debug() {
 		c.logger.Debugf("Sending a path probe packet to the preferred address %s.", m.addr)
 	}
-	c.logShortHeaderPacket(probe, protocol.ECNNon, buf.Len())
+	var tupleID string
+	if m.validating() {
+		tupleID = preferredAddrTupleID
+	}
+	c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, protocol.ECNNon, buf.Len(), false, 0, tupleID)
 	c.registerPackedShortHeaderPacket(probe, protocol.ECNNon, now)
 	// Failing to send the packet (e.g. because the preferred address is unreachable)
 	// doesn't close the connection. The validation fails.
@@ -615,6 +615,8 @@ func (c *Conn) handlePreferredAddrPathResponse(f *wire.PathResponseFrame, now mo
 // With IETF Multipath QUIC, path 0 migrates (section 2.2 of draft-ietf-quic-multipath-21).
 func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 	m := c.prefAddrMigration
+	// c.conn is the sendConn of path 0
+	prevAddr := c.conn.RemoteAddr()
 	if c.mp != nil && c.mp.active {
 		if !c.preferredAddrPathUsable() {
 			c.preferredAddrValidationFailed()
@@ -622,7 +624,6 @@ func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 		}
 		path := c.mp.paths[0]
 		m.state = preferredAddrMigrated
-		prevAddr := c.pathSendConn(path).RemoteAddr()
 		c.peerConnIDs.UseConnIDForTuple(0, preferredAddrPathID, invalidPathID)
 		// Packets that the server sent from its original address might still arrive.
 		c.mp.allowServerAddr(0, prevAddr)
@@ -631,6 +632,9 @@ func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 		m.state = preferredAddrMigrated
 		c.connIDManager.UseConnIDForPath(preferredAddrPathID, invalidPathID)
 		c.conn.ChangeRemoteAddr(m.addr, packetInfo{})
+		if c.qlogger != nil {
+			c.qlogTupleAssigned("", c.conn.LocalAddr(), m.addr)
+		}
 		initialPacketSize := c.config.newPathPacketSize()
 		c.sentPacketHandler.MigratedPath(now, initialPacketSize)
 		c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -641,6 +645,10 @@ func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 			}
 		}
 		c.observedAddrPathSwitched(0, rfc9000ObservationTuple(c.conn.LocalAddr(), m.addr))
+	}
+	if c.qlogger != nil {
+		// packets sent by the server before it switched to the preferred address might still arrive
+		c.qlogTupleAssigned(originalAddrTupleID, c.conn.LocalAddr(), prevAddr)
 	}
 	c.migratedToPreferredAddr.Store(true)
 	if c.logger.Debug() {

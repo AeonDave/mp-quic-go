@@ -227,7 +227,7 @@ func TestAddAddressClientOpensPathToServerAddress(t *testing.T) {
 func newAddAddressTestConn(t *testing.T, pers protocol.Perspective) *mpPathTestConn {
 	t.Helper()
 	tc := newMPPathTestConn(t, pers, 2, 2)
-	c := tc.conn
+	c := tc.conn.Conn
 	c.advertisedAddAddress = true
 	c.maybeNegotiateAddressAdvertisement(&wire.TransportParameters{EnableAddAddress: true})
 	require.NotNil(t, c.addrAdv)
@@ -258,7 +258,7 @@ func TestAddAddressFrameHandling(t *testing.T) {
 	t.Run("not negotiated", func(t *testing.T) {
 		for _, pers := range []protocol.Perspective{protocol.PerspectiveClient, protocol.PerspectiveServer} {
 			tc := newIETFMultipathTestConnection(t, pers, 2, 2, true)
-			c := tc.conn
+			c := tc.conn.Conn
 			// we advertised the extension, but the peer didn't
 			c.advertisedAddAddress = true
 			c.maybeNegotiateAddressAdvertisement(&wire.TransportParameters{})
@@ -275,7 +275,7 @@ func TestAddAddressFrameHandling(t *testing.T) {
 	t.Run("without multipath", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		tc := newClientTestConnection(t, mockCtrl, &Config{EnableAddressAdvertisement: true}, false)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.False(t, c.advertisedAddAddress)
 		c.maybeNegotiateAddressAdvertisement(&wire.TransportParameters{EnableAddAddress: true})
 		require.Nil(t, c.addrAdv)
@@ -283,7 +283,7 @@ func TestAddAddressFrameHandling(t *testing.T) {
 
 	t.Run("negotiated", func(t *testing.T) {
 		tc := newAddAddressTestConn(t, protocol.PerspectiveServer)
-		c := tc.conn
+		c := tc.conn.Conn
 		for _, encLevel := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake, protocol.Encryption0RTT} {
 			err := handleTestFrame(t, c, f, encLevel)
 			require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: uint64(wire.FrameTypeAddAddress)}, "encryption level %s", encLevel)
@@ -297,9 +297,9 @@ func TestAddAddressFrameHandling(t *testing.T) {
 // AdvertiseAddress can only be used once the handshake completed, and rejects addresses the peer would ignore.
 func TestAddAddressAdvertiseAddress(t *testing.T) {
 	tc := newAddAddressTestConn(t, protocol.PerspectiveServer)
-	c := tc.conn
+	c := tc.conn.Conn
 	for c.framer.HasData() {
-		c.framer.Append(nil, nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
+		c.framer.AppendControlFrames(nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 	}
 	require.EqualError(t, c.AdvertiseAddress(netip.MustParseAddrPort("192.0.2.1:443")), "handshake not complete")
 	require.Nil(t, c.PeerAdvertisedAddresses())
@@ -335,7 +335,7 @@ func TestAddAddressAdvertiseAddress(t *testing.T) {
 // The peer's addresses are validated. Addresses that can't be used for a path are ignored.
 func TestAddAddressPeerAddressValidation(t *testing.T) {
 	tc := newAddAddressTestConn(t, protocol.PerspectiveServer)
-	c := tc.conn
+	c := tc.conn.Conn
 	ctrl := newAddressObserverController()
 	c.multipathController = ctrl
 	// the client's address is not a loopback address
@@ -384,7 +384,7 @@ func TestAddAddressPeerAddressValidation(t *testing.T) {
 func TestAddAddressClientOpensPaths(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newAddAddressTestConn(t, protocol.PerspectiveClient)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.config.MultipathAutoPaths = true
 		require.Equal(t, 3, c.config.MaxPaths)
 		for id := protocol.PathID(1); id <= 2; id++ {
@@ -453,7 +453,7 @@ func TestAddAddressClientOpensPaths(t *testing.T) {
 func TestAddAddressAutoAdvertise(t *testing.T) {
 	newTestConn := func(t *testing.T, pers protocol.Perspective, socketAddr net.Addr, autoAdvertise bool) *Conn {
 		tc := newAddAddressTestConn(t, pers)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.config.MultipathAutoAdvertise = autoAdvertise
 		c.config.MultipathAutoAddrs = []net.IP{
 			net.IPv4(192, 0, 2, 1),
@@ -469,7 +469,7 @@ func TestAddAddressAutoAdvertise(t *testing.T) {
 		conn.EXPECT().capabilities().Return(connCapabilities{}).AnyTimes()
 		c.conn = conn
 		for c.framer.HasData() {
-			c.framer.Append(nil, nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
+			c.framer.AppendControlFrames(nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 		}
 		return c
 	}

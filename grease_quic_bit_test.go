@@ -34,7 +34,7 @@ func TestConnectionGreaseQUICBitNegotiation(t *testing.T) {
 			if tc.local && tc.remote {
 				conn.packer.EXPECT().EnableQUICBitGreasing()
 			}
-			require.NoError(t, conn.conn.handleTransportParameters(&wire.TransportParameters{GreaseQUICBit: tc.remote}))
+			require.NoError(t, conn.conn.handleTransportParameters(&wire.TransportParameters{GreaseQUICBit: tc.remote, InitialSourceConnectionID: protocol.ZeroLengthConnectionID}))
 			require.True(t, mockCtrl.Satisfied())
 			cs := conn.conn.ConnectionState()
 			require.Equal(t, tc.local, cs.SupportsQUICBitGreasing.Local)
@@ -84,7 +84,7 @@ func TestConnectionStatelessResetGreasedQUICBit(t *testing.T) {
 				connectionOptUnpacker(unpacker),
 			)
 			token := protocol.StatelessResetToken{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
-			conn.connRunner.EXPECT().AddResetToken(token, conn.conn)
+			conn.connRunner.EXPECT().AddResetToken(token, &conn.conn.pathReceiver)
 			conn.conn.connIDManager.SetStatelessResetToken(token)
 			unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 				protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrDecryptionFailed,
@@ -98,7 +98,7 @@ func TestConnectionStatelessResetGreasedQUICBit(t *testing.T) {
 				data:       data,
 				buffer:     getPacketBuffer(),
 				rcvTime:    monotime.Now(),
-			}, false, 0)
+			}, false, 0, activePathID)
 			if tc.isStatelessReset {
 				require.ErrorIs(t, err, &StatelessResetError{})
 			} else {

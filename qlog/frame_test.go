@@ -8,6 +8,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlogwriter/jsontext"
 
 	"github.com/stretchr/testify/require"
@@ -185,7 +186,6 @@ func TestPathNewConnectionIDFrame(t *testing.T) {
 			"path_id": 2,
 			"sequence_number": 42,
 			"retire_prior_to": 24,
-			"length": 4,
 			"connection_id": "deadbeef",
 			"stateless_reset_token": "0102030405060708090a0b0c0d0e0f10"
 		}`,
@@ -278,6 +278,26 @@ func TestObservedAddressFrame(t *testing.T) {
 			"port": 443
 		}`,
 	)
+}
+
+func TestRedactedAddressFrames(t *testing.T) {
+	for _, tc := range []struct {
+		frame    any
+		expected string
+	}{
+		{
+			frame:    &AddAddressFrame{AddressID: 3, SequenceNumber: 1, IPVersion: 4, Address: []byte{192, 0, 2, 1}, Port: 4433},
+			expected: `{"frame_type": "add_address", "address_id": 3, "sequence_number": 1, "ip_version": 4, "ip": "***"}`,
+		},
+		{
+			frame:    &ObservedAddressFrame{SequenceNumber: 7, Address: netip.MustParseAddrPort("192.0.2.1:4433")},
+			expected: `{"frame_type": "observed_address", "sequence_number": 7, "ip": "***"}`,
+		},
+	} {
+		var buf bytes.Buffer
+		require.NoError(t, (Frame{Frame: tc.frame, RedactedAddress: new("***")}).Encode(jsontext.NewEncoder(&buf)))
+		require.JSONEq(t, tc.expected, buf.String())
+	}
 }
 
 func TestUnknownFrame(t *testing.T) {
@@ -378,7 +398,7 @@ func TestNewTokenFrame(t *testing.T) {
 		&NewTokenFrame{Token: []byte{0xde, 0xad, 0xbe, 0xef}},
 		`{
 			"frame_type": "new_token",
-			"token": {"data": "deadbeef"}
+			"token": {"raw": {"data": "deadbeef"}}
 		}`,
 	)
 }
@@ -513,7 +533,6 @@ func TestNewConnectionIDFrame(t *testing.T) {
 			"frame_type": "new_connection_id",
 			"sequence_number": 42,
 			"retire_prior_to": 24,
-			"length": 4,
 			"connection_id": "deadbeef",
 			"stateless_reset_token": "000102030405060708090a0b0c0d0e0f"
 		}`,
@@ -566,8 +585,8 @@ func TestConnectionCloseFrame(t *testing.T) {
 			expected: `{
 				"frame_type": "connection_close",
 				"error_space": "application",
+				"error": "unknown",
 				"error_code": 1337,
-				"raw_error_code": 1337,
 				"reason": "lorem ipsum"
 			}`,
 		},
@@ -581,8 +600,8 @@ func TestConnectionCloseFrame(t *testing.T) {
 			expected: `{
 				"frame_type": "connection_close",
 				"error_space": "application",
+				"error": "unknown",
 				"error_code": 0,
-				"raw_error_code": 0,
 				"reason": ""
 			}`,
 		},
@@ -596,8 +615,8 @@ func TestConnectionCloseFrame(t *testing.T) {
 			expected: `{
 				"frame_type": "connection_close",
 				"error_space": "application",
+				"error": "unknown",
 				"error_code": 62,
-				"raw_error_code": 62,
 				"reason": "lorem ipsum"
 			}`,
 		},
@@ -610,8 +629,8 @@ func TestConnectionCloseFrame(t *testing.T) {
 			expected: `{
 				"frame_type": "connection_close",
 				"error_space": "application",
+				"error": "unknown",
 				"error_code": 15989,
-				"raw_error_code": 15989,
 				"reason": ""
 			}`,
 		},
@@ -619,14 +638,71 @@ func TestConnectionCloseFrame(t *testing.T) {
 			name: "transport error code",
 			frame: &ConnectionCloseFrame{
 				ErrorCode:    uint64(qerr.FlowControlError),
+				FrameType:    0xa,
 				ReasonPhrase: "lorem ipsum",
 			},
 			expected: `{
 				"frame_type": "connection_close",
 				"error_space": "transport",
-				"error_code": "flow_control_error",
-				"raw_error_code": 3,
-				"reason": "lorem ipsum"
+				"error": "flow_control_error",
+				"reason": "lorem ipsum",
+				"trigger_frame_type": "stream"
+			}`,
+		},
+		{
+			name: "unknown transport error code",
+			frame: &ConnectionCloseFrame{
+				ErrorCode: 0x42,
+				FrameType: 0x42,
+			},
+			expected: `{
+				"frame_type": "connection_close",
+				"error_space": "transport",
+				"error": "unknown",
+				"error_code": 66,
+				"reason": "",
+				"trigger_frame_type": 66
+			}`,
+		},
+		{
+			name: "crypto error",
+			frame: &ConnectionCloseFrame{
+				ErrorCode: 0x12a,
+				FrameType: uint64(wire.FrameTypeCrypto),
+			},
+			expected: `{
+				"frame_type": "connection_close",
+				"error_space": "transport",
+				"error": "crypto_error_0x12a",
+				"reason": "",
+				"trigger_frame_type": "crypto"
+			}`,
+		},
+		{
+			name: "multipath frame type",
+			frame: &ConnectionCloseFrame{
+				ErrorCode: uint64(qerr.ProtocolViolation),
+				FrameType: uint64(wire.FrameTypePathAbandon),
+			},
+			expected: `{
+				"frame_type": "connection_close",
+				"error_space": "transport",
+				"error": "protocol_violation",
+				"reason": "",
+				"trigger_frame_type": "path_abandon"
+			}`,
+		},
+		{
+			name: "reason that is not UTF-8",
+			frame: &ConnectionCloseFrame{
+				ErrorCode:    uint64(qerr.ProtocolViolation),
+				ReasonPhrase: "foo\xffbar",
+			},
+			expected: `{
+				"frame_type": "connection_close",
+				"error_space": "transport",
+				"error": "protocol_violation",
+				"reason_bytes": "666f6fff626172"
 			}`,
 		},
 	}

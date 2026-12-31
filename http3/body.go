@@ -22,8 +22,8 @@ type Settingser interface {
 var errTooMuchData = errors.New("peer sent too much data")
 
 // errTooLittleData is returned when the stream ends before the length given by the Content-Length header field
-// (section 4.1.2 of RFC 9114).
-var errTooLittleData = errors.New("peer sent less data than indicated by the Content-Length")
+// (section 4.1.2 of RFC 9114). It is io.ErrUnexpectedEOF, the error returned by net/http in this case.
+var errTooLittleData = io.ErrUnexpectedEOF
 
 // The body is used in the requestBody (for a http.Request) and the responseBody (for a http.Response).
 type body struct {
@@ -32,6 +32,7 @@ type body struct {
 	remainingContentLength int64
 	violatedContentLength  bool
 	hasContentLength       bool
+	isResponse             bool
 }
 
 func newBody(str *Stream, contentLength int64) *body {
@@ -74,7 +75,9 @@ func (r *body) Read(b []byte) (int, error) {
 	}
 	// A message whose content is shorter than its Content-Length is malformed (section 4.1.2 of RFC 9114).
 	if err == io.EOF && r.hasContentLength && r.remainingContentLength > 0 {
-		if !r.violatedContentLength {
+		// A server may still send a response to a malformed request (e.g. a 400), so only a malformed response
+		// resets the stream. This matters if the client is still sending the request body.
+		if r.isResponse && !r.violatedContentLength {
 			r.str.CancelRead(quic.StreamErrorCode(ErrCodeMessageError))
 			r.str.CancelWrite(quic.StreamErrorCode(ErrCodeMessageError))
 			r.violatedContentLength = true
@@ -120,8 +123,10 @@ type hijackableBody struct {
 var _ io.ReadCloser = &hijackableBody{}
 
 func newResponseBody(str *Stream, contentLength int64, done chan<- struct{}) *hijackableBody {
+	b := newBody(str, contentLength)
+	b.isResponse = true
 	return &hijackableBody{
-		body:    *newBody(str, contentLength),
+		body:    *b,
 		reqDone: done,
 	}
 }

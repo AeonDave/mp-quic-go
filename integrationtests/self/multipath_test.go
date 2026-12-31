@@ -209,9 +209,6 @@ func (r *multipathRecorder) RecordEvent(ev qlogwriter.Event) {
 			r.keyUpdates++
 		}
 	case qlog.ParametersSet:
-		if ev.Restore {
-			return
-		}
 		if ev.Initiator == qlog.InitiatorLocal {
 			r.paramsSent = append(r.paramsSent, ev)
 		} else {
@@ -538,7 +535,7 @@ func requireSinglePath(t *testing.T, r *events.Recorder, advertised bool) {
 		case qlog.PacketReceived:
 			hdr, frames = ev.Header, ev.Frames
 		case qlog.ParametersSet:
-			if ev.Initiator == qlog.InitiatorLocal && !ev.Restore {
+			if ev.Initiator == qlog.InitiatorLocal {
 				paramsSent++
 				if advertised {
 					require.NotNil(t, ev.InitialMaxPathID)

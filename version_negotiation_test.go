@@ -104,7 +104,7 @@ func TestConnectionClientSwitchesVersion(t *testing.T) {
 	// An Initial packet that can't be decrypted doesn't switch the version.
 	p := composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version2, serverConnID, tc.srcConnID, 0)
 	p.data[len(p.data)-1] ^= 0xff
-	wasProcessed, err := tc.conn.handleOnePacket(p, 0)
+	wasProcessed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Equal(t, protocol.Version1, tc.conn.version)
@@ -113,7 +113,7 @@ func TestConnectionClientSwitchesVersion(t *testing.T) {
 
 	// The first Initial packet using version 2 switches the version.
 	p = composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version2, serverConnID, tc.srcConnID, 0)
-	wasProcessed, err = tc.conn.handleOnePacket(p, 0)
+	wasProcessed, err = tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 	require.Equal(t, protocol.Version2, tc.conn.version)
@@ -136,18 +136,18 @@ func TestConnectionClientSwitchesVersion(t *testing.T) {
 
 	// Initial packets using version 2 are now processed with the new keys...
 	p = composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version2, serverConnID, tc.srcConnID, 1)
-	wasProcessed, err = tc.conn.handleOnePacket(p, 0)
+	wasProcessed, err = tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 	// ... and packets using version 1 are dropped.
 	p = composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version1, serverConnID, tc.srcConnID, 2)
-	wasProcessed, err = tc.conn.handleOnePacket(p, 0)
+	wasProcessed, err = tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.PacketDropped{
-				Raw:     qlog.RawInfo{Length: len(p.data)},
+				Raw:     qlog.RawInfo{Length: len(p.data), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedVersion,
 			},
 		},
@@ -163,12 +163,12 @@ func TestConnectionClientDropsOtherVersions(t *testing.T) {
 		tc := newClientTestConnection(t, nil, &Config{Versions: []protocol.Version{protocol.Version1}}, false, connectionOptTracer(&eventRecorder))
 		require.Empty(t, tc.conn.compatibleVersions)
 		p := composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version2, serverConnID, tc.srcConnID, 0)
-		wasProcessed, err := tc.conn.handleOnePacket(p, 0)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t, protocol.Version1, tc.conn.version)
 		require.Equal(t,
-			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: len(p.data)}, Trigger: qlog.PacketDropUnexpectedVersion}},
+			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: len(p.data), PayloadLength: qlog.OmitLength}, Trigger: qlog.PacketDropUnexpectedVersion}},
 			eventRecorder.Events(qlog.PacketDropped{}),
 		)
 	})
@@ -180,7 +180,7 @@ func TestConnectionClientDropsOtherVersions(t *testing.T) {
 		require.NoError(t, tc.conn.handleCryptoFrame(&wire.CryptoFrame{}, protocol.EncryptionInitial, monotime.Now()))
 		require.True(t, tc.conn.knowsNegotiatedVersion)
 		p := composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version2, serverConnID, tc.srcConnID, 0)
-		wasProcessed, err := tc.conn.handleOnePacket(p, 0)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t, protocol.Version1, tc.conn.version)
@@ -204,11 +204,11 @@ func TestConnectionClientDropsOtherVersions(t *testing.T) {
 		}).Append(nil, protocol.Version2)
 		require.NoError(t, err)
 		b = append(b, make([]byte, 98)...)
-		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer(), rcvTime: monotime.Now()}, 0)
+		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer(), rcvTime: monotime.Now()}, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
-			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: len(b)}, Trigger: qlog.PacketDropUnexpectedVersion}},
+			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: len(b), PayloadLength: qlog.OmitLength}, Trigger: qlog.PacketDropUnexpectedVersion}},
 			eventRecorder.Events(qlog.PacketDropped{}),
 		)
 	})
@@ -227,12 +227,12 @@ func TestConnectionClientDropsOtherVersions(t *testing.T) {
 		require.NoError(t, err)
 		tag := handshake.GetRetryIntegrityTag(b, tc.destConnID, protocol.Version2)
 		b = append(b, tag[:]...)
-		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer(), rcvTime: monotime.Now()}, 0)
+		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer(), rcvTime: monotime.Now()}, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.False(t, tc.conn.receivedRetry)
 		require.Equal(t,
-			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: len(b)}, Trigger: qlog.PacketDropUnexpectedVersion}},
+			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: len(b), PayloadLength: qlog.OmitLength}, Trigger: qlog.PacketDropUnexpectedVersion}},
 			eventRecorder.Events(qlog.PacketDropped{}),
 		)
 	})
@@ -316,7 +316,7 @@ func TestConnectionServerVersionNegotiated(t *testing.T) {
 			)
 		}
 		eventRecorder.Clear()
-		_, err := tc.conn.handleOnePacket(longHeaderPacket(p.typ, p.version), 0)
+		_, err := tc.conn.handleOnePacket(longHeaderPacket(p.typ, p.version), 0, activePathID)
 		require.NoError(t, err)
 		require.True(t, mockCtrl.Satisfied())
 		drops := eventRecorder.Events(qlog.PacketDropped{})
@@ -386,7 +386,7 @@ func TestConnectionClientTokenStoreKeys(t *testing.T) {
 	// after switching to version 2, tokens are stored for version 2
 	serverConnID := protocol.ParseConnectionID([]byte{0xde, 0xca, 0xfb, 0xad})
 	p := composeInitialPacket(t, protocol.PerspectiveServer, tc.destConnID, protocol.Version2, serverConnID, tc.srcConnID, 0)
-	wasProcessed, err := tc.conn.handleOnePacket(p, 0)
+	wasProcessed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 	require.NoError(t, tc.conn.handleNewTokenFrame(&wire.NewTokenFrame{Token: []byte("bar")}))

@@ -60,6 +60,46 @@ func TestTupleManagerTuples(t *testing.T) {
 	require.False(t, ok)
 }
 
+// TupleID returns the ID that HandlePacketOnTuple assigns to a new 4-tuple.
+func TestTupleManagerTupleID(t *testing.T) {
+	var haveConnID bool
+	m := newTupleManager(
+		func(id pathID) (protocol.ConnectionID, bool) {
+			return protocol.ParseConnectionID([]byte{byte(id)}), haveConnID
+		},
+		func(pathID) {},
+		func() time.Duration { return time.Second },
+		utils.DefaultLogger,
+	)
+	addr1 := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
+	addr2 := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1001}
+	local1 := netip.MustParseAddr("10.0.0.1")
+	local2 := netip.MustParseAddr("10.0.0.2")
+	check := func(addr net.Addr, local netip.Addr, expected pathID, expectedNew bool) {
+		t.Helper()
+		id, isNew := m.TupleID(addr, local)
+		require.Equal(t, expected, id)
+		require.Equal(t, expectedNew, isNew)
+	}
+
+	// no state is created for the 4-tuple as long as no connection ID is available
+	check(addr1, local1, 0, true)
+	m.HandlePacketOnTuple(addr1, packetInfo{addr: local1}, monotime.Now(), nil, true)
+	check(addr1, local1, 0, false)
+	check(addr1, local2, 0, true)
+	check(addr2, local2, 0, true)
+	haveConnID = true
+	m.HandlePacketOnTuple(addr2, packetInfo{addr: local2}, monotime.Now(), nil, true)
+	check(addr2, local2, 0, false)
+	check(addr1, local1, 1, true)
+	check(addr2, local2, 0, false)
+	check(addr1, local1, 1, false)
+	// the previous 4-tuple takes the next ID
+	require.Equal(t, pathID(1), m.AddPreviousTuple(addr2, packetInfo{addr: local1}, monotime.Now()))
+	check(addr2, local1, 1, false)
+	check(addr1, local1, 2, true)
+}
+
 // If the PATH_CHALLENGE wasn't sent in a datagram of at least 1200 bytes, the PATH_RESPONSE only validates
 // the peer's address. A second PATH_CHALLENGE validates the path MTU (section 8.2.1 of RFC 9000).
 func TestTupleManagerChallengeNotExpanded(t *testing.T) {

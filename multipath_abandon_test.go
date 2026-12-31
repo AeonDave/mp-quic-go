@@ -22,7 +22,7 @@ import (
 // acceptServerPath makes the client open a path, and validates it (server only).
 func (tc *mpPathTestConn) acceptServerPath(t *testing.T, id protocol.PathID, clientAddr net.Addr) *MockSendConn {
 	t.Helper()
-	c := tc.conn
+	c := tc.conn.Conn
 	require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(id, 0)))
 	pathConn := newMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{})
 	tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
@@ -94,7 +94,7 @@ func requireConnIDsRegistered(t *testing.T, c *Conn, pathID protocol.PathID, con
 func TestMultipathAbandonedPathRetention(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 2, 2)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		p := tc.newTestPath(pathConn)
@@ -149,7 +149,7 @@ func TestMultipathAbandonedPathRetention(t *testing.T) {
 		require.Empty(t, multipathFramesOfType[*wire.MaxPathIDFrame](queuedFrames(c)))
 		require.Zero(t, c.mp.nextTimeout())
 		// packets received on the path are dropped
-		processed, err = c.handleOnePacket(getShortHeaderPacket(t, tc.remoteAddr, path1ConnID, 2, make([]byte, 100)), 0)
+		processed, err = c.handleOnePacket(getShortHeaderPacket(t, tc.remoteAddr, path1ConnID, 2, make([]byte, 100)), 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, processed)
 		// frames for the path are ignored
@@ -217,7 +217,7 @@ func TestMultipathAbandonedPathRetention(t *testing.T) {
 func TestMultipathPeerAbandonsPathRetention(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 2, 2)
-		c := tc.conn
+		c := tc.conn.Conn
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		tc.acceptServerPath(t, 1, clientAddr)
 		path1ConnIDs := tc.issuedConnIDsForPath(1)
@@ -245,7 +245,7 @@ func TestMultipathPeerAbandonsPathRetention(t *testing.T) {
 		// packets on the closed path don't create a new path
 		_, ok := c.connIDGenerator.PathForConnID(path1ConnIDs[0])
 		require.False(t, ok)
-		processed, err := c.handleOnePacket(getShortHeaderPacket(t, clientAddr, path1ConnIDs[0], 3, make([]byte, 100)), 0)
+		processed, err := c.handleOnePacket(getShortHeaderPacket(t, clientAddr, path1ConnIDs[0], 3, make([]byte, 100)), 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, processed)
 	})
@@ -256,7 +256,7 @@ func TestMultipathPeerAbandonsPathRetention(t *testing.T) {
 func TestMultipathPeerAbandonsUnusedPathRetention(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 2, 2)
-		c := tc.conn
+		c := tc.conn.Conn
 		path2ConnIDs := tc.issuedConnIDsForPath(2)
 		queuedFrames(c)
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 2}, protocol.Encryption1RTT))
@@ -285,7 +285,7 @@ func TestMultipathPeerAbandonsUnusedPathRetention(t *testing.T) {
 func TestMultipathMaxPathIDRetransmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		queuedFrames(c)
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 2}, protocol.Encryption1RTT))
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 3}, protocol.Encryption1RTT))
@@ -315,7 +315,7 @@ func TestMultipathMaxPathIDRetransmission(t *testing.T) {
 func TestMultipathOpenPathWhileClosingPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 1, 1)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		p := tc.newTestPath(pathConn)
@@ -354,7 +354,7 @@ func TestMultipathOpenPathWhileClosingPath(t *testing.T) {
 func TestMultipathOpenPathWhileClosingPathZombie(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 1, 1)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		p := tc.newTestPath(pathConn)
@@ -379,7 +379,7 @@ func TestMultipathOpenPathWhileClosingPathZombie(t *testing.T) {
 func TestMultipathPrimaryPathAfterAbandoningPath0(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		path0Addr := c.RemoteAddr()
 		require.Equal(t, tc.remoteAddr, path0Addr)
 		clientAddr1 := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
@@ -434,7 +434,7 @@ func TestMultipathPrimaryPathAfterAbandoningPath0(t *testing.T) {
 func TestMultipathConnectionCloseWithoutUsablePath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.markPathAbandoned(c.mp.paths[0], monotime.Now(), nil)
 		_, err := c.sendConnectionClose(&qerr.ApplicationError{})
 		require.EqualError(t, err, "no path to send the CONNECTION_CLOSE on")
@@ -447,7 +447,7 @@ func TestMultipathConnectionCloseWithoutUsablePath(t *testing.T) {
 func TestMultipathConnectionClosePacketsForEveryPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.sentFirstPacket = true
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
@@ -501,7 +501,7 @@ func TestMultipathConnectionClosePacketsForEveryPath(t *testing.T) {
 func TestMultipathClosePath0(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		closePath := func(id protocol.PathID) error {
 			errChan := make(chan error, 1)
 			go func() { errChan <- c.closeMultipathPath(id) }()

@@ -1023,19 +1023,19 @@ func TestSentPacketHandlerMultipathQlog(t *testing.T) {
 	require.Equal(t, uint32(1), sph.paths[1].ptoCount)
 	require.Equal(t,
 		[]qlogwriter.Event{
-			qlog.LossTimerUpdated{
-				Type:      qlog.LossTimerUpdateTypeExpired,
+			qlog.TimerUpdated{
+				Type:      qlog.TimerEventTypeExpired,
 				TimerType: qlog.TimerTypePTO,
 				EncLevel:  protocol.Encryption1RTT,
 			},
-			qlog.LossTimerUpdated{
-				Type:      qlog.LossTimerUpdateTypeSet,
+			qlog.TimerUpdated{
+				Type:      qlog.TimerEventTypeSet,
 				TimerType: qlog.TimerTypePTO,
 				EncLevel:  protocol.Encryption1RTT,
 				Time:      now.Add(2 * sph.paths[1].rttStats.PTO(true)).ToTime(),
 			},
 		},
-		eventRecorder.Events(qlog.PTOCountUpdated{}, qlog.LossTimerUpdated{}),
+		eventRecorder.Events(qlog.PTOCountUpdated{}, qlog.TimerUpdated{}),
 	)
 	// the PTO count of path 1 is reset by an ACK for the probe packets
 	require.True(t, sph.QueueProbePacketForPath(1))
@@ -1056,20 +1056,20 @@ func TestSentPacketHandlerMultipathQlog(t *testing.T) {
 	require.NoError(t, sph.OnLossDetectionTimeout(pto0))
 	require.Equal(t,
 		[]qlogwriter.Event{
-			qlog.LossTimerUpdated{
-				Type:      qlog.LossTimerUpdateTypeExpired,
+			qlog.TimerUpdated{
+				Type:      qlog.TimerEventTypeExpired,
 				TimerType: qlog.TimerTypePTO,
 				EncLevel:  protocol.Encryption1RTT,
 			},
 			qlog.PTOCountUpdated{PTOCount: 1},
-			qlog.LossTimerUpdated{
-				Type:      qlog.LossTimerUpdateTypeSet,
+			qlog.TimerUpdated{
+				Type:      qlog.TimerEventTypeSet,
 				TimerType: qlog.TimerTypePTO,
 				EncLevel:  protocol.Encryption1RTT,
 				Time:      now.Add(2 * sph.rttStats.PTO(true)).ToTime(),
 			},
 		},
-		eventRecorder.Events(qlog.PTOCountUpdated{}, qlog.LossTimerUpdated{}),
+		eventRecorder.Events(qlog.PTOCountUpdated{}, qlog.TimerUpdated{}),
 	)
 	eventRecorder.Clear()
 	_, err = sph.ReceivedAck(pathAck(0, pn0), protocol.Encryption1RTT, pto0.Add(10*time.Millisecond))

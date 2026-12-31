@@ -133,6 +133,7 @@ func newPathManager(
 
 // Returns a path challenge frame if one should be sent.
 // May return nil.
+// The path is created if GetOrCreatePath was not called for it before.
 func (pm *pathManager) HandlePacket(
 	remoteAddr net.Addr,
 	t monotime.Time,
@@ -156,59 +157,37 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 	pathChallenge *wire.PathChallengeFrame, // may be nil if the packet didn't contain a PATH_CHALLENGE
 	isNonProbing bool,
 ) (_ protocol.ConnectionID, _ []ackhandler.Frame, shouldSwitch bool) {
-	var p *path
-	var retryChallenge bool
-	for i, path := range pm.paths {
-		if addrsEqual(path.addr, remoteAddr) && path.local == local {
-			p = path
-			p.lastPacketTime = t
-			if isNonProbing {
-				path.rcvdNonProbing = true
-			}
-			if pm.logger.Debug() {
-				pm.logger.Debugf("received packet for path %s that was already probed, validated: %t", remoteAddr, path.validated)
-			}
-			shouldSwitch = path.validated && path.rcvdNonProbing
-			if i != len(pm.paths)-1 {
-				// move the path to the end of the list
-				pm.paths = slices.Delete(pm.paths, i, i+1)
-				pm.paths = append(pm.paths, p)
-			}
-			// Nothing to send:
-			// * the packet didn't contain a PATH_CHALLENGE, and
-			// * the path does not need a probe (already validated, or still inside the backoff).
-			// A PATH_CHALLENGE that is due is sent by PopDueChallenge.
-			retryChallenge = !path.validated && !path.challengeDue && path.challenges.retryDue(t)
-			if pathChallenge == nil && !retryChallenge {
-				return protocol.ConnectionID{}, nil, shouldSwitch
-			}
-			break
-		}
+	id, _, ok := pm.GetOrCreatePathOnLocalAddr(remoteAddr, local, info, t)
+	if !ok {
+		return protocol.ConnectionID{}, nil, false
+	}
+	idx := slices.IndexFunc(pm.paths, func(p *path) bool { return p.id == id })
+	p := pm.paths[idx]
+	p.lastPacketTime = t
+	if isNonProbing {
+		p.rcvdNonProbing = true
+	}
+	if pm.logger.Debug() {
+		pm.logger.Debugf("received packet for path %s, validated: %t", remoteAddr, p.validated)
+	}
+	shouldSwitch = p.validated && p.rcvdNonProbing
+	if idx != len(pm.paths)-1 {
+		// move the path to the end of the list
+		pm.paths = slices.Delete(pm.paths, idx, idx+1)
+		pm.paths = append(pm.paths, p)
+	}
+	// Nothing to send:
+	// * the packet didn't contain a PATH_CHALLENGE, and
+	// * the path does not need a probe (already validated, or still inside the backoff).
+	// A PATH_CHALLENGE that is due is sent by PopDueChallenge.
+	isFirstChallenge := len(p.challenges.sent) == 0
+	sendChallenge := !p.validated && !p.challengeDue && (isFirstChallenge || p.challenges.retryDue(t))
+	if pathChallenge == nil && !sendChallenge {
+		return protocol.ConnectionID{}, nil, shouldSwitch
 	}
 
-	// A PATH_CHALLENGE received on a known path is always answered (section 8.2.2 of RFC 9000).
-	// The path already uses a connection ID, so the limit only applies to previously unseen paths.
-	if p == nil && len(pm.paths) >= maxPaths {
-		// ignore it if the oldest path received a packet within pathTimeout
-		if pm.paths[0].lastPacketTime.Add(pathTimeout).After(t) {
-			if pm.logger.Debug() {
-				pm.logger.Debugf("received packet for previously unseen path %s, but already have %d paths", remoteAddr, len(pm.paths))
-			}
-			return protocol.ConnectionID{}, nil, shouldSwitch
-		}
-		// evict the oldest path, if the last packet was received more than pathTimeout ago
-		pm.retireConnID(pm.paths[0].id)
-		pm.paths = pm.paths[1:]
-	}
-
-	var pathID pathID
-	if p != nil {
-		pathID = p.id
-	} else {
-		pathID = pm.nextPathID
-	}
-
-	connID, ok := pm.getConnID(pathID)
+	// If no connection ID is available, the next packet received on the path triggers the PATH_CHALLENGE.
+	connID, ok := pm.getConnID(p.id)
 	if !ok {
 		pm.logger.Debugf("skipping validation of new path %s since no connection ID is available", remoteAddr)
 		return protocol.ConnectionID{}, nil, shouldSwitch
@@ -216,18 +195,8 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 
 	frames := make([]ackhandler.Frame, 0, 2)
 	// Probe an unvalidated path with a new PATH_CHALLENGE, see pathChallenges.
-	if p == nil || retryChallenge {
-		if p == nil {
-			p = &path{
-				id:             pm.nextPathID,
-				addr:           remoteAddr,
-				local:          local,
-				info:           info,
-				lastPacketTime: t,
-				rcvdNonProbing: isNonProbing,
-			}
-			pm.nextPathID++
-			pm.paths = append(pm.paths, p)
+	if sendChallenge {
+		if isFirstChallenge {
 			pm.logger.Debugf("enqueueing PATH_CHALLENGE for new path %s", remoteAddr)
 		} else {
 			pm.logger.Debugf("enqueueing another PATH_CHALLENGE for path %s", remoteAddr)
@@ -244,6 +213,60 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 		})
 	}
 	return connID, frames, shouldSwitch
+}
+
+// GetOrCreatePath returns the ID of the path for the remote address, creating the path if necessary.
+// It returns false if the path limit is reached.
+func (pm *pathManager) GetOrCreatePath(remoteAddr net.Addr, t monotime.Time) (_ pathID, isNew, ok bool) {
+	return pm.GetOrCreatePathOnLocalAddr(remoteAddr, netip.Addr{}, packetInfo{}, t)
+}
+
+// GetOrCreatePathOnLocalAddr is GetOrCreatePath for a server that distinguishes local addresses,
+// see HandlePacketOnLocalAddr.
+func (pm *pathManager) GetOrCreatePathOnLocalAddr(
+	remoteAddr net.Addr,
+	local netip.Addr,
+	info packetInfo,
+	t monotime.Time,
+) (_ pathID, isNew, ok bool) {
+	if id, ok := pm.PathID(remoteAddr, local); ok {
+		return id, false, true
+	}
+
+	// new path while already at maxPaths
+	if len(pm.paths) >= maxPaths {
+		// ignore it if the oldest path received a packet within pathTimeout
+		if pm.paths[0].lastPacketTime.Add(pathTimeout).After(t) {
+			if pm.logger.Debug() {
+				pm.logger.Debugf("received packet for previously unseen path %s, but already have %d paths", remoteAddr, len(pm.paths))
+			}
+			return invalidPathID, false, false
+		}
+		// evict the oldest path, if the last packet was received more than pathTimeout ago
+		pm.retireConnID(pm.paths[0].id)
+		pm.paths = pm.paths[1:]
+	}
+
+	p := &path{
+		id:             pm.nextPathID,
+		addr:           remoteAddr,
+		local:          local,
+		info:           info,
+		lastPacketTime: t,
+	}
+	pm.nextPathID++
+	pm.paths = append(pm.paths, p)
+	return p.id, true, true
+}
+
+// PathID returns the ID of an existing path, see HandlePacketOnLocalAddr.
+func (pm *pathManager) PathID(remoteAddr net.Addr, local netip.Addr) (_ pathID, ok bool) {
+	for _, p := range pm.paths {
+		if addrsEqual(p.addr, remoteAddr) && p.local == local {
+			return p.id, true
+		}
+	}
+	return invalidPathID, false
 }
 
 func (pm *pathManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {

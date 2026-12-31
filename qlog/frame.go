@@ -2,6 +2,7 @@ package qlog
 
 import (
 	"encoding/hex"
+	"unicode/utf8"
 
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlogwriter/jsontext"
@@ -9,6 +10,9 @@ import (
 
 type Frame struct {
 	Frame any
+
+	// A non-nil redacted value replaces the IP and port of an ADD_ADDRESS or OBSERVED_ADDRESS frame in qlog output.
+	RedactedAddress *string
 }
 
 type frames []Frame
@@ -172,9 +176,9 @@ func (f Frame) Encode(enc *jsontext.Encoder) error {
 	case *PathCIDsBlockedFrame:
 		return encodePathCIDsBlockedFrame(enc, frame)
 	case *AddAddressFrame:
-		return encodeAddAddressFrame(enc, frame)
+		return encodeAddAddressFrame(enc, frame, f.RedactedAddress)
 	case *ObservedAddressFrame:
-		return encodeObservedAddressFrame(enc, frame)
+		return encodeObservedAddressFrame(enc, frame, f.RedactedAddress)
 	case *UnknownFrame:
 		return encodeUnknownFrame(enc, frame)
 	default:
@@ -414,10 +418,8 @@ func encodeNewConnectionIDFrame(enc *jsontext.Encoder, f *NewConnectionIDFrame) 
 	h.WriteToken(jsontext.Uint(f.SequenceNumber))
 	h.WriteToken(jsontext.String("retire_prior_to"))
 	h.WriteToken(jsontext.Uint(f.RetirePriorTo))
-	h.WriteToken(jsontext.String("length"))
-	h.WriteToken(jsontext.Int(int64(f.ConnectionID.Len())))
 	h.WriteToken(jsontext.String("connection_id"))
-	h.WriteToken(jsontext.String(f.ConnectionID.String()))
+	h.WriteToken(jsontext.String(hex.EncodeToString(f.ConnectionID.Bytes())))
 	h.WriteToken(jsontext.String("stateless_reset_token"))
 	h.WriteToken(jsontext.String(hex.EncodeToString(f.StatelessResetToken[:])))
 	h.WriteToken(jsontext.EndObject)
@@ -474,19 +476,108 @@ func encodeConnectionCloseFrame(enc *jsontext.Encoder, f *ConnectionCloseFrame) 
 	if !f.IsApplicationError {
 		errName = transportError(f.ErrorCode).String()
 	}
-	if len(errName) > 0 {
-		h.WriteToken(jsontext.String("error_code"))
+	h.WriteToken(jsontext.String("error"))
+	if errName != "" {
 		h.WriteToken(jsontext.String(errName))
 	} else {
+		h.WriteToken(jsontext.String("unknown"))
 		h.WriteToken(jsontext.String("error_code"))
 		h.WriteToken(jsontext.Uint(f.ErrorCode))
 	}
-	h.WriteToken(jsontext.String("raw_error_code"))
-	h.WriteToken(jsontext.Uint(f.ErrorCode))
-	h.WriteToken(jsontext.String("reason"))
-	h.WriteToken(jsontext.String(f.ReasonPhrase))
+	if utf8.ValidString(f.ReasonPhrase) {
+		h.WriteToken(jsontext.String("reason"))
+		h.WriteToken(jsontext.String(f.ReasonPhrase))
+	} else {
+		h.WriteToken(jsontext.String("reason_bytes"))
+		h.WriteToken(jsontext.String(hex.EncodeToString([]byte(f.ReasonPhrase))))
+	}
+	// A frame type of 0 means that the frame type is unknown.
+	if !f.IsApplicationError && f.FrameType != 0 {
+		h.WriteToken(jsontext.String("trigger_frame_type"))
+		if name := frameTypeName(wire.FrameType(f.FrameType)); name != "" {
+			h.WriteToken(jsontext.String(name))
+		} else {
+			h.WriteToken(jsontext.Uint(f.FrameType))
+		}
+	}
 	h.WriteToken(jsontext.EndObject)
 	return h.err
+}
+
+func frameTypeName(t wire.FrameType) string {
+	if t.IsStreamFrameType() {
+		return "stream"
+	}
+	switch t {
+	case wire.FrameTypePing:
+		return "ping"
+	case wire.FrameTypeAck, wire.FrameTypeAckECN:
+		return "ack"
+	case wire.FrameTypeResetStream:
+		return "reset_stream"
+	case wire.FrameTypeStopSending:
+		return "stop_sending"
+	case wire.FrameTypeCrypto:
+		return "crypto"
+	case wire.FrameTypeNewToken:
+		return "new_token"
+	case wire.FrameTypeMaxData:
+		return "max_data"
+	case wire.FrameTypeMaxStreamData:
+		return "max_stream_data"
+	case wire.FrameTypeBidiMaxStreams, wire.FrameTypeUniMaxStreams:
+		return "max_streams"
+	case wire.FrameTypeDataBlocked:
+		return "data_blocked"
+	case wire.FrameTypeStreamDataBlocked:
+		return "stream_data_blocked"
+	case wire.FrameTypeBidiStreamBlocked, wire.FrameTypeUniStreamBlocked:
+		return "streams_blocked"
+	case wire.FrameTypeNewConnectionID:
+		return "new_connection_id"
+	case wire.FrameTypeRetireConnectionID:
+		return "retire_connection_id"
+	case wire.FrameTypePathChallenge:
+		return "path_challenge"
+	case wire.FrameTypePathResponse:
+		return "path_response"
+	case wire.FrameTypeConnectionClose, wire.FrameTypeApplicationClose:
+		return "connection_close"
+	case wire.FrameTypeHandshakeDone:
+		return "handshake_done"
+	case wire.FrameTypeResetStreamAt:
+		return "reset_stream_at"
+	case wire.FrameTypeAckFrequency:
+		return "ack_frequency"
+	case wire.FrameTypeImmediateAck:
+		return "immediate_ack"
+	case wire.FrameTypeDatagramNoLength, wire.FrameTypeDatagramWithLength:
+		return "datagram"
+	case wire.FrameTypePathAck, wire.FrameTypePathAckECN:
+		return "path_ack"
+	case wire.FrameTypePathAbandon:
+		return "path_abandon"
+	case wire.FrameTypePathStatusBackup:
+		return "path_status_backup"
+	case wire.FrameTypePathStatusAvailable:
+		return "path_status_available"
+	case wire.FrameTypePathNewConnectionID:
+		return "path_new_connection_id"
+	case wire.FrameTypePathRetireConnectionID:
+		return "path_retire_connection_id"
+	case wire.FrameTypeMaxPathID:
+		return "max_path_id"
+	case wire.FrameTypePathsBlocked:
+		return "paths_blocked"
+	case wire.FrameTypePathCIDsBlocked:
+		return "path_cids_blocked"
+	case wire.FrameTypeAddAddress:
+		return "add_address"
+	case wire.FrameTypeObservedAddressIPv4, wire.FrameTypeObservedAddressIPv6:
+		return "observed_address"
+	default:
+		return ""
+	}
 }
 
 func encodeHandshakeDoneFrame(enc *jsontext.Encoder, _ *HandshakeDoneFrame) error {
@@ -582,10 +673,8 @@ func encodePathNewConnectionIDFrame(enc *jsontext.Encoder, f *PathNewConnectionI
 	h.WriteToken(jsontext.Uint(f.SequenceNumber))
 	h.WriteToken(jsontext.String("retire_prior_to"))
 	h.WriteToken(jsontext.Uint(f.RetirePriorTo))
-	h.WriteToken(jsontext.String("length"))
-	h.WriteToken(jsontext.Int(int64(f.ConnectionID.Len())))
 	h.WriteToken(jsontext.String("connection_id"))
-	h.WriteToken(jsontext.String(f.ConnectionID.String()))
+	h.WriteToken(jsontext.String(hex.EncodeToString(f.ConnectionID.Bytes())))
 	h.WriteToken(jsontext.String("stateless_reset_token"))
 	h.WriteToken(jsontext.String(hex.EncodeToString(f.StatelessResetToken[:])))
 	h.WriteToken(jsontext.EndObject)
@@ -642,7 +731,7 @@ func encodePathCIDsBlockedFrame(enc *jsontext.Encoder, f *PathCIDsBlockedFrame) 
 
 // encodeAddAddressFrame encodes an ADD_ADDRESS frame.
 // qlog doesn't define this frame. It is logged with the names of its fields.
-func encodeAddAddressFrame(enc *jsontext.Encoder, f *AddAddressFrame) error {
+func encodeAddAddressFrame(enc *jsontext.Encoder, f *AddAddressFrame, redacted *string) error {
 	h := encoderHelper{enc: enc}
 	h.WriteToken(jsontext.BeginObject)
 	h.WriteToken(jsontext.String("frame_type"))
@@ -654,16 +743,20 @@ func encodeAddAddressFrame(enc *jsontext.Encoder, f *AddAddressFrame) error {
 	h.WriteToken(jsontext.String("ip_version"))
 	h.WriteToken(jsontext.Uint(uint64(f.IPVersion)))
 	h.WriteToken(jsontext.String("ip"))
-	h.WriteToken(jsontext.String(f.GetIPAddress().String()))
-	h.WriteToken(jsontext.String("port"))
-	h.WriteToken(jsontext.Uint(uint64(f.Port)))
+	if redacted != nil {
+		h.WriteToken(jsontext.String(*redacted))
+	} else {
+		h.WriteToken(jsontext.String(f.GetIPAddress().String()))
+		h.WriteToken(jsontext.String("port"))
+		h.WriteToken(jsontext.Uint(uint64(f.Port)))
+	}
 	h.WriteToken(jsontext.EndObject)
 	return h.err
 }
 
 // encodeObservedAddressFrame encodes an OBSERVED_ADDRESS frame (draft-ietf-quic-address-discovery-01).
 // qlog doesn't define this frame. It is logged with the names of its fields.
-func encodeObservedAddressFrame(enc *jsontext.Encoder, f *ObservedAddressFrame) error {
+func encodeObservedAddressFrame(enc *jsontext.Encoder, f *ObservedAddressFrame, redacted *string) error {
 	h := encoderHelper{enc: enc}
 	h.WriteToken(jsontext.BeginObject)
 	h.WriteToken(jsontext.String("frame_type"))
@@ -671,9 +764,13 @@ func encodeObservedAddressFrame(enc *jsontext.Encoder, f *ObservedAddressFrame) 
 	h.WriteToken(jsontext.String("sequence_number"))
 	h.WriteToken(jsontext.Uint(f.SequenceNumber))
 	h.WriteToken(jsontext.String("ip"))
-	h.WriteToken(jsontext.String(f.Address.Addr().String()))
-	h.WriteToken(jsontext.String("port"))
-	h.WriteToken(jsontext.Uint(uint64(f.Address.Port())))
+	if redacted != nil {
+		h.WriteToken(jsontext.String(*redacted))
+	} else {
+		h.WriteToken(jsontext.String(f.Address.Addr().String()))
+		h.WriteToken(jsontext.String("port"))
+		h.WriteToken(jsontext.Uint(uint64(f.Address.Port())))
+	}
 	h.WriteToken(jsontext.EndObject)
 	return h.err
 }

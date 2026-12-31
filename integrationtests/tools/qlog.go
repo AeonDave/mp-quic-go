@@ -10,9 +10,7 @@ import (
 	"time"
 
 	quic "github.com/AeonDave/mp-quic-go"
-	h3qlog "github.com/AeonDave/mp-quic-go/http3/qlog"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
-	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
 )
 
@@ -47,7 +45,6 @@ func NewQlogConnectionTracer(logger io.Writer) func(ctx context.Context, isClien
 			utils.NewBufferedWriteCloser(bufio.NewWriter(f), f),
 			isClient,
 			connID,
-			[]string{qlog.EventSchema, h3qlog.EventSchema},
 		)
 		go fileSeq.Run()
 		return fileSeq

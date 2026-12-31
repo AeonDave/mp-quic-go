@@ -34,7 +34,7 @@ type Path struct {
 	tr          *Transport
 	initialRTT  time.Duration
 
-	enablePath func()
+	enablePath func(pathID)
 	validated  atomic.Bool
 	abandon    chan struct{}
 
@@ -111,6 +111,7 @@ func (p *Path) ID() (PathID, bool) {
 
 // Switch switches the QUIC connection to this path.
 // It immediately stops sending on the old path, and sends on this new path.
+// Without IETF Multipath QUIC, it is possible to switch back to the old path without probing it again, until it is closed.
 // With IETF Multipath QUIC, all validated paths are used for sending. Switch makes the path the preferred path:
 // as long as it can be used, data is only sent on this path. The other paths stay open.
 func (p *Path) Switch() error {
@@ -289,7 +290,7 @@ type pathOutgoing struct {
 	isValidated    bool
 	probeSent      chan struct{} // receives when a PATH_CHALLENGE is sent
 	validated      chan struct{} // closed when the path the corresponding PATH_RESPONSE is received
-	enablePath     func()
+	enablePath     func(pathID)
 }
 
 func (p *pathOutgoing) ProbeSent() <-chan struct{} { return p.probeSent }
@@ -334,12 +335,15 @@ func newPathManagerOutgoing(
 	}
 }
 
-func (pm *pathManagerOutgoing) addPath(p *Path, enablePath func()) *pathOutgoing {
+func (pm *pathManagerOutgoing) addPath(p *Path, enablePath func(pathID)) *pathOutgoing {
 	pm.mx.Lock()
 	defer pm.mx.Unlock()
 
 	// path might already exist, and just being re-probed
 	if existingPath, ok := pm.paths[p.id]; ok {
+		// only a PATH_RESPONSE to a new PATH_CHALLENGE validates the path again
+		existingPath.isValidated = false
+		existingPath.pathChallenges = nil
 		existingPath.validated = make(chan struct{})
 		return existingPath
 	}
@@ -400,7 +404,7 @@ func (pm *pathManagerOutgoing) switchToPath(id pathID) error {
 	return nil
 }
 
-func (pm *pathManagerOutgoing) NewPath(t *Transport, initialRTT time.Duration, enablePath func()) *Path {
+func (pm *pathManagerOutgoing) NewPath(t *Transport, initialRTT time.Duration, enablePath func(pathID)) *Path {
 	pm.mx.Lock()
 	defer pm.mx.Unlock()
 
@@ -446,7 +450,7 @@ func (pm *pathManagerOutgoing) NextPathToProbe() (_ protocol.ConnectionID, _ ack
 	p.pathChallenges = append(p.pathChallenges, b)
 
 	pm.pathsToProbe = pm.pathsToProbe[1:]
-	p.enablePath()
+	p.enablePath(id)
 	select {
 	case p.probeSent <- struct{}{}:
 	default:
@@ -505,6 +509,19 @@ func (pm *pathManagerOutgoing) activeTransport() *Transport {
 	return nil
 }
 
+// Transport returns the Transport of the path.
+// It returns false if the path is not being probed or used, e.g. because it was closed.
+func (pm *pathManagerOutgoing) Transport(id pathID) (*Transport, bool) {
+	pm.mx.Lock()
+	defer pm.mx.Unlock()
+
+	p, ok := pm.paths[id]
+	if !ok {
+		return nil, false
+	}
+	return p.tr, true
+}
+
 func (pm *pathManagerOutgoing) HandlePathResponseFrame(f *wire.PathResponseFrame) {
 	pm.mx.Lock()
 	defer pm.mx.Unlock()
@@ -523,19 +540,19 @@ func (pm *pathManagerOutgoing) HandlePathResponseFrame(f *wire.PathResponseFrame
 	}
 }
 
-// ShouldSwitchPath returns the Transport and the ID of the path that the connection switches to.
+// ShouldSwitchPath returns the ID and the Transport of the path that the connection switches to.
 // canSwitch says if a connection ID can be used on the path. If not, the switch is delayed:
 // using the connection ID of the current path would link the two paths (section 9.5 of RFC 9000).
-func (pm *pathManagerOutgoing) ShouldSwitchPath(canSwitch func(pathID) bool) (*Transport, pathID, bool) {
+func (pm *pathManagerOutgoing) ShouldSwitchPath(canSwitch func(pathID) bool) (pathID, *Transport, bool) {
 	pm.mx.Lock()
 	defer pm.mx.Unlock()
 
 	if pm.pathToSwitchTo == nil || !canSwitch(pm.activePath) {
-		return nil, invalidPathID, false
+		return invalidPathID, nil, false
 	}
 	p := pm.pathToSwitchTo
 	pm.pathToSwitchTo = nil
-	return p.tr, pm.activePath, true
+	return pm.activePath, p.tr, true
 }
 
 type pathManagerOutgoingAckHandler pathManagerOutgoing

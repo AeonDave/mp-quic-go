@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-This version is based on [quic-go v0.64.1](https://github.com/quic-go/quic-go/releases/tag/v0.64.1). The quic-go
-release notes for v0.64.0 and v0.64.1 list all upstream changes. How they apply to the features of this module:
+This version is based on [quic-go v0.65.0](https://github.com/quic-go/quic-go/releases/tag/v0.65.0). The quic-go
+release notes for v0.64.0 to v0.65.0 list all upstream changes. How they apply to the features of this module:
 
 - Reordering: quic-go adapts the loss detection thresholds when packets were declared lost, but are acknowledged
   later, and NewReno undoes the reduction of its congestion window. With IETF Multipath QUIC, this happens per path,
@@ -17,6 +17,24 @@ release notes for v0.64.0 and v0.64.1 list all upstream changes. How they apply 
   A path is no longer forgotten when its PATH_CHALLENGE is lost, except for the previous path after a migration. This
   also applies to the 4-tuples of each path of IETF Multipath QUIC. If no connection ID of a path is left for a new
   4-tuple, a 4-tuple that no packet was received from for 5 seconds is forgotten, and its connection ID is retired.
+- qlog: the new `tuple_assigned` events and the `tuple` of packets cover the paths of IETF Multipath QUIC, the 4-tuples
+  validated on them, and the server's preferred address
+  ([docs/MP_QUIC_README.md](docs/MP_QUIC_README.md#qlog) describes the tuple IDs). `qlog.RedactIPs` also redacts the
+  addresses in ADD_ADDRESS and OBSERVED_ADDRESS frames. The `parameters_restored` event contains the
+  `initial_max_path_id`.
+- Control frames and retransmissions are packed before DATAGRAM frames, on every path.
+- HTTP/3: reading a body shorter than its Content-Length fails with `io.ErrUnexpectedEOF`. A short response still resets
+  the stream with H3_MESSAGE_ERROR. A short request doesn't reset it anymore, so that the handler can send a response.
+- HTTP/3: a stream is only reset when it is closed after a failed write if the last frame is still incomplete. The next
+  write now completes the frame. This also applies to informational (1xx) response headers.
+
+Incompatible changes from quic-go:
+
+- The zero value of `ConnectionID` is invalid, and is not equal to a zero-length connection ID. A
+  `ConnectionIDGenerator` that returns it still selects a zero-length connection ID.
+- `http3.HTTPStreamer.HTTPStream` returns an error.
+- `DefaultConnectionTracer` of `http3/qlog` was removed: `DefaultConnectionTracer` of `qlog` also logs HTTP/3 events.
+- The qlog events and types changed, see the quic-go release notes.
 
 ## v0.3.0 (2026-10-08)
 

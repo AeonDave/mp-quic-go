@@ -11,8 +11,8 @@ import (
 	"time"
 
 	quic "github.com/AeonDave/mp-quic-go"
-	"github.com/AeonDave/mp-quic-go/integrationtests/tools/israce"
 	quicproxy "github.com/AeonDave/mp-quic-go/integrationtests/tools/proxy"
+	"github.com/AeonDave/mp-quic-go/internal/israce"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/qlog"
 

@@ -29,7 +29,7 @@ func TestMultipathPersistentCongestionPerPath(t *testing.T) {
 func testMultipathPersistentCongestionPerPath(t *testing.T, olia bool) {
 	const rtt = 10 * time.Millisecond
 	tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-	c := tc.conn
+	c := tc.conn.Conn
 	oliaState := NewOLIASharedState()
 	if olia {
 		// the controllers of the paths opened from now on are coupled

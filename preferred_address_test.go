@@ -17,6 +17,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
+	"github.com/AeonDave/mp-quic-go/testutils/events"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -272,10 +273,11 @@ func TestPreferredAddressPacketHandler(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tc := newServerTestConnection(t, nil, nil, false)
-			h := &preferredAddrPacketHandler{Conn: tc.conn, ipv4: tt.ipv4, ipv6: tt.ipv6}
+			h := &preferredAddrPacketHandler{pathReceiver: &tc.conn.pathReceiver, ipv4: tt.ipv4, ipv6: tt.ipv6}
 			h.handlePacket(receivedPacket{remoteAddr: tt.remoteAddr, info: packetInfo{ifIndex: 3}, data: []byte{0x40}})
-			require.Equal(t, 1, tc.conn.receivedPackets.Len())
-			p := tc.conn.receivedPackets.PopFront()
+			p, _, ok := tc.conn.receivedPackets.Pop()
+			require.True(t, ok)
+			require.True(t, tc.conn.receivedPackets.Empty())
 			require.Equal(t, packetInfo{addr: tt.expected, ifIndex: 3}, p.info)
 		})
 	}
@@ -356,7 +358,7 @@ func receiveTestPacket(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr
 		data:       make([]byte, 10),
 		buffer:     getPacketBuffer(),
 		rcvTime:    monotime.Now(),
-	}, false, 0)
+	}, false, 0, activePathID)
 	require.NoError(t, err)
 	return processed
 }
@@ -371,10 +373,10 @@ func TestConnectionServerPreferredAddressTransportParameter(t *testing.T) {
 		prefTr := &Transport{Conn: newUDPConnLocalhost(t)}
 		require.NoError(t, prefTr.init(false))
 		tc := newServerTestConnection(t, nil, nil, false)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.connIDGenerator.generator = &protocol.DefaultConnectionIDGenerator{ConnLen: c.srcConnIDLen}
 		var added []protocol.ConnectionID
-		tc.connRunner.EXPECT().Add(gomock.Any(), c).Do(func(connID protocol.ConnectionID, _ packetHandler) bool {
+		tc.connRunner.EXPECT().Add(gomock.Any(), &tc.conn.pathReceiver).Do(func(connID protocol.ConnectionID, _ packetHandler) bool {
 			added = append(added, connID)
 			return true
 		})
@@ -399,7 +401,7 @@ func TestConnectionServerPreferredAddressTransportParameter(t *testing.T) {
 		// No NEW_CONNECTION_ID frame is sent for it.
 		// The peer's active_connection_id_limit includes it.
 		require.Empty(t, queuedFrames(c))
-		tc.connRunner.EXPECT().Add(gomock.Any(), c).Times(2)
+		tc.connRunner.EXPECT().Add(gomock.Any(), &tc.conn.pathReceiver).Times(2)
 		require.NoError(t, c.connIDGenerator.SetMaxActiveConnIDs(4))
 		var seqs []uint64
 		for _, f := range queuedFrames(c) {
@@ -412,7 +414,7 @@ func TestConnectionServerPreferredAddressTransportParameter(t *testing.T) {
 		for _, connID := range append(c.connIDGenerator.allConnIDs(), pa.ConnectionID) {
 			h, ok := (*packetHandlerMap)(prefTr).Get(connID)
 			require.True(t, ok, "connection ID %s", connID)
-			require.Equal(t, &preferredAddrPacketHandler{Conn: c, ipv6: ipv6.Addr()}, h)
+			require.Equal(t, &preferredAddrPacketHandler{pathReceiver: &tc.conn.pathReceiver, ipv6: ipv6.Addr()}, h)
 		}
 		// the connection IDs are removed from both Transports
 		tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
@@ -425,10 +427,10 @@ func TestConnectionServerPreferredAddressTransportParameter(t *testing.T) {
 	// The client connected to the preferred address of an address family.
 	t.Run("connected to a preferred address", func(t *testing.T) {
 		tc := newServerTestConnection(t, nil, nil, false)
-		c := tc.conn
+		c := tc.conn.Conn
 		localAddr := netip.MustParseAddr(c.conn.LocalAddr().(*net.UDPAddr).IP.String())
 		params := &wire.TransportParameters{}
-		tc.connRunner.EXPECT().Add(gomock.Any(), c)
+		tc.connRunner.EXPECT().Add(gomock.Any(), &tc.conn.pathReceiver)
 		c.maybeAdvertisePreferredAddress(params, &serverPreferredAddr{ipv4: netip.AddrPortFrom(localAddr, 443), ipv6: ipv6})
 		require.NotNil(t, params.PreferredAddress)
 		require.False(t, params.PreferredAddress.IPv4.IsValid())
@@ -464,9 +466,9 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 		connectionOptSender(sendQueue),
 		connectionOptUnpacker(unpacker),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	require.NotNil(t, c.prefAddr)
-	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{MaxUDPPayloadSize: 1456}))
+	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{MaxUDPPayloadSize: 1456, InitialSourceConnectionID: protocol.ZeroLengthConnectionID}))
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	// the client provides connection IDs
 	c.connIDManager.ChangeInitialConnID(protocol.ParseConnectionID([]byte{0, 0, 0, 0}))
@@ -591,7 +593,7 @@ func newPreferredAddrTestClient(t *testing.T, disableActiveMigration bool, opts 
 		connID:         protocol.ParseConnectionID([]byte{0xa, 0xb, 0xc, 0xd}),
 		token:          protocol.StatelessResetToken{0xa, 0xb},
 	}
-	c := tc.conn
+	c := tc.conn.Conn
 	c.handshakeComplete = true
 	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
 		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
@@ -601,7 +603,7 @@ func newPreferredAddrTestClient(t *testing.T, disableActiveMigration bool, opts 
 		},
 	).AnyTimes()
 	// the connection ID from the preferred_address transport parameter is used for the preferred address
-	tc.connRunner.EXPECT().AddResetToken(tc.token, c)
+	tc.connRunner.EXPECT().AddResetToken(tc.token, &tc.conn.pathReceiver)
 	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{
 		OriginalDestinationConnectionID: tc.destConnID,
 		InitialSourceConnectionID:       tc.destConnID,
@@ -621,10 +623,30 @@ func newPreferredAddrTestClient(t *testing.T, disableActiveMigration bool, opts 
 	return tc
 }
 
+// preferredAddrMigrationTuples returns the qlog events of the 4-tuples (see loggedTuples)
+// for a client that migrates to the preferred address 192.0.2.1:443,
+// and then receives another packet from the server's original address.
+func preferredAddrMigrationTuples(originalAddr net.Addr) []string {
+	return []string{
+		`assigned "preferred": 192.0.2.1:443`,
+		`sent on "preferred"`,
+		`received on "preferred"`,
+		`sent on "preferred"`,
+		// the packet that completes the validation is logged after processing its frames
+		`assigned "": 192.0.2.1:443`,
+		fmt.Sprintf(`assigned "original": %s`, originalAddr),
+		`received on "preferred"`,
+		`received on ""`,
+		`received on "original"`,
+	}
+}
+
 // The client validates the preferred address once the handshake is confirmed, and migrates to it.
 func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 	tc := newPreferredAddrTestClient(t, true)
-	c := tc.conn
+	c := tc.conn.Conn
+	var recorder events.Recorder
+	c.qlogger = &recorder
 	// disable_active_migration applies until the client migrated to the preferred address
 	_, err := c.AddPath(&Transport{})
 	require.ErrorContains(t, err, "server disabled connection migration")
@@ -671,6 +693,9 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 4, &wire.PathChallengeFrame{Data: [8]byte{10}}))
 	require.Equal(t, [][8]byte{{10}}, queuedPathResponses(c))
 	require.Len(t, tc.probes, 2)
+	// a late packet from the server's original address
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, c.peerHandshakeAddr, packetInfo{}, 5, &wire.PingFrame{}))
+	require.Equal(t, preferredAddrMigrationTuples(c.peerHandshakeAddr), loggedTuples(&recorder))
 
 	// disable_active_migration doesn't apply anymore
 	tr := &Transport{Conn: newUDPConnLocalhost(t)}
@@ -682,7 +707,7 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 // If the validation of the preferred address fails, the client keeps using the original address.
 func TestConnectionClientPreferredAddressValidationFailure(t *testing.T) {
 	tc := newPreferredAddrTestClient(t, false)
-	c := tc.conn
+	c := tc.conn.Conn
 	start := monotime.Now()
 	pto := c.rttStats.PTO(true)
 	require.NoError(t, c.handleHandshakeConfirmed(start))
@@ -716,7 +741,7 @@ func TestConnectionClientPreferredAddressValidationFailure(t *testing.T) {
 // (section 9.6.3 of RFC 9000).
 func TestConnectionClientPreferredAddressValidationAfterMigration(t *testing.T) {
 	tc := newPreferredAddrTestClient(t, false, connectionOptSender(&recordingSendQueue{}))
-	c := tc.conn
+	c := tc.conn.Conn
 	// initialized when the first Initial packet is sent
 	c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.config.initialPacketSize(), c.maxMTU(), nil)
 	start := monotime.Now()
@@ -752,9 +777,10 @@ func TestConnectionClientPreferredAddressValidationAfterMigration(t *testing.T) 
 // A server that uses a zero-length connection ID must not send a preferred address (section 18.2 of RFC 9000).
 func TestConnectionClientPreferredAddressZeroLengthConnID(t *testing.T) {
 	tc := newClientTestConnection(t, nil, nil, false)
-	c := tc.conn
-	c.handshakeDestConnID = protocol.ConnectionID{}
+	c := tc.conn.Conn
+	c.handshakeDestConnID = protocol.ZeroLengthConnectionID
 	err := c.handleTransportParameters(&wire.TransportParameters{
+		InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 		OriginalDestinationConnectionID: tc.destConnID,
 		PreferredAddress: &wire.PreferredAddress{
 			IPv4:         netip.MustParseAddrPort("192.0.2.1:443"),
@@ -768,7 +794,7 @@ func TestConnectionClientPreferredAddressZeroLengthConnID(t *testing.T) {
 // If the client can't use any of the preferred addresses, the connection ID is used like any other one.
 func TestConnectionClientPreferredAddressNotUsable(t *testing.T) {
 	tc := newClientTestConnection(t, nil, nil, false, connectionOptHandshakeConfirmed())
-	c := tc.conn
+	c := tc.conn.Conn
 	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4})
 	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{
 		OriginalDestinationConnectionID: tc.destConnID,
@@ -782,7 +808,7 @@ func TestConnectionClientPreferredAddressNotUsable(t *testing.T) {
 	c.applyTransportParameters()
 	require.NoError(t, c.handleHandshakeConfirmed(monotime.Now()))
 	require.Nil(t, c.prefAddrMigration)
-	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), c)
+	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), &tc.conn.pathReceiver)
 	c.connIDManager.SetHandshakeComplete()
 	require.Equal(t, connID, c.connIDManager.Get())
 }
@@ -792,7 +818,7 @@ func TestConnectionClientPreferredAddressNotUsable(t *testing.T) {
 func TestMultipathServerPreferredAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		preferredIP := netip.MustParseAddr("192.0.2.1")
 		preferredInfo := packetInfo{addr: preferredIP}
 		c.prefAddr = &preferredAddrServer{ipv4: preferredIP}
@@ -849,8 +875,10 @@ func TestMultipathServerPreferredAddress(t *testing.T) {
 func TestMultipathClientPreferredAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.config.MultipathAutoPaths = true
+		var recorder events.Recorder
+		c.qlogger = &recorder
 		preferredAddr := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1).To4(), Port: 443}
 		pa := &wire.PreferredAddress{
 			IPv4:                preferredAddr.AddrPort(),
@@ -909,6 +937,16 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 		processed, err = tc.receivePacket(t, 0, tc.remoteAddr, packetInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.True(t, processed)
+		require.Equal(t, []string{
+			`assigned "preferred": 192.0.2.1:443`,
+			`sent on "preferred"`,
+			// the packet that completes the validation is logged after processing its frames
+			`assigned "": 192.0.2.1:443`,
+			fmt.Sprintf(`assigned "original": %s`, tc.remoteAddr),
+			`received on "preferred"`,
+			`sent on ""`,
+			`received on "original"`,
+		}, loggedTuples(&recorder))
 	})
 }
 
@@ -916,7 +954,7 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 func TestMultipathClientPreferredAddressPath0Abandoned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		pa := &wire.PreferredAddress{
 			IPv4:         netip.MustParseAddrPort("192.0.2.1:443"),
 			ConnectionID: protocol.ParseConnectionID([]byte{0xa, 0xb, 0xc, 0xd}),
@@ -940,10 +978,10 @@ func TestMultipathClientPreferredAddressPath0Abandoned(t *testing.T) {
 // Before, the preferred address is an unknown server address (section 9 of RFC 9000).
 func TestConnectionClientPreferredAddressIsKnownServerAddr(t *testing.T) {
 	tc := newPreferredAddrTestClient(t, false, connectionOptSender(&recordingSendQueue{}))
-	c := tc.conn
+	c := tc.conn.Conn
 	require.True(t, c.isKnownServerAddr0(c.peerHandshakeAddr))
 	require.False(t, c.isKnownServerAddr0(tc.addr))
-	wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, tc.addr, tc.srcConnID, 1, []byte("foobar")), 0)
+	wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, tc.addr, tc.srcConnID, 1, []byte("foobar")), 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 

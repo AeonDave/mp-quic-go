@@ -749,8 +749,5 @@ func (c *Conn) updateMaxPayloadSizeEstimate() {
 }
 
 func (c *Conn) hasReceivedPackets() bool {
-	c.receivedPacketMx.Lock()
-	defer c.receivedPacketMx.Unlock()
-
 	return !c.receivedPackets.Empty()
 }

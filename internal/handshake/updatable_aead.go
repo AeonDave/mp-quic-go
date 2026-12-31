@@ -163,8 +163,7 @@ type updatableAEAD struct {
 	logger  utils.Logger
 	version protocol.Version
 
-	// use a single slice to avoid allocations
-	nonceBuf []byte
+	nonceBuf [8]byte
 }
 
 var (
@@ -365,7 +364,9 @@ func (a *updatableAEAD) SetWriteKey(suite cipherSuite, trafficSecret []byte) {
 }
 
 func (a *updatableAEAD) setAEADParameters(aead cipher.AEAD, suite cipherSuite) {
-	a.nonceBuf = make([]byte, aead.NonceSize())
+	if aead.NonceSize() != len(a.nonceBuf) {
+		panic("unexpected nonce size")
+	}
 	a.aeadOverhead = aead.Overhead()
 	a.suite = suite
 	switch suite.ID {
@@ -444,14 +445,14 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 		}
 	}
 	a.initRcvAEADs(p)
-	binary.BigEndian.PutUint64(a.nonceBuf[len(a.nonceBuf)-8:], uint64(pn))
+	binary.BigEndian.PutUint64(a.nonceBuf[:], uint64(pn))
 	key := selectReceiveKey(kp, a.keyPhase.Bit(), pn, p.firstRcvdWithCurrentKey, p.prevRcvAEAD != nil)
 	if key == receiveKeyPrevious {
 		if p.prevRcvAEAD == nil {
 			return nil, ErrKeysDropped
 		}
 		// we updated the key, but the peer hasn't updated yet
-		dec, err := p.prevRcvAEAD.Open(dst, a.nonceBuf, src, ad)
+		dec, err := p.prevRcvAEAD.Open(dst, a.nonceBuf[:], src, ad)
 		if err != nil {
 			return dec, ErrDecryptionFailed
 		}
@@ -460,7 +461,7 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 	}
 	if key == receiveKeyNext {
 		// try opening the packet with the next key phase
-		dec, err := p.nextRcvAEAD.Open(dst, a.nonceBuf, src, ad)
+		dec, err := p.nextRcvAEAD.Open(dst, a.nonceBuf[:], src, ad)
 		if err != nil {
 			return nil, ErrDecryptionFailed
 		}
@@ -498,7 +499,7 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 	}
 	// The AEAD we're using here will be the qtls.aeadAESGCM13.
 	// It uses the nonce provided here and XOR it with the IV.
-	dec, err := p.rcvAEAD.Open(dst, a.nonceBuf, src, ad)
+	dec, err := p.rcvAEAD.Open(dst, a.nonceBuf[:], src, ad)
 	if err != nil {
 		return dec, ErrDecryptionFailed
 	}
@@ -554,10 +555,10 @@ func (a *updatableAEAD) seal(p *pathKeys, dst, src []byte, pn protocol.PacketNum
 	if p.sendAEAD == nil {
 		p.sendAEAD = a.newAEAD(a.sendKeys, p.id)
 	}
-	binary.BigEndian.PutUint64(a.nonceBuf[len(a.nonceBuf)-8:], uint64(pn))
+	binary.BigEndian.PutUint64(a.nonceBuf[:], uint64(pn))
 	// The AEAD we're using here will be the qtls.aeadAESGCM13.
 	// It uses the nonce provided here and XOR it with the IV.
-	return p.sendAEAD.Seal(dst, a.nonceBuf, src, ad)
+	return p.sendAEAD.Seal(dst, a.nonceBuf[:], src, ad)
 }
 
 func (a *updatableAEAD) SetLargestAcked(pn protocol.PacketNumber) error {

@@ -300,7 +300,7 @@ func TestMultipathPeerWithRemovedMultipathParameter(t *testing.T) {
 				tc.conn.handshakeDestConnID = protocol.ParseConnectionID([]byte{1, 2, 3, 4})
 				tc.conn.maybeAdvertiseMultipath(&wire.TransportParameters{}, tc.srcConnID, tc.conn.handshakeDestConnID)
 			}
-			c := tc.conn
+			c := tc.conn.Conn
 			require.True(t, c.advertisedMultipath)
 
 			peerParams := &wire.TransportParameters{
@@ -671,15 +671,9 @@ func TestMultipathNotRememberedFor0RTT(t *testing.T) {
 				<-serverConn.Context().Done()
 
 				// the transport parameters restored from the session ticket don't contain initial_max_path_id
-				restored := clientEvents2.Events(qlog.ParametersSet{})
-				var foundRestored bool
-				for _, ev := range restored {
-					if ps := ev.(qlog.ParametersSet); ps.Restore {
-						foundRestored = true
-						require.Nil(t, ps.InitialMaxPathID)
-					}
-				}
-				require.True(t, foundRestored)
+				restored := clientEvents2.Events(qlog.ParametersRestored{})
+				require.Len(t, restored, 1)
+				require.Nil(t, restored[0].(qlog.ParametersRestored).InitialMaxPathID)
 				require.Equal(t, tc.expectMultipathResumed, conn.mp != nil)
 				require.Equal(t, tc.expectMultipathResumed, serverConn.mp != nil)
 			})
@@ -831,7 +825,7 @@ func newIETFMultipathTestConnection(
 	tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	tc.connRunner.EXPECT().RemoveResetToken(gomock.Any()).AnyTimes()
-	c := tc.conn
+	c := tc.conn.Conn
 	c.connIDGenerator.generator = &protocol.DefaultConnectionIDGenerator{ConnLen: c.srcConnIDLen}
 	c.advertisedMultipath = true
 	c.frameParser.EnableMultipath()
@@ -852,7 +846,7 @@ func activateMultipathTestConnection(t *testing.T, tc *testConnection) {
 
 // queuedFrames returns the control frames queued in the framer.
 func queuedFrames(c *Conn) []ackhandler.Frame {
-	frames, _, _ := c.framer.Append(nil, nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+	frames, _ := c.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	return frames
 }
 
@@ -910,7 +904,7 @@ func TestMultipathTransportParameterValidation(t *testing.T) {
 					} else {
 						conn = newServerTestConnection(t, mockCtrl, nil, false, connectionOptCryptoSetup(cs))
 					}
-					c := conn.conn
+					c := conn.conn.Conn
 					if tc.enabled {
 						c.multipathController = testMultipathController{}
 					}
@@ -1024,12 +1018,12 @@ func TestMultipathFramesPathIDTooLarge(t *testing.T) {
 			for _, activate := range []bool{false, true} {
 				for _, id := range []protocol.PathID{3, protocol.MaxPathID + 1, quicvarint.Max} {
 					conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, activate)
-					err := handleTestFrame(t, conn.conn, tc.frame(id), protocol.Encryption1RTT)
+					err := handleTestFrame(t, conn.conn.Conn, tc.frame(id), protocol.Encryption1RTT)
 					require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: uint64(tc.frameType)}, "path ID %d", id)
 				}
 				// the maximum path ID is valid
 				conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, activate)
-				err := handleTestFrame(t, conn.conn, tc.frame(2), protocol.Encryption1RTT)
+				err := handleTestFrame(t, conn.conn.Conn, tc.frame(2), protocol.Encryption1RTT)
 				switch {
 				// PATH_ACK frames for path 2 are invalid for another reason: we never sent a packet on path 2.
 				case tc.frameType == wire.FrameTypePathAck || tc.frameType == wire.FrameTypePathAckECN:
@@ -1060,7 +1054,7 @@ func TestMultipathFramesIn0RTTPackets(t *testing.T) {
 		require.NoError(t, err)
 		t.Run(fmt.Sprintf("frame type %#x", frameType), func(t *testing.T) {
 			conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, false)
-			err := handleTestFrame(t, conn.conn, frame, protocol.Encryption0RTT)
+			err := handleTestFrame(t, conn.conn.Conn, frame, protocol.Encryption0RTT)
 			require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: frameType})
 		})
 	}
@@ -1080,7 +1074,7 @@ func TestMultipathMaxPathIDFrame(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 5, 2, true)
-			err := handleTestFrame(t, conn.conn, &wire.MaxPathIDFrame{MaximumPathID: tc.value}, protocol.Encryption1RTT)
+			err := handleTestFrame(t, conn.conn.Conn, &wire.MaxPathIDFrame{MaximumPathID: tc.value}, protocol.Encryption1RTT)
 			if !tc.valid {
 				require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: uint64(wire.FrameTypeMaxPathID)})
 				return
@@ -1091,7 +1085,7 @@ func TestMultipathMaxPathIDFrame(t *testing.T) {
 
 	t.Run("raising the maximum", func(t *testing.T) {
 		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 5, 2, true)
-		c := conn.conn
+		c := conn.conn.Conn
 		queuedFrames(c) // the connection IDs issued so far
 
 		require.NoError(t, handleTestFrame(t, c, &wire.MaxPathIDFrame{MaximumPathID: 4}, protocol.Encryption1RTT))
@@ -1113,7 +1107,7 @@ func TestMultipathMaxPathIDFrame(t *testing.T) {
 
 	t.Run("before activation", func(t *testing.T) {
 		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveClient, 5, 2, false)
-		c := conn.conn
+		c := conn.conn.Conn
 		require.NoError(t, handleTestFrame(t, c, &wire.MaxPathIDFrame{MaximumPathID: 3}, protocol.Encryption1RTT))
 		require.Equal(t, protocol.PathID(3), c.mp.peerMaxPathID)
 		queuedFrames(c) // NEW_CONNECTION_ID frames for path 0
@@ -1130,20 +1124,20 @@ func TestMultipathMaxPathIDFrame(t *testing.T) {
 
 func TestMultipathPathsBlockedFrame(t *testing.T) {
 	conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true)
-	require.NoError(t, handleTestFrame(t, conn.conn, &wire.PathsBlockedFrame{MaximumPathID: 1}, protocol.Encryption1RTT))
-	require.NoError(t, handleTestFrame(t, conn.conn, &wire.PathsBlockedFrame{MaximumPathID: 2}, protocol.Encryption1RTT))
-	err := handleTestFrame(t, conn.conn, &wire.PathsBlockedFrame{MaximumPathID: 3}, protocol.Encryption1RTT)
+	require.NoError(t, handleTestFrame(t, conn.conn.Conn, &wire.PathsBlockedFrame{MaximumPathID: 1}, protocol.Encryption1RTT))
+	require.NoError(t, handleTestFrame(t, conn.conn.Conn, &wire.PathsBlockedFrame{MaximumPathID: 2}, protocol.Encryption1RTT))
+	err := handleTestFrame(t, conn.conn.Conn, &wire.PathsBlockedFrame{MaximumPathID: 3}, protocol.Encryption1RTT)
 	require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: uint64(wire.FrameTypePathsBlocked)})
 }
 
 func TestMultipathPathCIDsBlockedFrame(t *testing.T) {
 	newConn := func(t *testing.T) *Conn {
 		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 5, 2, true)
-		queuedFrames(conn.conn)
+		queuedFrames(conn.conn.Conn)
 		// one connection ID was issued for the unused paths 1 and 2, none for paths 3 to 5
 		require.Equal(t, uint64(1), conn.conn.connIDGenerator.NextSequenceNumber(1))
 		require.Zero(t, conn.conn.connIDGenerator.NextSequenceNumber(3))
-		return conn.conn
+		return conn.conn.Conn
 	}
 	newConnIDs := func(c *Conn) (seqs []uint64) {
 		for _, f := range queuedFrames(c) {
@@ -1189,7 +1183,7 @@ func TestMultipathPathStatusFrames(t *testing.T) {
 	for _, pathID := range []protocol.PathID{0, 1} {
 		t.Run(fmt.Sprintf("path %d", pathID), func(t *testing.T) {
 			conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true)
-			c := conn.conn
+			c := conn.conn.Conn
 			status := func() (peerPathStatus, bool) {
 				if path, ok := c.mp.paths[pathID]; ok {
 					return path.peerStatus, path.hasPeerStatus
@@ -1220,7 +1214,7 @@ func TestMultipathPathStatusFrames(t *testing.T) {
 
 	t.Run("sequence number 0", func(t *testing.T) {
 		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true)
-		c := conn.conn
+		c := conn.conn.Conn
 		require.NoError(t, handleTestFrame(t, c, &wire.PathStatusFrame{PathID: 0, Backup: true}, protocol.Encryption1RTT))
 		require.True(t, c.mp.paths[0].hasPeerStatus)
 		require.True(t, c.mp.paths[0].peerStatus.backup)
@@ -1242,7 +1236,7 @@ func pathAbandonFrames(frames []ackhandler.Frame) []*wire.PathAbandonFrame {
 func TestMultipathPathAbandonUnusedPath(t *testing.T) {
 	t.Run("after activation", func(t *testing.T) {
 		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true)
-		c := conn.conn
+		c := conn.conn.Conn
 		queuedFrames(c)
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 1, ErrorCode: qerr.PathUnstableOrPoor}, protocol.Encryption1RTT))
 		frames := queuedFrames(c)
@@ -1280,7 +1274,7 @@ func TestMultipathPathAbandonUnusedPath(t *testing.T) {
 
 	t.Run("before activation", func(t *testing.T) {
 		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveClient, 2, 2, false)
-		c := conn.conn
+		c := conn.conn.Conn
 		queuedFrames(c)
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 2}, protocol.Encryption1RTT))
 		require.True(t, c.mp.isAbandoned(2))
@@ -1303,7 +1297,7 @@ func TestMultipathPathAbandonUnusedPath(t *testing.T) {
 // the connection is closed.
 func TestMultipathPathAbandonOnlyPath(t *testing.T) {
 	conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true)
-	c := conn.conn
+	c := conn.conn.Conn
 	queuedFrames(c)
 	err := handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 0}, protocol.Encryption1RTT)
 	require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.NoViablePathError, FrameType: uint64(wire.FrameTypePathAbandon)})
@@ -1369,7 +1363,7 @@ func TestMultipathPathAbandonOnlyPathClosesConnection(t *testing.T) {
 			connectionOptUnpacker(unpacker),
 			connectionOptHandshakeConfirmed(),
 		)
-		c := tc.conn
+		c := tc.conn.Conn
 		// Simulate a second path with a much larger RTT.
 		c.sentPacketHandler.AddPath(1, true)
 		c.sentPacketHandler.GetPathRTTStats(1).UpdateRTT(10*time.Second, 0)
@@ -1398,7 +1392,7 @@ func TestMultipathPathAbandonOnlyPathClosesConnection(t *testing.T) {
 
 		errChan := make(chan error, 1)
 		go func() { errChan <- c.run() }()
-		c.handlePacket(getShortHeaderPacket(t, tc.remoteAddr, tc.srcConnID, 1, []byte("encrypted")))
+		tc.conn.handlePacket(getShortHeaderPacket(t, tc.remoteAddr, tc.srcConnID, 1, []byte("encrypted")))
 		synctest.Wait()
 
 		select {
@@ -1422,14 +1416,14 @@ func TestMultipathFramesInReplayed1RTTPackets(t *testing.T) {
 		connectionOptCryptoSetup(cs),
 		connectionOptUnpacker(unpacker),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	require.False(t, c.handshakeComplete)
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}
 
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
 		protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrKeysNotYetAvailable,
 	)
-	_, err := c.handleOnePacket(getShortHeaderPacket(t, remoteAddr, tc.srcConnID, 1, []byte("encrypted")), 0)
+	_, err := c.handleOnePacket(getShortHeaderPacket(t, remoteAddr, tc.srcConnID, 1, []byte("encrypted")), 0, activePathID)
 	require.NoError(t, err)
 	require.Len(t, c.undecryptablePackets, 1)
 
@@ -1453,7 +1447,7 @@ func TestMultipathFramesInReplayed1RTTPackets(t *testing.T) {
 		protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 	)
 	for _, p := range c.undecryptablePacketsToProcess {
-		processed, err := c.handleOnePacket(p.receivedPacket, p.checksum)
+		processed, err := c.handleOnePacket(p.receivedPacket, p.checksum, activePathID)
 		require.NoError(t, err)
 		require.True(t, processed)
 	}
@@ -1475,7 +1469,7 @@ func TestMultipathAckFrames(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		cs := mocks.NewMockCryptoSetup(mockCtrl)
 		tc := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, false, connectionOptCryptoSetup(cs), connectionOptHandshakeConfirmed())
-		c := tc.conn
+		c := tc.conn.Conn
 		pn := sendPacket(c, 0)
 
 		// A PATH_ACK for path 0 acknowledges packets sent on path 0.
@@ -1492,7 +1486,7 @@ func TestMultipathAckFrames(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		cs := mocks.NewMockCryptoSetup(mockCtrl)
 		tc := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true, connectionOptCryptoSetup(cs), connectionOptHandshakeConfirmed())
-		c := tc.conn
+		c := tc.conn.Conn
 		pn1 := sendPacket(c, 0)
 		pn2 := sendPacket(c, 0)
 
@@ -1552,7 +1546,7 @@ func TestMultipathPathResponse(t *testing.T) {
 			mockCtrl := gomock.NewController(t)
 			unpacker := NewMockUnpacker(mockCtrl)
 			tc := newIETFMultipathTestConnection(t, pers, 2, 2, true, connectionOptUnpacker(unpacker), connectionOptHandshakeConfirmed())
-			c := tc.conn
+			c := tc.conn.Conn
 			queuedFrames(c)
 			data, err := (&wire.PathChallengeFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}).Append(nil, protocol.Version1)
 			require.NoError(t, err)
@@ -1560,7 +1554,7 @@ func TestMultipathPathResponse(t *testing.T) {
 				protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 			)
 			remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}
-			_, err = c.handleOnePacket(getShortHeaderPacket(t, remoteAddr, tc.srcConnID, 1, []byte("encrypted")), 0)
+			_, err = c.handleOnePacket(getShortHeaderPacket(t, remoteAddr, tc.srcConnID, 1, []byte("encrypted")), 0, activePathID)
 			require.NoError(t, err)
 
 			require.True(t, c.mp.HasPathFrames(0))
@@ -1604,7 +1598,7 @@ func TestMultipathReceivePathFromConnectionID(t *testing.T) {
 		connectionOptHandshakeConfirmed(),
 		connectionOptTracer(&eventRecorder),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	serverAddr := c.conn.RemoteAddr()
 	path1ConnID := c.connIDGenerator.paths[1].active[0]
 	id, ok := c.connIDGenerator.PathForConnID(path1ConnID)
@@ -1614,7 +1608,7 @@ func TestMultipathReceivePathFromConnectionID(t *testing.T) {
 
 	// no calls to the unpacker expected
 	for _, connID := range []protocol.ConnectionID{path1ConnID, unknownConnID} {
-		processed, err := c.handleOnePacket(getShortHeaderPacket(t, serverAddr, connID, 1, make([]byte, 100)), 0)
+		processed, err := c.handleOnePacket(getShortHeaderPacket(t, serverAddr, connID, 1, make([]byte, 100)), 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, processed)
 	}
@@ -1630,7 +1624,7 @@ func TestMultipathReceivePathFromConnectionID(t *testing.T) {
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), protocol.PathID(0)).Return(
 		protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 	)
-	processed, err := c.handleOnePacket(getShortHeaderPacket(t, serverAddr, tc.srcConnID, 1, make([]byte, 100)), 0)
+	processed, err := c.handleOnePacket(getShortHeaderPacket(t, serverAddr, tc.srcConnID, 1, make([]byte, 100)), 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, processed)
 	received := eventRecorder.Events(qlog.PacketReceived{})
@@ -1643,7 +1637,7 @@ func TestMultipathReceivePathFromConnectionID(t *testing.T) {
 // (section 2.6 of draft-ietf-quic-multipath-21).
 func TestMultipathMaxPTOTimers(t *testing.T) {
 	tc := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true, connectionOptHandshakeConfirmed())
-	c := tc.conn
+	c := tc.conn.Conn
 	c.idleTimeout = time.Second
 	c.keepAliveInterval = time.Millisecond
 	c.config.KeepAlivePeriod = time.Millisecond
@@ -1677,7 +1671,7 @@ func TestMultipathMaxPTOTimers(t *testing.T) {
 // Without IETF Multipath QUIC, the timers use the PTO of the connection.
 func TestMultipathMaxPTOWithoutMultipath(t *testing.T) {
 	tc := newServerTestConnection(t, nil, nil, false)
-	c := tc.conn
+	c := tc.conn.Conn
 	c.sentPacketHandler.AddPath(1, true)
 	require.Equal(t, c.rttStats.PTO(true), c.maxPTO(true))
 	require.Equal(t, c.rttStats.PTO(false), c.maxPTO(false))

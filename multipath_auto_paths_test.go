@@ -19,7 +19,7 @@ import (
 func newAutoPathsTestConn(t *testing.T, localAddr net.Addr, disableActiveMigration bool) (*mpPathTestConn, *[]packetInfo) {
 	t.Helper()
 	tc := newMPPathTestConn(t, protocol.PerspectiveClient, 2, 2)
-	c := tc.conn
+	c := tc.conn.Conn
 	c.config.MultipathAutoPaths = true
 	c.config.MultipathAutoAddrs = []net.IP{
 		net.IPv4(127, 0, 0, 1),
@@ -53,7 +53,7 @@ func newAutoPathsTestConn(t *testing.T, localAddr net.Addr, disableActiveMigrati
 func TestMultipathAutoPathsIETF(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc, infos := newAutoPathsTestConn(t, &net.UDPAddr{IP: net.IPv4zero, Port: 1234}, false)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.maybeStartAutoPaths()
 		c.maybeStartAutoPaths()
 		require.NoError(t, c.handleMultipathEvents(monotime.Now()))
@@ -108,7 +108,7 @@ func TestMultipathAutoPathsIETFNotOpened(t *testing.T) {
 		tc.conn.config.MultipathAutoAdvertise = true
 		tc.conn.config.MultipathAutoAddrs = []net.IP{net.IPv4(127, 0, 0, 2)}
 		for tc.conn.framer.HasData() {
-			tc.conn.framer.Append(nil, nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
+			tc.conn.framer.AppendControlFrames(nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
 		}
 		tc.conn.maybeStartAutoPaths()
 		require.NoError(t, tc.conn.handleMultipathEvents(monotime.Now()))

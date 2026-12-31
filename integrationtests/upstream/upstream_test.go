@@ -333,7 +333,7 @@ func requireStandardQUIC(t *testing.T, r *events.Recorder) {
 		var frames []qlog.Frame
 		switch ev := ev.(type) {
 		case qlog.ParametersSet:
-			if ev.Initiator == qlog.InitiatorLocal && !ev.Restore {
+			if ev.Initiator == qlog.InitiatorLocal {
 				advertised = ev.InitialMaxPathID != nil
 				require.True(t, ev.GreaseQUICBit)
 			}

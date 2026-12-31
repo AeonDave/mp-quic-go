@@ -63,7 +63,7 @@ func (c *selectingTestController) getContexts() [][]PathInfo {
 func TestMultipathControllerSelectsPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		ctrl := &selectingTestController{selectPath: func([]PathInfo) PathID { return 1 }}
 		c.multipathController = ctrl
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))

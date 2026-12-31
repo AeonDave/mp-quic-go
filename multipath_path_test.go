@@ -88,7 +88,7 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 		connectionOptUnpacker(unpacker),
 		connectionOptHandshakeConfirmed(),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	if pers == protocol.PerspectiveClient {
 		tc.remoteAddr = &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}
 	}
@@ -249,7 +249,7 @@ func (tc *mpPathTestConn) receivePacketWithConnID(t *testing.T, pathID protocol.
 	p := getShortHeaderPacket(t, remoteAddr, connID, pn, nil)
 	p.data = append(p.data, make([]byte, size-len(p.data))...)
 	p.info = info
-	return tc.conn.handleOnePacket(p, 0)
+	return tc.conn.handleOnePacket(p, 0, activePathID)
 }
 
 // newMockPathConn returns a mock sendConn for a path.
@@ -284,7 +284,7 @@ func sentProbeFrames(probes []probeCall, pathID protocol.PathID) (challenges []*
 func TestMultipathServerNewPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
 
@@ -293,7 +293,7 @@ func TestMultipathServerNewPath(t *testing.T) {
 			protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrDecryptionFailed,
 		)
 		bytesReceived := c.connStats.BytesReceived.Load()
-		processed, err := c.handleOnePacket(getShortHeaderPacket(t, clientAddr, tc.connIDForPath(t, 1), 0, make([]byte, 1200)), 0)
+		processed, err := c.handleOnePacket(getShortHeaderPacket(t, clientAddr, tc.connIDForPath(t, 1), 0, make([]byte, 1200)), 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, processed)
 		require.NotContains(t, c.mp.paths, protocol.PathID(1))
@@ -381,7 +381,7 @@ func pathAbandonFramesFor(frames []ackhandler.Frame, pathID protocol.PathID) []*
 func TestMultipathServerNewPathAmplificationLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		// Make the PTO of path 0 large, such that PATH_CHALLENGE frames are retransmitted a few times
 		// before the validation times out.
 		c.rttStats.UpdateRTT(time.Second, 0)
@@ -465,7 +465,7 @@ func TestMultipathServerNewPathWithoutConnectionID(t *testing.T) {
 	t.Run("connection ID received in time", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc, pathConn := setup(t)
-			c := tc.conn
+			c := tc.conn.Conn
 			time.Sleep(monotime.Until(c.mp.paths[1].validationDeadline) - time.Millisecond)
 			require.NoError(t, c.handleMultipathEvents(monotime.Now()))
 			require.NoError(t, c.triggerSending(monotime.Now()))
@@ -483,7 +483,7 @@ func TestMultipathServerNewPathWithoutConnectionID(t *testing.T) {
 	t.Run("no connection ID received", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc, _ := setup(t)
-			c := tc.conn
+			c := tc.conn.Conn
 			deadline := c.mp.paths[1].validationDeadline
 			queuedFrames(c)
 			tc.advanceToNextMultipathTimeout(t)
@@ -509,7 +509,7 @@ func TestMultipathServerNewPathWithoutConnectionID(t *testing.T) {
 func TestMultipathPathResponseOnOtherTuple(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 1)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
@@ -581,7 +581,7 @@ func TestMultipathPathResponseOnOtherTuple(t *testing.T) {
 func TestMultipathPathResponseOnOtherTupleWithoutConnectionID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
 		pathConn := newMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{})
 		tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
@@ -626,7 +626,7 @@ func TestMultipathPathResponseOnOtherTupleWithoutConnectionID(t *testing.T) {
 func TestMultipathPathResponseFromOtherLocalAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		for seq := range uint64(3) {
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, seq)))
 		}
@@ -678,7 +678,7 @@ func TestMultipathPathResponseFromOtherLocalAddress(t *testing.T) {
 func TestMultipathPathResponseTupleReplacement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 1)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
@@ -750,7 +750,7 @@ func TestMultipathPathResponseTupleReplacement(t *testing.T) {
 func TestMultipathServerAmplificationLimitOtherTuple(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
 		pathConn := newMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{})
@@ -790,7 +790,7 @@ func (tc *mpPathTestConn) receiveDroppedPacket(t *testing.T, pathID protocol.Pat
 	t.Helper()
 	// no call to the unpacker expected
 	p := getShortHeaderPacket(t, remoteAddr, tc.connIDForPath(t, pathID), 42, make([]byte, 100))
-	processed, err := tc.conn.handleOnePacket(p, 0)
+	processed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, processed)
 }
@@ -800,7 +800,7 @@ func (tc *mpPathTestConn) receiveDroppedPacket(t *testing.T, pathID protocol.Pat
 func TestMultipathClientUnknownServerAddressPerPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		serverAddr2 := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 4321}
 		pathConn := newMockPathConn(tc.mockCtrl, serverAddr2, connCapabilities{})
@@ -835,7 +835,7 @@ func TestMultipathClientUnknownServerAddressPerPath(t *testing.T) {
 func TestMultipathServerAbandonedPath0(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
 		pathConn := newMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{})
@@ -879,7 +879,7 @@ func (tc *mpPathTestConn) newTestPath(conn sendConn) *Path {
 // openTestPath opens a path and validates it. It returns the path ID.
 func (tc *mpPathTestConn) openTestPath(t *testing.T, p *Path) protocol.PathID {
 	t.Helper()
-	c := tc.conn
+	c := tc.conn.Conn
 	errChan := probeMultipathPath(t.Context(), p)
 	require.NoError(t, c.handleMultipathEvents(monotime.Now()))
 	id, ok := p.mp.pathID()
@@ -939,7 +939,7 @@ func multipathFramesOfType[T wire.Frame](frames []ackhandler.Frame) []T {
 func TestMultipathClientOpenPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		// the server provided connection IDs for the path IDs 2 and 3, but not for path ID 1
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(3, 0)))
@@ -1012,7 +1012,7 @@ func TestMultipathClientOpenPath(t *testing.T) {
 func TestMultipathClientPathsBlocked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 1)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		queuedFrames(c)
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -1065,7 +1065,7 @@ func TestMultipathClientPathsBlocked(t *testing.T) {
 func TestMultipathClientPathValidationTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.rttStats.UpdateRTT(time.Second, 0)
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		queuedFrames(c)
@@ -1116,7 +1116,7 @@ func TestMultipathClientProbeCanceled(t *testing.T) {
 	t.Run("before the path is opened", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-			c := tc.conn
+			c := tc.conn.Conn
 			queuedFrames(c)
 			ctx, cancel := context.WithCancel(context.Background())
 			// The server didn't provide any connection IDs.
@@ -1137,7 +1137,7 @@ func TestMultipathClientProbeCanceled(t *testing.T) {
 	t.Run("after the path was opened", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-			c := tc.conn
+			c := tc.conn.Conn
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 			queuedFrames(c)
 			pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -1179,7 +1179,7 @@ func TestMultipathAddPath(t *testing.T) {
 	t.Run("before handshake completion", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-			c := tc.conn
+			c := tc.conn.Conn
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 			p, err := c.AddPathFromAddr(nil, nil)
 			require.NoError(t, err)
@@ -1215,7 +1215,7 @@ func TestMultipathAddPath(t *testing.T) {
 
 	t.Run("before handshake completion, multipath not negotiated", func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		c.mp = nil
 		p, err := c.AddPathFromAddr(nil, nil)
 		require.NoError(t, err)
@@ -1247,7 +1247,7 @@ func TestMultipathAddPath(t *testing.T) {
 	t.Run("without disable_active_migration", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-			c := tc.conn
+			c := tc.conn.Conn
 			close(c.handshakeCompleteChan)
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 			p, err := c.AddPathFromAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 1234}, nil)
@@ -1266,7 +1266,7 @@ func TestMultipathAddPath(t *testing.T) {
 	t.Run("with disable_active_migration", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-			c := tc.conn
+			c := tc.conn.Conn
 			c.peerParams.DisableActiveMigration = true
 			close(c.handshakeCompleteChan)
 			_, err := c.AddPath(&Transport{})
@@ -1295,7 +1295,7 @@ func TestMultipathAddPath(t *testing.T) {
 	t.Run("with disable_active_migration, after migrating to the preferred address", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-			c := tc.conn
+			c := tc.conn.Conn
 			c.peerParams.DisableActiveMigration = true
 			close(c.handshakeCompleteChan)
 			handshakeAddr := tc.remoteAddr
@@ -1333,7 +1333,7 @@ func TestMultipathAddPath(t *testing.T) {
 func TestMultipathPTOProbesOnExpiringPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn))
@@ -1370,7 +1370,7 @@ func TestMultipathPTOProbesOnExpiringPath(t *testing.T) {
 func TestMultipathGSOWithSinglePath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConnWithOpts(t, protocol.PerspectiveClient, 3, 3, mpPathTestConnOpts{capabilities: connCapabilities{GSO: true}})
-		c := tc.conn
+		c := tc.conn.Conn
 		appendPackets := func(n int) {
 			var count int
 			tc.appendPacket = func(buf *packetBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
@@ -1429,7 +1429,7 @@ func TestMultipathGSOWithSinglePath(t *testing.T) {
 func TestMultipathDatagramSizeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConnWithOpts(t, protocol.PerspectiveClient, 3, 3, mpPathTestConnOpts{pmtud: true})
-		c := tc.conn
+		c := tc.conn.Conn
 		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, 1400, protocol.MaxPacketBufferSize, nil)
 		c.updateMaxPayloadSizeEstimate()
 		require.Equal(t, uint32(estimateMaxPayloadSize(1400)), c.maxPayloadSizeEstimate.Load())
@@ -1469,7 +1469,7 @@ func TestMultipathPathMTUDiscoveryAndECN(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		capabilities := connCapabilities{ECN: true, DF: true}
 		tc := newMPPathTestConnWithOpts(t, protocol.PerspectiveClient, 3, 3, mpPathTestConnOpts{capabilities: capabilities, pmtud: true})
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, capabilities)
 		p := tc.newTestPath(pathConn)
@@ -1547,7 +1547,7 @@ func TestMultipathConnectionCloseECN(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		capabilities := connCapabilities{ECN: true}
 		tc := newMPPathTestConnWithOpts(t, protocol.PerspectiveClient, 3, 3, mpPathTestConnOpts{capabilities: capabilities})
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, capabilities)
 		tc.openTestPath(t, tc.newTestPath(pathConn))
@@ -1604,7 +1604,7 @@ func TestMultipathConnectionCloseECN(t *testing.T) {
 func TestMultipathPathWriteError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
 		conn1 := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -1641,7 +1641,7 @@ func TestMultipathPathWriteError(t *testing.T) {
 func TestMultipathPeerAbandonsPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -1698,7 +1698,7 @@ func TestMultipathPeerAbandonsPath(t *testing.T) {
 func TestMultipathServerPeerAbandonsPath0WhileValidatingPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		pathConn := newMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{})
@@ -1749,7 +1749,7 @@ func TestMultipathServerPeerAbandonsPath0WhileValidatingPath(t *testing.T) {
 func TestMultipathPathClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})

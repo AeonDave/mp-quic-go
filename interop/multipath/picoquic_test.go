@@ -290,7 +290,7 @@ func (tr *tracer) trace(_ context.Context, isClient bool, connID quic.Connection
 	if err != nil {
 		return &events.Trace{Recorder: r}
 	}
-	fileSeq := qlogwriter.NewConnectionFileSeq(utils.NewBufferedWriteCloser(bufio.NewWriter(f), f), isClient, connID, []string{qlog.EventSchema})
+	fileSeq := qlogwriter.NewConnectionFileSeq(utils.NewBufferedWriteCloser(bufio.NewWriter(f), f), isClient, connID)
 	go fileSeq.Run()
 	return multiplexedTrace{&events.Trace{Recorder: r}, fileSeq}
 }

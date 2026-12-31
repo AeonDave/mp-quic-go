@@ -79,11 +79,11 @@ func connectionOptRTT(rtt time.Duration) testConnectionOpt {
 }
 
 func connectionOptRetrySrcConnID(rcid protocol.ConnectionID) testConnectionOpt {
-	return func(conn *Conn) { conn.retrySrcConnID = &rcid }
+	return func(conn *Conn) { conn.retrySrcConnID = rcid }
 }
 
 type testConnection struct {
-	conn       *Conn
+	conn       *wrappedConn
 	connRunner *MockConnRunner
 	sendConn   *MockSendConn
 	packer     *MockPacker
@@ -150,9 +150,9 @@ func newServerTestConnectionWithPreferredAddr(
 		sendConn,
 		connRunner,
 		origDestConnID,
-		nil,
-		origDestConnID,
 		protocol.ConnectionID{},
+		origDestConnID,
+		protocol.ZeroLengthConnectionID,
 		srcConnID,
 		connIDGenerator,
 		newStatelessResetter(nil),
@@ -173,7 +173,7 @@ func newServerTestConnectionWithPreferredAddr(
 		opt(conn)
 	}
 	return &testConnection{
-		conn:       conn,
+		conn:       wc,
 		connRunner: connRunner,
 		sendConn:   sendConn,
 		packer:     packer,
@@ -243,7 +243,7 @@ func newClientTestConnectionWithSrcConnID(
 		opt(conn.Conn)
 	}
 	return &testConnection{
-		conn:       conn.Conn,
+		conn:       conn,
 		connRunner: connRunner,
 		sendConn:   sendConn,
 		packer:     packer,
@@ -403,7 +403,7 @@ func TestConnectionStatelessReset(t *testing.T) {
 		synctest.Wait()
 
 		require.Equal(t,
-			[]qlogwriter.Event{qlog.ConnectionClosed{Initiator: qlog.InitiatorLocal, Trigger: qlog.ConnectionCloseTriggerStatelessReset}},
+			[]qlogwriter.Event{qlog.ConnectionClosed{Initiator: qlog.InitiatorRemote, Trigger: qlog.ConnectionCloseTriggerStatelessReset}},
 			eventRecorder.Events(qlog.ConnectionClosed{}),
 		)
 	})
@@ -459,7 +459,7 @@ func TestConnectionStatelessResetReceived(t *testing.T) {
 			t.Fatal("connection was not closed")
 		}
 		require.Equal(t,
-			[]qlogwriter.Event{qlog.ConnectionClosed{Initiator: qlog.InitiatorLocal, Trigger: qlog.ConnectionCloseTriggerStatelessReset}},
+			[]qlogwriter.Event{qlog.ConnectionClosed{Initiator: qlog.InitiatorRemote, Trigger: qlog.ConnectionCloseTriggerStatelessReset}},
 			eventRecorder.Events(qlog.ConnectionClosed{}),
 		)
 	})
@@ -518,7 +518,7 @@ func TestConnectionClientConnIDChangeAfterHandshakeConfirmation(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	cs := mocks.NewMockCryptoSetup(mockCtrl)
 	tc := newClientTestConnection(t, mockCtrl, nil, false, connectionOptCryptoSetup(cs))
-	c := tc.conn
+	c := tc.conn.Conn
 	c.peerParams = &wire.TransportParameters{ActiveConnectionIDLimit: 2}
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	tc.connRunner.EXPECT().RemoveResetToken(gomock.Any()).AnyTimes()
@@ -572,26 +572,27 @@ func TestConnectionServerInvalidPackets(t *testing.T) {
 			tc.remoteAddr,
 			&wire.ExtendedHeader{Header: wire.Header{
 				Type:             protocol.PacketTypeRetry,
-				DestConnectionID: tc.conn.origDestConnID,
+				DestConnectionID: tc.destConnID,
 				SrcConnectionID:  tc.srcConnID,
 				Version:          tc.conn.version,
 				Token:            []byte("foobar"),
 			}},
 			make([]byte, 16), /* Retry integrity tag */
 		)
-		wasProcessed, err := tc.conn.handleOnePacket(p, 0)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
 					Header: qlog.PacketHeader{
+						PacketNumber:     protocol.InvalidPacketNumber,
 						PacketType:       qlog.PacketTypeRetry,
 						SrcConnectionID:  tc.srcConnID,
-						DestConnectionID: tc.conn.origDestConnID,
+						DestConnectionID: tc.destConnID,
 						Version:          tc.conn.version,
 					},
-					Raw:     qlog.RawInfo{Length: int(p.Size())},
+					Raw:     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropUnexpectedPacket,
 				},
 			},
@@ -609,14 +610,14 @@ func TestConnectionServerInvalidPackets(t *testing.T) {
 			protocol.ArbitraryLenConnectionID(tc.conn.origDestConnID.Bytes()),
 			[]Version{Version1},
 		)
-		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer()}, 0)
+		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer()}, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-					Raw:     qlog.RawInfo{Length: len(b)},
+					Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+					Raw:     qlog.RawInfo{Length: len(b), PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropUnexpectedPacket,
 				},
 			},
@@ -637,14 +638,14 @@ func TestConnectionServerInvalidPackets(t *testing.T) {
 			},
 			nil,
 		)
-		wasProcessed, err := tc.conn.handleOnePacket(p, 42)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 42, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Header:                  qlog.PacketHeader{Version: 1234},
-					Raw:                     qlog.RawInfo{Length: int(p.Size())},
+					Header:                  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, Version: 1234},
+					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: 42,
 					Trigger:                 qlog.PacketDropUnsupportedVersion,
 				},
@@ -667,16 +668,62 @@ func TestConnectionServerInvalidPackets(t *testing.T) {
 			nil,
 		)
 		p.data[0] ^= 0x40 // unset the QUIC bit
-		wasProcessed, err := tc.conn.handleOnePacket(p, 42)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 42, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
 					Header:                  qlog.PacketHeader{},
-					Raw:                     qlog.RawInfo{Length: int(p.Size())},
+					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: 42,
 					Trigger:                 qlog.PacketDropHeaderParseError,
+				},
+			},
+			eventRecorder.Events(qlog.PacketDropped{}),
+		)
+	})
+
+	t.Run("Handshake packet sent to the client's Initial destination connection ID", func(t *testing.T) {
+		mockCtrl := gomock.NewController(t)
+		var eventRecorder events.Recorder
+		tc := newServerTestConnection(t,
+			mockCtrl,
+			nil,
+			false,
+			connectionOptTracer(&eventRecorder),
+			connectionOptUnpacker(NewMockUnpacker(mockCtrl)), // the packet must not be unpacked
+		)
+
+		p := getLongHeaderPacket(t,
+			tc.remoteAddr,
+			&wire.ExtendedHeader{
+				Header: wire.Header{
+					Type:             protocol.PacketTypeHandshake,
+					DestConnectionID: tc.destConnID,
+					Version:          Version1,
+					Length:           1,
+				},
+				PacketNumberLen: protocol.PacketNumberLen1,
+			},
+			nil,
+		)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 42, activePathID)
+		require.NoError(t, err)
+		require.False(t, wasProcessed)
+		require.Equal(t,
+			[]qlogwriter.Event{
+				qlog.PacketDropped{
+					Header: qlog.PacketHeader{
+						PacketType:       qlog.PacketTypeHandshake,
+						DestConnectionID: tc.destConnID,
+						SrcConnectionID:  protocol.ZeroLengthConnectionID,
+						PacketNumber:     protocol.InvalidPacketNumber,
+						Version:          Version1,
+					},
+					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
+					DatagramPayloadChecksum: 42,
+					Trigger:                 qlog.PacketDropUnknownConnectionID,
 				},
 			},
 			eventRecorder.Events(qlog.PacketDropped{}),
@@ -697,7 +744,7 @@ func TestConnectionClientDrop0RTT(t *testing.T) {
 		},
 		nil,
 	)
-	wasProcessed, err := tc.conn.handleOnePacket(p, 1234)
+	wasProcessed, err := tc.conn.handleOnePacket(p, 1234, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Equal(t,
@@ -707,7 +754,7 @@ func TestConnectionClientDrop0RTT(t *testing.T) {
 					PacketType:   qlog.PacketType0RTT,
 					PacketNumber: protocol.InvalidPacketNumber,
 				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size())},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: 1234,
 				Trigger:                 qlog.PacketDropUnexpectedPacket,
 			},
@@ -738,7 +785,7 @@ func TestConnectionClientDropsInvalidInitialPackets(t *testing.T) {
 			},
 			nil,
 		)
-		wasProcessed, err := tc.conn.handleOnePacket(p, 1234)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 1234, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
@@ -748,7 +795,7 @@ func TestConnectionClientDropsInvalidInitialPackets(t *testing.T) {
 						PacketType:   qlog.PacketTypeInitial,
 						PacketNumber: protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: int(p.Size())},
+					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: 1234,
 					Trigger:                 qlog.PacketDropUnexpectedPacket,
 				},
@@ -780,7 +827,7 @@ func TestConnectionClientDropsInvalidInitialPackets(t *testing.T) {
 			},
 			nil,
 		)
-		wasProcessed, err := tc.conn.handleOnePacket(p, 1234)
+		wasProcessed, err := tc.conn.handleOnePacket(p, 1234, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
@@ -790,7 +837,7 @@ func TestConnectionClientDropsInvalidInitialPackets(t *testing.T) {
 						PacketType:   qlog.PacketTypeInitial,
 						PacketNumber: protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: int(p.Size())},
+					Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: 1234,
 					Trigger:                 qlog.PacketDropUnknownConnectionID,
 				},
@@ -853,6 +900,7 @@ func TestConnectionUnpacking(t *testing.T) {
 		Header: wire.Header{
 			Type:             protocol.PacketTypeInitial,
 			DestConnectionID: tc.srcConnID,
+			SrcConnectionID:  protocol.ZeroLengthConnectionID,
 			Version:          protocol.Version1,
 			Length:           1,
 		},
@@ -871,7 +919,7 @@ func TestConnectionUnpacking(t *testing.T) {
 		data:            []byte{0}, // one PADDING frame
 	}, nil)
 
-	wasProcessed, err := tc.conn.handleOnePacket(packet, 42)
+	wasProcessed, err := tc.conn.handleOnePacket(packet, 42, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 	require.Equal(t,
@@ -880,6 +928,7 @@ func TestConnectionUnpacking(t *testing.T) {
 				Header: qlog.PacketHeader{
 					PacketType:       qlog.PacketTypeInitial,
 					DestConnectionID: tc.srcConnID,
+					SrcConnectionID:  protocol.ZeroLengthConnectionID,
 					PacketNumber:     protocol.PacketNumber(0x1337),
 					Version:          protocol.Version1,
 				},
@@ -900,7 +949,7 @@ func TestConnectionUnpacking(t *testing.T) {
 		hdr:             &unpackedHdr,
 		data:            []byte{0}, // one PADDING frame
 	}, nil)
-	wasProcessed, err = tc.conn.handleOnePacket(packet, 43)
+	wasProcessed, err = tc.conn.handleOnePacket(packet, 43, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Equal(t,
@@ -909,6 +958,7 @@ func TestConnectionUnpacking(t *testing.T) {
 				Header: qlog.PacketHeader{
 					PacketType:       qlog.PacketTypeInitial,
 					DestConnectionID: tc.srcConnID,
+					SrcConnectionID:  protocol.ZeroLengthConnectionID,
 					PacketNumber:     protocol.PacketNumber(0x1337),
 					Version:          protocol.Version1,
 				},
@@ -928,7 +978,7 @@ func TestConnectionUnpacking(t *testing.T) {
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(0x1337), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{0} /* PADDING */, nil,
 	)
-	wasProcessed, err = tc.conn.handleOnePacket(packet, 0)
+	wasProcessed, err = tc.conn.handleOnePacket(packet, 0, activePathID)
 	require.NoError(t, err)
 	require.Equal(t,
 		[]qlogwriter.Event{
@@ -939,7 +989,7 @@ func TestConnectionUnpacking(t *testing.T) {
 					PacketNumber:     protocol.PacketNumber(0x1337),
 					KeyPhaseBit:      protocol.KeyPhaseZero,
 				},
-				Raw:    qlog.RawInfo{Length: int(packet.Size())},
+				Raw:    qlog.RawInfo{Length: int(packet.Size()), PayloadLength: 0},
 				Frames: []qlog.Frame{},
 				ECN:    qlog.ECT1,
 			},
@@ -1017,7 +1067,7 @@ func TestConnectionUnpackCoalescedPacket(t *testing.T) {
 		hdr:             &unpackedHdr2,
 		data:            []byte{1}, // one PING frame
 	}, nil)
-	wasProcessed, err := tc.conn.handleOnePacket(packet, 42)
+	wasProcessed, err := tc.conn.handleOnePacket(packet, 42, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 
@@ -1048,8 +1098,8 @@ func TestConnectionUnpackCoalescedPacket(t *testing.T) {
 				ECN:                     qlog.ECT1,
 			},
 			qlog.PacketDropped{
-				Header:                  qlog.PacketHeader{DestConnectionID: incorrectSrcConnID},
-				Raw:                     qlog.RawInfo{Length: int(packet3.Size())},
+				Header:                  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, DestConnectionID: incorrectSrcConnID},
+				Raw:                     qlog.RawInfo{Length: int(packet3.Size()), PayloadLength: qlog.OmitLength},
 				DatagramPayloadChecksum: 42,
 				Trigger:                 qlog.PacketDropUnknownConnectionID,
 			},
@@ -1105,7 +1155,7 @@ func testConnectionUnpackFailureFatal(t *testing.T, unpackErr error) error {
 
 func TestConnectionUnpackFailureDropped(t *testing.T) {
 	t.Run("keys dropped", func(t *testing.T) {
-		testConnectionUnpackFailureDropped(t, handshake.ErrKeysDropped, qlog.PacketDropKeyUnavailable)
+		testConnectionUnpackFailureDropped(t, handshake.ErrKeysDropped, qlog.PacketDropKeysUnavailable)
 	})
 
 	t.Run("decryption failed", func(t *testing.T) {
@@ -1146,7 +1196,7 @@ func testConnectionUnpackFailureDropped(t *testing.T, unpackErr error, packetDro
 						DestConnectionID: tc.srcConnID,
 						PacketNumber:     protocol.InvalidPacketNumber,
 					},
-					Raw:     qlog.RawInfo{Length: int(packet.Size())},
+					Raw:     qlog.RawInfo{Length: int(packet.Size()), PayloadLength: qlog.OmitLength},
 					Trigger: packetDropReason,
 				},
 			},
@@ -1184,7 +1234,7 @@ func TestConnectionMaxUnprocessedPackets(t *testing.T) {
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Raw:     qlog.RawInfo{Length: 6},
+					Raw:     qlog.RawInfo{Length: 6, PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropDOSPrevention,
 				},
 			},
@@ -1344,6 +1394,7 @@ func TestConnectionTransportParameters(t *testing.T) {
 		// marshaling always sets it to this value
 		MaxUDPPayloadSize:               protocol.MaxPacketBufferSize,
 		OriginalDestinationConnectionID: tc.destConnID,
+		InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 		MaxBidiStreamNum:                1,
 		MaxUniStreamNum:                 1,
 	}
@@ -1357,6 +1408,7 @@ func TestConnectionTransportParameters(t *testing.T) {
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.ParametersSet{
+				SentBy:                        protocol.PerspectiveClient,
 				Initiator:                     qlog.InitiatorRemote,
 				MaxIdleTimeout:                90 * time.Second,
 				InitialMaxStreamDataBidiLocal: 0x5000,
@@ -1365,6 +1417,7 @@ func TestConnectionTransportParameters(t *testing.T) {
 				// marshaling always sets it to this value
 				MaxUDPPayloadSize:               protocol.MaxPacketBufferSize,
 				OriginalDestinationConnectionID: tc.destConnID,
+				InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 				InitialMaxStreamsBidi:           1,
 				InitialMaxStreamsUni:            1,
 			},
@@ -1378,7 +1431,9 @@ func TestConnectionHandleMaxStreamsFrame(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		connFC := newConnectionFlowController(0, 0, nil, utils.NewRTTStats(), utils.DefaultLogger)
 		tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptConnFlowController(connFC))
-		tc.conn.handleTransportParameters(&wire.TransportParameters{})
+		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
+			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
+		}))
 
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -1479,7 +1534,7 @@ func TestConnectionTransportParameterValidationFailureClient(t *testing.T) {
 		params := &wire.TransportParameters{
 			InitialSourceConnectionID:       tc.destConnID,
 			OriginalDestinationConnectionID: tc.destConnID,
-			RetrySourceConnectionID:         &rcid,
+			RetrySourceConnectionID:         rcid,
 		}
 		err := tc.conn.handleTransportParameters(params)
 		assert.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.TransportParameterError})
@@ -1513,7 +1568,7 @@ func TestConnectionTransportParameterValidationFailureClient(t *testing.T) {
 		params := &wire.TransportParameters{
 			InitialSourceConnectionID:       tc.destConnID,
 			OriginalDestinationConnectionID: tc.destConnID,
-			RetrySourceConnectionID:         &wrongCID,
+			RetrySourceConnectionID:         wrongCID,
 		}
 		err := tc.conn.handleTransportParameters(params)
 		assert.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.TransportParameterError})
@@ -1571,7 +1626,7 @@ func TestConnectionHandshakeServer(t *testing.T) {
 	}
 
 	var foundSessionTicket, foundHandshakeDone, foundNewToken bool
-	frames, _, _ := tc.conn.framer.Append(nil, nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+	frames, _ := tc.conn.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	for _, frame := range frames {
 		switch f := frame.Frame.(type) {
 		case *wire.CryptoFrame:
@@ -2007,7 +2062,7 @@ func TestConnectionPacketBuffering(t *testing.T) {
 						PacketType:   qlog.PacketTypeHandshake,
 						PacketNumber: protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet1.Size())},
+					Raw:                     qlog.RawInfo{Length: int(packet1.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: datagramPayloadChecksum1,
 				},
 				qlog.PacketBuffered{
@@ -2015,7 +2070,7 @@ func TestConnectionPacketBuffering(t *testing.T) {
 						PacketType:   qlog.PacketTypeHandshake,
 						PacketNumber: protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet2.Size())},
+					Raw:                     qlog.RawInfo{Length: int(packet2.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: datagramPayloadChecksum2,
 				},
 			},
@@ -2366,7 +2421,8 @@ func TestConnectionIdleTimeout(t *testing.T) {
 		// the idle timeout is set when the transport parameters are received
 		const idleTimeout = 500 * time.Millisecond
 		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
-			MaxIdleTimeout: idleTimeout,
+			MaxIdleTimeout:            idleTimeout,
+			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
 		}))
 
 		sph.EXPECT().GetLossDetectionTimeout().AnyTimes()
@@ -2432,7 +2488,8 @@ func testConnectionKeepAlive(t *testing.T, enable, expectKeepAlive bool) {
 		// the idle timeout is set when the transport parameters are received
 		const idleTimeout = 50 * time.Millisecond
 		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
-			MaxIdleTimeout: idleTimeout,
+			MaxIdleTimeout:            idleTimeout,
+			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
 		}))
 
 		// Receive a packet. This starts the keep-alive timer.
@@ -2935,13 +2992,11 @@ func TestConnectionCongestionControl(t *testing.T) {
 		tc.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), gomock.Any()).Do(
 			func([]byte, uint16, protocol.ECN) error { close(done1); return nil },
 		)
-
 		errChan := make(chan error, 1)
 		go func() { errChan <- tc.conn.run() }()
 		tc.conn.scheduleSending()
 
 		synctest.Wait()
-
 		select {
 		case <-done1:
 		default:
@@ -3090,16 +3145,16 @@ func TestConnectionClientDropsPacketsFromUnknownServerAddress(t *testing.T) {
 		connectionOptUnpacker(unpacker),
 		connectionOptTracer(&eventRecorder),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	unknownAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4322}
 
 	t.Run("1-RTT packet", func(t *testing.T) {
 		eventRecorder.Clear()
-		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, unknownAddr, tc.srcConnID, 1, []byte("foobar")), 0)
+		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, unknownAddr, tc.srcConnID, 1, []byte("foobar")), 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
-			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: 1 + tc.srcConnID.Len() + 2 + 6}, Trigger: qlog.PacketDropUnexpectedPacket}},
+			[]qlogwriter.Event{qlog.PacketDropped{Raw: qlog.RawInfo{Length: 1 + tc.srcConnID.Len() + 2 + 6, PayloadLength: qlog.OmitLength}, Trigger: qlog.PacketDropUnexpectedPacket}},
 			eventRecorder.Events(qlog.PacketDropped{}),
 		)
 	})
@@ -3116,7 +3171,7 @@ func TestConnectionClientDropsPacketsFromUnknownServerAddress(t *testing.T) {
 			},
 			PacketNumberLen: protocol.PacketNumberLen2,
 		}, make([]byte, 6))
-		wasProcessed, err := c.handleOnePacket(p, 0)
+		wasProcessed, err := c.handleOnePacket(p, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Len(t, eventRecorder.Events(qlog.PacketDropped{}), 1)
@@ -3130,7 +3185,7 @@ func TestConnectionClientDropsPacketsFromUnknownServerAddress(t *testing.T) {
 		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(2), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 		)
-		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, addr, tc.srcConnID, 2, []byte("foobar")), 0)
+		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, addr, tc.srcConnID, 2, []byte("foobar")), 0, activePathID)
 		require.NoError(t, err)
 		require.True(t, wasProcessed)
 		require.Empty(t, eventRecorder.Events(qlog.PacketDropped{}))
@@ -3142,7 +3197,7 @@ func TestConnectionClientDropsPacketsFromUnknownServerAddress(t *testing.T) {
 		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(3), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 		)
-		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, &mockAddr{str: "relay"}, tc.srcConnID, 3, []byte("foobar")), 0)
+		wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, &mockAddr{str: "relay"}, tc.srcConnID, 3, []byte("foobar")), 0, activePathID)
 		require.NoError(t, err)
 		require.True(t, wasProcessed)
 		require.Empty(t, eventRecorder.Events(qlog.PacketDropped{}))
@@ -3163,7 +3218,7 @@ func TestConnectionClientDropsLongHeaderPacketsFromUnknownServerAddressMultipath
 		},
 		PacketNumberLen: protocol.PacketNumberLen2,
 	}, make([]byte, 6))
-	wasProcessed, err := tc.conn.handleOnePacket(p, 0)
+	wasProcessed, err := tc.conn.handleOnePacket(p, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Len(t, eventRecorder.Events(qlog.PacketDropped{}), 1)
@@ -3246,11 +3301,11 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 		connectionOptUnpacker(unpacker),
 		connectionOptTracer(&eventRecorder),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	c.peerHandshakeAddr = &net.UDPAddr{IP: net.IPv6unspecified, Port: 4321}
 
 	// before the first packet was processed, packets from other ports are discarded
-	wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv6loopback, Port: 4322}, tc.srcConnID, 1, []byte("foobar")), 0)
+	wasProcessed, err := c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv6loopback, Port: 4322}, tc.srcConnID, 1, []byte("foobar")), 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Len(t, eventRecorder.Events(qlog.PacketDropped{}), 1)
@@ -3261,7 +3316,7 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrDecryptionFailed,
 	)
-	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 4321}, tc.srcConnID, 2, []byte("foobar")), 0)
+	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 4321}, tc.srcConnID, 2, []byte("foobar")), 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Nil(t, c.unspecifiedServerAddr)
@@ -3270,7 +3325,7 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(3), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 	)
-	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, serverAddr, tc.srcConnID, 3, []byte("foobar")), 0)
+	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, serverAddr, tc.srcConnID, 3, []byte("foobar")), 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 	require.Equal(t, serverAddr, c.unspecifiedServerAddr)
@@ -3278,13 +3333,13 @@ func TestConnectionClientDialedUnspecifiedAddress(t *testing.T) {
 	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		protocol.PacketNumber(4), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 	)
-	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv6loopback, Port: 4321}, tc.srcConnID, 4, []byte("foobar")), 0)
+	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv6loopback, Port: 4321}, tc.srcConnID, 4, []byte("foobar")), 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 
 	// packets from other addresses are discarded now
 	eventRecorder.Clear()
-	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 4321}, tc.srcConnID, 5, []byte("foobar")), 0)
+	wasProcessed, err = c.handleOnePacket(getShortHeaderPacket(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 4321}, tc.srcConnID, 5, []byte("foobar")), 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Len(t, eventRecorder.Events(qlog.PacketDropped{}), 1)
@@ -3359,8 +3414,8 @@ func testConnectionClientDialUnspecifiedAddressEndToEnd(t *testing.T, network st
 
 func getVersionNegotiationPacket(src, dest protocol.ConnectionID, versions []protocol.Version) receivedPacket {
 	b := wire.ComposeVersionNegotiation(
-		protocol.ArbitraryLenConnectionID(src.Bytes()),
 		protocol.ArbitraryLenConnectionID(dest.Bytes()),
+		protocol.ArbitraryLenConnectionID(src.Bytes()),
 		versions,
 	)
 	return receivedPacket{
@@ -3375,6 +3430,8 @@ func TestConnectionVersionNegotiation(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		var eventRecorder events.Recorder
 		tc := newClientTestConnection(t, mockCtrl, nil, false, connectionOptTracer(&eventRecorder))
+		// no CONNECTION_CLOSE is sent, even after sending the first Initial
+		tc.conn.sentFirstPacket = true
 
 		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 		tc.connRunner.EXPECT().Remove(gomock.Any())
@@ -3395,9 +3452,9 @@ func TestConnectionVersionNegotiation(t *testing.T) {
 
 		select {
 		case err := <-errChan:
-			var rerr *errCloseForRecreating
-			require.ErrorAs(t, err, &rerr)
-			require.Equal(t, rerr.nextVersion, protocol.Version2)
+			var serr *errSwitchVersion
+			require.ErrorAs(t, err, &serr)
+			require.Equal(t, serr.nextVersion, protocol.Version2)
 		default:
 			t.Fatal("should have received a Version Negotiation packet")
 		}
@@ -3415,9 +3472,14 @@ func TestConnectionVersionNegotiation(t *testing.T) {
 					ClientVersions: []qlog.Version{protocol.Version1, protocol.Version2},
 					ChosenVersion:  protocol.Version2,
 				},
+				qlog.ConnectionClosed{
+					Initiator: qlog.InitiatorLocal,
+					Trigger:   qlog.ConnectionCloseTriggerVersionMismatch,
+				},
 			},
-			eventRecorder.Events(qlog.VersionNegotiationReceived{}, qlog.VersionInformation{}),
+			eventRecorder.Events(qlog.VersionNegotiationReceived{}, qlog.VersionInformation{}, qlog.ConnectionClosed{}),
 		)
+		require.True(t, eventRecorder.Closed())
 	})
 }
 
@@ -3477,51 +3539,50 @@ func TestConnectionVersionNegotiationNoMatch(t *testing.T) {
 }
 
 func TestConnectionVersionNegotiationInvalidPackets(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
 	var eventRecorder events.Recorder
-	tc := newClientTestConnection(t,
-		mockCtrl,
-		nil,
-		false,
-		connectionOptTracer(&eventRecorder),
-	)
+	tc := newClientTestConnection(t, nil, nil, false, connectionOptTracer(&eventRecorder))
+
+	requireDropped := func(vnp receivedPacket, trigger qlog.PacketDropReason) {
+		t.Helper()
+		wasProcessed, err := tc.conn.handleOnePacket(vnp, 0, activePathID)
+		require.NoError(t, err)
+		require.False(t, wasProcessed)
+		require.Equal(t,
+			[]qlogwriter.Event{
+				qlog.PacketDropped{
+					Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+					Raw:     qlog.RawInfo{Length: int(vnp.Size()), PayloadLength: qlog.OmitLength},
+					Trigger: trigger,
+				},
+			},
+			eventRecorder.Events(qlog.PacketDropped{}),
+		)
+		eventRecorder.Clear()
+	}
 
 	// offers the current version
-	vnp := getVersionNegotiationPacket(
-		tc.destConnID,
-		tc.srcConnID,
-		[]protocol.Version{1234, protocol.Version1},
-	)
-	wasProcessed, err := tc.conn.handleOnePacket(vnp, 0)
-	require.NoError(t, err)
-	require.False(t, wasProcessed)
-	require.Equal(t,
-		[]qlogwriter.Event{
-			qlog.PacketDropped{
-				Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-				Raw:     qlog.RawInfo{Length: int(vnp.Size())},
-				Trigger: qlog.PacketDropUnexpectedVersion,
-			},
-		},
-		eventRecorder.Events(qlog.PacketDropped{}),
-	)
-	require.True(t, mockCtrl.Satisfied())
-	eventRecorder.Clear()
+	vnp := getVersionNegotiationPacket(tc.destConnID, tc.srcConnID, []protocol.Version{1234, protocol.Version1})
+	requireDropped(vnp, qlog.PacketDropUnexpectedVersion)
 
 	// unparseable, since it's missing 2 bytes
 	vnp.data = vnp.data[:len(vnp.data)-2]
-	wasProcessed, err = tc.conn.handleOnePacket(vnp, 0)
+	requireDropped(vnp, qlog.PacketDropHeaderParseError)
+
+	// doesn't echo the Destination Connection ID of the Initial
+	requireDropped(
+		getVersionNegotiationPacket(protocol.ParseConnectionID([]byte{1, 2, 3, 4}), tc.srcConnID, []protocol.Version{1234}),
+		qlog.PacketDropUnexpectedSourceConnectionID,
+	)
+
+	// received after a Retry
+	tc.packer.EXPECT().SetToken([]byte("foobar"))
+	retry := getRetryPacket(t, protocol.ParseConnectionID([]byte{1, 2, 3, 4}), tc.srcConnID, tc.destConnID, []byte("foobar"))
+	wasProcessed, err := tc.conn.handleOnePacket(retry, 0, activePathID)
 	require.NoError(t, err)
-	require.False(t, wasProcessed)
-	require.Equal(t,
-		[]qlogwriter.Event{
-			qlog.PacketDropped{
-				Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-				Raw:     qlog.RawInfo{Length: int(vnp.Size())},
-				Trigger: qlog.PacketDropHeaderParseError,
-			},
-		},
-		eventRecorder.Events(qlog.PacketDropped{}),
+	require.True(t, wasProcessed)
+	requireDropped(
+		getVersionNegotiationPacket(tc.destConnID, tc.srcConnID, []protocol.Version{1234}),
+		qlog.PacketDropUnexpectedPacket,
 	)
 }
 
@@ -3561,19 +3622,20 @@ func TestConnectionRetryDrops(t *testing.T) {
 	// invalid integrity tag
 	retry := getRetryPacket(t, newConnID, tc.srcConnID, tc.destConnID, []byte("foobar"))
 	retry.data[len(retry.data)-1]++
-	wasProcessed, err := tc.conn.handleOnePacket(retry, 0)
+	wasProcessed, err := tc.conn.handleOnePacket(retry, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  newConnID,
 					DestConnectionID: tc.srcConnID,
 					Version:          protocol.Version1,
 				},
-				Raw:     qlog.RawInfo{Length: int(retry.Size())},
+				Raw:     qlog.RawInfo{Length: int(retry.Size()), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropPayloadDecryptError,
 			},
 		},
@@ -3583,19 +3645,20 @@ func TestConnectionRetryDrops(t *testing.T) {
 
 	// receive a retry that doesn't change the connection ID
 	retry = getRetryPacket(t, tc.destConnID, tc.srcConnID, tc.destConnID, []byte("foobar"))
-	wasProcessed, err = tc.conn.handleOnePacket(retry, 0)
+	wasProcessed, err = tc.conn.handleOnePacket(retry, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  tc.destConnID,
 					DestConnectionID: tc.srcConnID,
 					Version:          protocol.Version1,
 				},
-				Raw:     qlog.RawInfo{Length: int(retry.Size())},
+				Raw:     qlog.RawInfo{Length: int(retry.Size()), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedPacket,
 			},
 		},
@@ -3628,7 +3691,7 @@ func TestConnectionRetryAfterReceivedPacket(t *testing.T) {
 		buffer:     getPacketBuffer(),
 		rcvTime:    monotime.Now(),
 		remoteAddr: tc.remoteAddr,
-	}, 0)
+	}, 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 
@@ -3646,7 +3709,7 @@ func TestConnectionRetryAfterReceivedPacket(t *testing.T) {
 
 	// receive a retry
 	retry := getRetryPacket(t, tc.destConnID, tc.srcConnID, tc.destConnID, []byte("foobar"))
-	wasProcessed, err = tc.conn.handleOnePacket(retry, 0)
+	wasProcessed, err = tc.conn.handleOnePacket(retry, 0, activePathID)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
 
@@ -3654,12 +3717,13 @@ func TestConnectionRetryAfterReceivedPacket(t *testing.T) {
 		[]qlogwriter.Event{
 			qlog.PacketDropped{
 				Header: qlog.PacketHeader{
+					PacketNumber:     protocol.InvalidPacketNumber,
 					PacketType:       qlog.PacketTypeRetry,
 					SrcConnectionID:  tc.conn.origDestConnID,
 					DestConnectionID: tc.srcConnID,
 					Version:          tc.conn.version,
 				},
-				Raw:     qlog.RawInfo{Length: int(retry.Size())},
+				Raw:     qlog.RawInfo{Length: int(retry.Size()), PayloadLength: qlog.OmitLength},
 				Trigger: qlog.PacketDropUnexpectedPacket,
 			},
 		},
@@ -3684,11 +3748,11 @@ func testConnectionRetryZeroLengthConnIDMultipath(t *testing.T, advertisedMultip
 	tc := newClientTestConnection(t, mockCtrl, nil, false)
 	tc.conn.advertisedMultipath = advertisedMultipath
 
-	retry := getRetryPacket(t, protocol.ConnectionID{}, tc.srcConnID, tc.destConnID, []byte("foobar"))
+	retry := getRetryPacket(t, protocol.ZeroLengthConnectionID, tc.srcConnID, tc.destConnID, []byte("foobar"))
 	if !advertisedMultipath {
 		tc.packer.EXPECT().SetToken([]byte("foobar"))
 	}
-	wasProcessed, err := tc.conn.handleOnePacket(retry, 0)
+	wasProcessed, err := tc.conn.handleOnePacket(retry, 0, activePathID)
 	require.NoError(t, err)
 	require.Equal(t, !advertisedMultipath, wasProcessed)
 	if !advertisedMultipath {
@@ -3704,7 +3768,7 @@ func testConnectionRetryZeroLengthConnIDMultipath(t *testing.T, advertisedMultip
 	require.ErrorIs(t, closeErr.err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation})
 	require.False(t, tc.conn.receivedRetry)
 	require.Equal(t, tc.destConnID, tc.conn.handshakeDestConnID)
-	require.Nil(t, tc.conn.retrySrcConnID)
+	require.False(t, tc.conn.retrySrcConnID.Valid())
 }
 
 func TestConnectionConnectionIDChanges(t *testing.T) {
@@ -3770,7 +3834,7 @@ func testConnectionConnectionIDChanges(t *testing.T, sendRetry bool) {
 							Version:          protocol.Version1,
 							Token:            &qlog.Token{Raw: []byte("foobar")},
 						},
-						Raw: qlog.RawInfo{Length: int(retry.Size())},
+						Raw: qlog.RawInfo{Length: int(retry.Size()), PayloadLength: qlog.OmitLength},
 					},
 				},
 				eventRecorder.Events(qlog.PacketReceived{}, qlog.PacketDropped{}),
@@ -3834,7 +3898,7 @@ func testConnectionConnectionIDChanges(t *testing.T, sendRetry bool) {
 						PacketType:   qlog.PacketTypeInitial,
 						PacketNumber: protocol.InvalidPacketNumber,
 					},
-					Raw:                     qlog.RawInfo{Length: int(packet2.Size())},
+					Raw:                     qlog.RawInfo{Length: int(packet2.Size()), PayloadLength: qlog.OmitLength},
 					DatagramPayloadChecksum: qlog.CalculateDatagramPayloadChecksum(packet2.data),
 					Trigger:                 qlog.PacketDropUnknownConnectionID,
 				},
@@ -3947,7 +4011,10 @@ func TestConnectionPathValidationRetry(t *testing.T) {
 			connectionOptHandshakeConfirmed(),
 			connectionOptRTT(time.Second),
 		)
-		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{MaxUDPPayloadSize: 1456}))
+		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
+			MaxUDPPayloadSize:         1456,
+			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
+		}))
 		// the client's address was validated during the handshake
 		tc.conn.sentPacketHandler.ReceivedPacket(protocol.EncryptionHandshake, monotime.Now())
 
@@ -4050,7 +4117,11 @@ func testConnectionPathValidation(t *testing.T, isNATRebinding, disableMTU, df b
 			connectionOptRTT(time.Second),
 		)
 		tc.sendConn.EXPECT().capabilities().Return(connCapabilities{DF: df}).AnyTimes()
-		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{MaxUDPPayloadSize: 1456, MaxDatagramFrameSize: 1456}))
+		require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
+			MaxUDPPayloadSize:         1456,
+			MaxDatagramFrameSize:      1456,
+			InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
+		}))
 		// the client's address was validated during the handshake
 		tc.conn.sentPacketHandler.ReceivedPacket(protocol.EncryptionHandshake, monotime.Now())
 		ping, _ := tc.conn.mtuDiscoverer.GetPing(monotime.Now())
@@ -4270,7 +4341,7 @@ func receivePathChallenge(t *testing.T, tc *testConnection, unpacker *MockUnpack
 	p.data = make([]byte, 10)
 	p.buffer = getPacketBuffer()
 	p.rcvTime = monotime.Now()
-	processed, err := tc.conn.handleShortHeaderPacket(p, false, 0)
+	processed, err := tc.conn.handleShortHeaderPacket(p, false, 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, processed)
 }
@@ -4289,7 +4360,7 @@ func TestConnectionServerPathChallengeOnCurrentPath(t *testing.T) {
 	receivePathChallenge(t, tc, unpacker, challenge, receivedPacket{remoteAddr: tc.remoteAddr})
 	// the PATH_RESPONSE is queued, and sent with the next packet on the current path
 	require.Empty(t, sendQueue.sent)
-	frames, _, _ := tc.conn.framer.Append(nil, nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+	frames, _ := tc.conn.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.Len(t, frames, 1)
 	require.Equal(t, &wire.PathResponseFrame{Data: challenge}, frames[0].Frame)
 }
@@ -4337,7 +4408,7 @@ func TestConnectionPathChallengesInOnePacket(t *testing.T) {
 					default:
 						tc = newServerTestConnection(t, mockCtrl, nil, false, opts...)
 					}
-					c := tc.conn
+					c := tc.conn.Conn
 					queuedFrames(c)
 
 					var data []byte
@@ -4355,7 +4426,7 @@ func TestConnectionPathChallengesInOnePacket(t *testing.T) {
 						protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, data, nil,
 					)
 					// With IETF Multipath QUIC, the client drops packets from unknown server addresses.
-					_, err := c.handleOnePacket(getShortHeaderPacket(t, c.conn.RemoteAddr(), tc.srcConnID, 1, []byte("encrypted")), 0)
+					_, err := c.handleOnePacket(getShortHeaderPacket(t, c.conn.RemoteAddr(), tc.srcConnID, 1, []byte("encrypted")), 0, activePathID)
 					require.NoError(t, err)
 
 					// With IETF Multipath QUIC, the PATH_RESPONSE frames are sent on path 0.
@@ -4374,7 +4445,7 @@ func TestConnectionServerPathChallengeIn0RTTPacket(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	unpacker := NewMockUnpacker(mockCtrl)
 	tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptUnpacker(unpacker))
-	c := tc.conn
+	c := tc.conn.Conn
 	queuedFrames(c)
 
 	var data []byte
@@ -4398,7 +4469,7 @@ func TestConnectionServerPathChallengeIn0RTTPacket(t *testing.T) {
 		hdr:             hdr,
 		data:            data,
 	}, nil)
-	wasProcessed, err := c.handleOnePacket(getLongHeaderPacket(t, tc.remoteAddr, hdr, nil), 0)
+	wasProcessed, err := c.handleOnePacket(getLongHeaderPacket(t, tc.remoteAddr, hdr, nil), 0, activePathID)
 	require.NoError(t, err)
 	require.True(t, wasProcessed)
 	require.Equal(t, [][8]byte{{1}, {2}}, queuedPathResponses(c))
@@ -4418,7 +4489,6 @@ func TestConnectionServerPathProbeFromArrivalAddress(t *testing.T) {
 	)
 	newRemoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: 1234}
 	localAddr := netip.MustParseAddr("127.0.0.2")
-
 	var sentFrames []wire.Frame
 	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), protocol.PathID(0)).DoAndReturn(
 		func(_ protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
@@ -4437,7 +4507,7 @@ func TestConnectionServerPathProbeFromArrivalAddress(t *testing.T) {
 	require.Equal(t, []packetInfo{{addr: localAddr}}, sendQueue.infos)
 	require.Equal(t, []protocol.ECN{protocol.ECNUnsupported}, sendQueue.ecns)
 	// only a single PATH_RESPONSE is sent
-	frames, _, _ := tc.conn.framer.Append(nil, nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+	frames, _ := tc.conn.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	require.Empty(t, frames)
 	require.Equal(t, tc.remoteAddr, tc.conn.RemoteAddr())
 }
@@ -4504,7 +4574,7 @@ func TestConnectionServerPathProbeAmplificationLimit(t *testing.T) {
 		data:       make([]byte, 10),
 		buffer:     getPacketBuffer(),
 		rcvTime:    monotime.Now(),
-	}, false, 0)
+	}, false, 0, activePathID)
 	require.NoError(t, err)
 	require.Len(t, probes, 1)
 	require.NoError(t, tc.conn.sendDuePathChallenges(monotime.Now()))
@@ -4572,7 +4642,7 @@ func TestConnectionServerPathChallengesOnNewPath(t *testing.T) {
 		data:       make([]byte, 80),
 		buffer:     getPacketBuffer(),
 		rcvTime:    monotime.Now(),
-	}, false, 0)
+	}, false, 0, activePathID)
 	require.NoError(t, err)
 	require.Equal(t, []protocol.ByteCount{240, 240, 240, 140, 140, 40}, maxSizes)
 	require.Len(t, probes, 2)
@@ -4597,7 +4667,7 @@ func TestConnectionServerPathChallengesFromValidatedAddress(t *testing.T) {
 		connectionOptSender(sendQueue),
 		connectionOptUnpacker(unpacker),
 	)
-	c := tc.conn
+	c := tc.conn.Conn
 	prevAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: 1234}
 	c.pathManager = newPathManager(c.connIDManager.GetConnIDForPath, c.connIDManager.RetireConnIDForPath, func() time.Duration { return time.Second }, c.logger)
 	c.pathManager.AddPreviousPath(prevAddr, netip.Addr{}, packetInfo{}, monotime.Now())
@@ -4645,7 +4715,7 @@ func TestConnectionServerPathChallengesFromValidatedAddress(t *testing.T) {
 			data:       make([]byte, size),
 			buffer:     getPacketBuffer(),
 			rcvTime:    monotime.Now(),
-		}, false, 0)
+		}, false, 0, activePathID)
 		require.NoError(t, err)
 	}
 
@@ -4683,8 +4753,11 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 		connectionOptSender(sendQueue),
 		connectionOptUnpacker(unpacker),
 	)
-	c := tc.conn
-	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{MaxUDPPayloadSize: 1456}))
+	c := tc.conn.Conn
+	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{
+		MaxUDPPayloadSize:         1456,
+		InitialSourceConnectionID: protocol.ZeroLengthConnectionID,
+	}))
 	// the client's address was validated during the handshake
 	c.sentPacketHandler.ReceivedPacket(protocol.EncryptionHandshake, monotime.Now())
 	// the client uses a connection ID of non-zero length
@@ -4754,7 +4827,7 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 			data:       make([]byte, 1000),
 			buffer:     getPacketBuffer(),
 			rcvTime:    monotime.Now(),
-		}, false, 0)
+		}, false, 0, activePathID)
 		require.NoError(t, err)
 	}
 
@@ -4837,6 +4910,35 @@ func TestConnectionMigrationMTUDiscovery(t *testing.T) {
 			require.Equal(t, !test.disableMTU && test.df, tc.conn.mtuDiscoverer.ShouldSendProbe(now.Add(time.Hour)))
 		})
 	}
+}
+
+func TestConnectionPathChallengeTrackingLimit(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	sph := mockackhandler.NewMockSentPacketHandler(mockCtrl)
+	tc := newClientTestConnection(t, mockCtrl, nil, false,
+		connectionOptHandshakeConfirmed(),
+		connectionOptSentPacketHandler(sph),
+	)
+	require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
+		InitialSourceConnectionID:       tc.destConnID,
+		OriginalDestinationConnectionID: tc.destConnID,
+	}))
+	tr := &Transport{Conn: newUDPConnLocalhost(t), StatelessResetKey: &StatelessResetKey{}}
+	defer tr.Close()
+	path, err := tc.conn.AddPath(tr)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, path.Probe(ctx), context.Canceled)
+
+	// no PATH_RESPONSE is packed if the maximum number of packets is already tracked
+	sph.EXPECT().SendMode(gomock.Any()).Return(ackhandler.SendNone)
+	ok, err := tc.conn.respondOnProbedPath(
+		receivedPacket{transport: tr, remoteAddr: tc.conn.RemoteAddr(), rcvTime: monotime.Now()},
+		[]*wire.PathChallengeFrame{{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}},
+	)
+	require.NoError(t, err)
+	require.True(t, ok)
 }
 
 func TestConnectionMigration(t *testing.T) {
@@ -4927,7 +5029,7 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 		InitialSourceConnectionID:       tc.destConnID,
 		OriginalDestinationConnectionID: tc.destConnID,
 	}))
-	c := tc.conn
+	c := tc.conn.Conn
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	pathConnID := protocol.ParseConnectionID([]byte{1, 2, 3, 4})
 	_, err := c.handleFrame(&wire.NewConnectionIDFrame{SequenceNumber: 1, ConnectionID: pathConnID}, protocol.Encryption1RTT, tc.destConnID, monotime.Now())
@@ -4939,7 +5041,7 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 	require.NoError(t, err)
 	// add the path to the path manager, as Path.Probe does
 	pm := c.pathManagerOutgoing.Load()
-	pm.addPath(path, func() {})
+	pm.addPath(path, func(pathID) {})
 	serverConn := newUDPConnLocalhost(t)
 	queuedFrames(c)
 
@@ -4956,7 +5058,7 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 			buffer:     getPacketBuffer(),
 			rcvTime:    monotime.Now(),
 			transport:  transport,
-		}, false, 0)
+		}, false, 0, activePathID)
 		require.NoError(t, err)
 	}
 
@@ -5001,7 +5103,7 @@ func TestConnectionClientPathChallengeOnHandshakePath(t *testing.T) {
 		InitialSourceConnectionID:       tc.destConnID,
 		OriginalDestinationConnectionID: tc.destConnID,
 	}))
-	c := tc.conn
+	c := tc.conn.Conn
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	pathConnID := protocol.ParseConnectionID([]byte{1, 2, 3, 4})
 	_, err := c.handleFrame(&wire.NewConnectionIDFrame{SequenceNumber: 1, ConnectionID: pathConnID}, protocol.Encryption1RTT, tc.destConnID, monotime.Now())
@@ -5017,7 +5119,7 @@ func TestConnectionClientPathChallengeOnHandshakePath(t *testing.T) {
 	require.NoError(t, err)
 	// add the path to the path manager and take its connection ID, as Path.Probe does
 	pm := c.pathManagerOutgoing.Load()
-	pm.addPath(path, func() {})
+	pm.addPath(path, func(pathID) {})
 	connID, ok := c.connIDManager.GetConnIDForPath(path.id)
 	require.True(t, ok)
 	require.Equal(t, pathConnID, connID)
@@ -5037,7 +5139,7 @@ func TestConnectionClientPathChallengeOnHandshakePath(t *testing.T) {
 			buffer:     getPacketBuffer(),
 			rcvTime:    monotime.Now(),
 			transport:  transport,
-		}, false, 0)
+		}, false, 0, activePathID)
 		require.NoError(t, err)
 	}
 
@@ -5257,7 +5359,7 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 		InitialSourceConnectionID:       tc.destConnID,
 		OriginalDestinationConnectionID: tc.destConnID,
 	}))
-	c := tc.conn
+	c := tc.conn.Conn
 	c.applyTransportParameters()
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	tc.connRunner.EXPECT().RemoveResetToken(gomock.Any()).AnyTimes()
@@ -5285,7 +5387,7 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 		path, err := c.AddPath(tr)
 		require.NoError(t, err)
 		pm := c.pathManagerOutgoing.Load()
-		pm.addPath(path, func() {})
+		pm.addPath(path, func(pathID) {})
 		pm.enqueueProbe(path)
 		_, f, _, ok := pm.NextPathToProbe()
 		require.True(t, ok)
@@ -5295,7 +5397,7 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 	switchToPath := func(path *Path) {
 		t.Helper()
 		require.NoError(t, path.Switch())
-		tr, id, ok := c.pathManagerOutgoing.Load().ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
+		id, tr, ok := c.pathManagerOutgoing.Load().ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
 		require.True(t, ok)
 		// switching to a new path closes the send queue of the previous path
 		c.switchToNewPath(tr, id, monotime.Now())
@@ -5332,7 +5434,7 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 		StatelessResetToken: protocol.StatelessResetToken{4},
 	}, protocol.Encryption1RTT, tc.destConnID, monotime.Now())
 	require.NoError(t, err)
-	tr, id, ok := pm.ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
+	id, tr, ok := pm.ShouldSwitchPath(c.connIDManager.HasConnIDForPath)
 	require.True(t, ok)
 	c.switchToNewPath(tr, id, monotime.Now())
 	require.Equal(t, path2.tr.Conn.LocalAddr(), c.LocalAddr())
@@ -5567,14 +5669,14 @@ func TestConnectionAckDelayExcludesQueueingDelay(t *testing.T) {
 			connectionOptHandshakeConfirmed(),
 			connectionOptUnpacker(unpacker),
 		)
-		c := tc.conn
+		c := tc.conn.Conn
 		rcvTime := monotime.Now()
 		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 			protocol.PacketNumber(1), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{1} /* PING */, nil,
 		)
 		p := getShortHeaderPacket(t, tc.remoteAddr, tc.srcConnID, 1, []byte("foobar"))
 		p.rcvTime = rcvTime
-		c.handlePacket(p)
+		tc.conn.handlePacket(p)
 		// the packet waits in the queue for 20ms before the connection processes it
 		time.Sleep(20 * time.Millisecond)
 		processed, err := c.handlePackets()
@@ -5594,7 +5696,7 @@ func TestConnectionAckDelayExcludesQueueingDelay(t *testing.T) {
 // in the ACK Delay (section 13.2.5 of RFC 9000).
 func TestConnectionAckTime(t *testing.T) {
 	tc := newServerTestConnection(t, nil, nil, false)
-	c := tc.conn
+	c := tc.conn.Conn
 	now := monotime.Now()
 	require.Equal(t, now, c.ackTime(now))
 	c.processingStartTime = now.Add(time.Millisecond)

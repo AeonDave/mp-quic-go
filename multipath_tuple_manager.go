@@ -55,6 +55,12 @@ type tupleManager struct {
 	// No 4-tuple is evicted to free a connection ID before this time:
 	// it takes the client a round trip to replace a retired connection ID.
 	nextConnIDEviction monotime.Time
+	// The unknown 4-tuple that TupleID was last called for. It doesn't have any state yet.
+	unknown struct {
+		id        pathID
+		addr      net.Addr
+		localAddr netip.Addr
+	}
 
 	getConnID    func(pathID) (_ protocol.ConnectionID, ok bool)
 	retireConnID func(pathID)
@@ -76,6 +82,24 @@ func newTupleManager(
 		pto:          pto,
 		logger:       logger,
 	}
+}
+
+// TupleID returns the ID of a 4-tuple. It is used for logging a packet before it is passed to HandlePacketOnTuple.
+// The ID of an unknown 4-tuple is the one that HandlePacketOnTuple uses if it starts validating the 4-tuple.
+// isNew says if the ID wasn't returned for this 4-tuple before.
+func (m *tupleManager) TupleID(remoteAddr net.Addr, localAddr netip.Addr) (_ pathID, isNew bool) {
+	for _, tup := range m.tuples {
+		if addrsEqual(tup.addr, remoteAddr) && tup.localAddr == localAddr {
+			return tup.id, false
+		}
+	}
+	if u := &m.unknown; u.addr == nil || u.id != m.nextID || !addrsEqual(u.addr, remoteAddr) || u.localAddr != localAddr {
+		u.id = m.nextID
+		u.addr = remoteAddr
+		u.localAddr = localAddr
+		return m.nextID, true
+	}
+	return m.nextID, false
 }
 
 // HandlePacketOnTuple is called for a packet received from remoteAddr on the local address in info.

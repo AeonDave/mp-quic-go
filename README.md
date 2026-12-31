@@ -30,7 +30,7 @@ import (
 )
 ```
 
-This module is based on quic-go v0.64.1.
+This module is based on quic-go v0.65.0.
 Its API is that of quic-go, extended with multipath configuration fields and types. To switch from quic-go, replace the import paths.
 
 Go 1.26 or later is required.
@@ -155,6 +155,16 @@ go test -tags picoquic -count=1 ./interop/multipath/...
 
 [docs/MAINTAINING.md](docs/MAINTAINING.md#conformance-tests) describes the other conformance tests: the QUIC interop
 runner, h3spec and fuzzing.
+
+## Supported by
+
+We are very grateful to the following organizations for supporting quic-go with free access to their tools:
+
+* [Codecov](https://app.codecov.io/gh/quic-go/quic-go): code coverage
+* [CodeRabbit](https://www.coderabbit.ai/): AI code review
+* [CodSpeed](https://app.codspeed.io/quic-go/quic-go): continuous benchmarking
+* [Macroscope](https://macroscope.com/): AI code review
+* [OSS-Fuzz](https://github.com/google/oss-fuzz/tree/master/projects/quic-go): continuous fuzzing
 
 ## License
 

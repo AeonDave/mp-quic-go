@@ -234,6 +234,12 @@ ADD_ADDRESS frames are logged as `add_address` frames, and the `add_address` tra
 `"add_address": true`.
 Congestion control, ECN and metrics events describe path 0.
 
+The 4-tuples are identified by the `tuple` of the packets, and logged in `transport:tuple_assigned` events. Path 0 uses the
+empty tuple ID, path N uses `pathN`. When the server validates another 4-tuple of a path, that 4-tuple gets the tuple ID
+`pathN-M`. After the path migrated, `pathN` is assigned to its new 4-tuple. A client that validates the server's preferred
+address uses `preferred` until it migrates to it, and `original` for packets that still arrive from the original address.
+`qlog.RedactIPs` also redacts the addresses in `add_address` and `observed_address` frames.
+
 ## Tests and interoperability
 
 - `integrationtests/self/multipath_test.go` and `multipath_linux_test.go` use the public API over UDP: two paths (on
@@ -242,7 +248,7 @@ Congestion control, ECN and metrics events describe path 0.
   abandoning path 0; NAT rebinding of one path. `TestMultipathSinglePathInterop` checks that an endpoint with a
   multipath controller and one without use standard QUIC (transfer, key updates, connection migration, 0-RTT).
 - `integrationtests/upstream` (a separate module) runs endpoints with a multipath controller against upstream
-  quic-go v0.64.1 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
+  quic-go v0.65.0 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
 - `integrationtests/fips` transfers data over two paths with and without FIPS 140-3 mode.
 - `interop/multipath` runs against picoquic in Docker (build tag `picoquic`), in both roles, with and without
   multipath. Its [README](../interop/multipath/README.md) lists the results and the picoquic issues found.

@@ -127,8 +127,8 @@ The tests of quic-go stay, with the path ID 0 added where a signature changed. M
 
 - Paths are identified by the local address as well (`path.local`), for the server's preferred address (see below).
   `HandlePacket` and `SwitchToPath` are quic-go's methods, and call `HandlePacketOnLocalAddr` and
-  `SwitchToPathOnLocalAddr` with the invalid address. Changes of quic-go to these methods go to the `...OnLocalAddr`
-  variants. `HandlePacketOnLocalAddr` also takes the packet info, which is used to send to the path.
+  `SwitchToPathOnLocalAddr` with the invalid address. The same applies to `GetOrCreatePath` and
+  `GetOrCreatePathOnLocalAddr`. Changes of quic-go to these methods go to the `...OnLocalAddr` variants. `HandlePacketOnLocalAddr` also takes the packet info, which is used to send to the path.
 - The anti-amplification limit and the second path validation (section 8.2.1): `AddrValidated`,
   `ChallengeNotExpanded`, `PopDueChallenge` and the fields `addrValidated`, `sentChallenge.notExpanded` and
   `challengeDue`.
@@ -149,9 +149,8 @@ PATH_CHALLENGE or PATH_RESPONSE frames to 1200 bytes (`pathValidationPadding`).
 
 `path_manager_outgoing.go`, the client's path manager, is quic-go's file, with two additions: `InactivePathConnID`
 returns the connection ID of the path that a PATH_CHALLENGE received on a `Transport` is answered on
-(`respondOnProbedPath`; the `Transport` records itself in `receivedPacket.transport`), and `ShouldSwitchPath` also
-returns the ID of the path, so that `switchToNewPath` uses the path's connection ID. `ShouldSwitchPath` delays the
-switch until a connection ID is available for the path (`connIDManager.HasConnIDForPath`). `switchToNewPath` enables
+(`respondOnProbedPath`; the `Transport` records itself in `receivedPacket.transport`), and `ShouldSwitchPath` delays
+the switch until a connection ID is available for the path (`connIDManager.HasConnIDForPath`). `switchToNewPath` enables
 or disables ECN for the new connection (`SetECNEnabled`).
 
 With IETF Multipath QUIC, a server validates the 4-tuples of each path with a `tupleManager`
@@ -159,6 +158,16 @@ With IETF Multipath QUIC, a server validates the 4-tuples of each path with a `t
 whether the change applies to the tuple manager as well. Unlike the path manager, it also evicts a 4-tuple that no
 packet was received from for `pathTimeout` when no connection ID of the path is left for a new 4-tuple: retiring its
 connection ID makes the client provide a new one.
+
+quic-go registers a `pathReceiver` on every `Transport` of a connection, and queues the packets in a
+`receivedPacketQueue` together with the `pathReceiver` they were received by. Here, `connRunners` maps every
+`Transport` to a `packetHandler` instead, since the Transports of the server's preferred address register a
+`preferredAddrPacketHandler`.
+
+The TupleIDs of the qlog (`qlog.TupleAssigned`, and the `Tuple` of packets) are assigned in `connection_logging.go`:
+`activeTupleID` for sent packets, `receivedTupleID` for received packets, and `multipathProbeTupleID` for the 4-tuples
+of a `tupleManager` (`tupleManager.TupleID`). `qlog.RedactIPs` needs to handle every event and frame that contains an
+address, including the frames of the extensions (`redactFrames`).
 
 New paths, and paths after a migration, start with `Config.newPathPacketSize` (1200 bytes, unless
 `Config.InitialPacketSize` is set), as quic-go does after a migration. `Config.InitialPacketSize` is 0 if the
@@ -239,12 +248,14 @@ replace them with quic-go's code if quic-go fixes the same problem:
 - `internal/wire/frame_parser.go`: DATAGRAM frames without support are a PROTOCOL_VIOLATION (RFC 9221).
   `ResetStreamFrame.IsResetStreamAt` records the frame type for `receive_stream.go`.
 - `http3`: truncated frames (`isTruncatedFrame`, `Stream.Read`, `RequestStream.ReadResponse`, `handleRequestStream`),
-  `Stream.Close` resets a stream after a failed write, HEADERS frames on CONNECT streams (`Stream.isConnect`), the
-  Content-Length check of short bodies (`body.Read`), `:scheme` (`requestFromHeaders`), `checkUniStreams`,
+  `Stream.Close` resets a stream whose last frame is still incomplete after a failed write
+  (`Stream.incompleteFrame`; quic-go completes the frame with the next write), an informational response header that
+  was only written partially is completed first (`responseWriter.informationalBuf`), HEADERS frames on CONNECT
+  streams (`Stream.isConnect`), the
+  Content-Length check of short bodies (`body.Read`: as in quic-go, the error is `io.ErrUnexpectedEOF`; here, a short
+  response also resets the stream), `:scheme` (`requestFromHeaders`), `checkUniStreams`,
   `rawConn.sendDatagram` waits for the SETTINGS, and the client retries 0-RTT requests rejected with 425.
   `checkFieldSection` rewrites a non-zero Delta Base to 0 for the qpack decoder (RFC 9204, section 4.5.1.2).
-  quic-go's `TestHTTPDeadlines` expects a truncated body after the server's write deadline; here the stream is
-  reset.
 - The HTTP/3 control stream, SETTINGS, push frame and QPACK stream rules of the earlier fixes (see the changelog).
 
 Update COMPLIANCE.md when a change affects a requirement: the tables are maintained by hand. Keep the function

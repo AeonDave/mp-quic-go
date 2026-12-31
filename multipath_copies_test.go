@@ -33,7 +33,7 @@ func (h *countingFrameHandler) OnLost(wire.Frame)  { h.lost++ }
 func newMPCopiesTestConn(t *testing.T) *mpPathTestConn {
 	t.Helper()
 	tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-	c := tc.conn
+	c := tc.conn.Conn
 	c.multipathController = &selectingTestController{selectPath: func(paths []PathInfo) PathID { return paths[len(paths)-1].ID }}
 	require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 	pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
@@ -54,7 +54,7 @@ func (tc *mpPathTestConn) sendTestPacket(pathID protocol.PathID, frames []ackhan
 func TestMultipathReinjectionOnOtherPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
 		policy.SetReinjectionDelay(0)
@@ -119,7 +119,7 @@ func (c *reinjectionTargetController) SelectReinjectionTarget(ctx ReinjectionTar
 func TestMultipathReinjectionTargetSelector(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
-		c := tc.conn
+		c := tc.conn.Conn
 		ctrl := &reinjectionTargetController{target: 2}
 		ctrl.selectPath = func(paths []PathInfo) PathID { return paths[0].ID }
 		c.multipathController = ctrl
@@ -149,7 +149,7 @@ func TestMultipathReinjectionTargetSelector(t *testing.T) {
 func TestMultipathReinjectionQueueLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
 		policy.SetReinjectionDelay(0)
@@ -187,7 +187,7 @@ func TestMultipathReinjectionQueueLimit(t *testing.T) {
 func TestMultipathReinjectOnPTO(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
 		policy.SetReinjectOnPTO(true)
@@ -263,7 +263,7 @@ func TestMultipathReinjectOnPTO(t *testing.T) {
 func TestMultipathReinjectOnPTOPathFailed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
 		policy.SetReinjectOnPTO(true)
@@ -350,7 +350,7 @@ func TestMultipathReinjectOnPTOAfterStreamReset(t *testing.T) {
 func testMultipathReinjectOnPTOAfterStreamReset(t *testing.T, resetStreamAt bool) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
 		policy.SetReinjectOnPTO(true)
@@ -415,7 +415,7 @@ func testMultipathReinjectOnPTOAfterStreamReset(t *testing.T, resetStreamAt bool
 func TestMultipathReinjectOnPTOStreamDataBlocked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
 		policy.SetReinjectOnPTO(true)
@@ -450,7 +450,7 @@ func TestMultipathReinjectOnPTOStreamDataBlocked(t *testing.T) {
 func TestMultipathDuplicationLostCopy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathDuplicationPolicy()
 		policy.Enable()
 		policy.AddStreamForDuplication(4)
@@ -510,7 +510,7 @@ func TestMultipathDuplicationLostCopy(t *testing.T) {
 func TestMultipathDuplicationAfterStreamReset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPCopiesTestConn(t)
-		c := tc.conn
+		c := tc.conn.Conn
 		policy := NewMultipathDuplicationPolicy()
 		policy.Enable()
 		policy.AddStreamForDuplication(4)
