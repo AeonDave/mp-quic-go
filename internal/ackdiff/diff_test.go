@@ -11,9 +11,8 @@
 //	SEEDS=5000 go test -count=1 ./internal/ackdiff  # more runs per combination than the default of 1000
 //
 // The comparison tolerates these differences between the two handlers:
-//   - With multipath, the order of the qlog events of one step doesn't matter.
-//   - The loss of a path probe packet placeholder (length 0) is not compared: the old handler reports it to the
-//     observer for path 0, the new one for the path the packet was sent on.
+//   - The loss of a path probe packet placeholder (length 0) is compared without its path: the old handler reports it
+//     to the observer for path 0, the new one for the path the packet was sent on.
 //   - With multipath, the path probe timer of a path can expire at the same time as its PTO or loss timer.
 //     The old handler handled the PTO or loss timer first. The new one handles the path probe timer first, as quic-go
 //     does, and the other timer right after it. The old handler is switched to the new order
@@ -127,9 +126,6 @@ func (o obsOld) record(what string, e oldh.PacketEvent) {
 func (o obsOld) OnPacketSent(e oldh.PacketEvent)  { o.record("sent ", e) }
 func (o obsOld) OnPacketAcked(e oldh.PacketEvent) { o.record("acked ", e) }
 func (o obsOld) OnPacketLost(e oldh.PacketEvent) {
-	if e.Length == 0 && e.IsPathProbePacket {
-		return // placeholder of a path probe packet: the fork reports it for path 0
-	}
 	o.record("lost ", e)
 }
 
@@ -137,7 +133,12 @@ type obsNew struct{ r *rec }
 
 func (o obsNew) OnPacketSent(e newh.PacketEvent)  { obsOld(o).OnPacketSent(conv(e)) }
 func (o obsNew) OnPacketAcked(e newh.PacketEvent) { obsOld(o).OnPacketAcked(conv(e)) }
-func (o obsNew) OnPacketLost(e newh.PacketEvent)  { obsOld(o).OnPacketLost(conv(e)) }
+func (o obsNew) OnPacketLost(e newh.PacketEvent) {
+	if e.Length == 0 && e.IsPathProbePacket {
+		e.PathID = 0 // placeholder of a path probe packet: the old handler reports it for path 0
+	}
+	obsOld(o).OnPacketLost(conv(e))
+}
 
 func conv(e newh.PacketEvent) oldh.PacketEvent {
 	return oldh.PacketEvent{
@@ -222,10 +223,6 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		require.Equal(t, a.cc, b.cc, op)
 		a.cc, b.cc = a.cc[:0], b.cc[:0]
 		require.Equal(t, slices.Sorted(maps.Keys(a.registered)), slices.Sorted(maps.Keys(b.registered)), "registered congestion controllers "+op)
-		if enabled {
-			slices.Sort(a.ql)
-			slices.Sort(b.ql)
-		}
 		require.Equal(t, a.ql, b.ql, "qlog "+op)
 		a.ql, b.ql = a.ql[:0], b.ql[:0]
 		require.Equal(t, o.GetLossDetectionTimeout(), n.GetLossDetectionTimeout(), op)
