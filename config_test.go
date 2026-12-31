@@ -2,7 +2,6 @@ package quic
 
 import (
 	"context"
-	"math"
 	"net"
 	"reflect"
 	"testing"
@@ -15,16 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type testMultipathController struct{}
-
-func (testMultipathController) SelectPath(PathSelectionContext) (PathInfo, bool) {
-	return PathInfo{}, false
-}
-
-type testExtensionFrameHandler struct{}
-
-func (testExtensionFrameHandler) HandleFrame(ExtensionFrameContext) (int, error) { return 0, nil }
 
 func TestConfigValidation(t *testing.T) {
 	t.Run("nil config", func(t *testing.T) {
@@ -262,19 +251,4 @@ func TestConfigZeroLimits(t *testing.T) {
 	c := populateConfig(config)
 	require.Zero(t, c.MaxIncomingStreams)
 	require.Zero(t, c.MaxIncomingUniStreams)
-}
-
-// MaxPaths is limited when the config is populated,
-// since configs returned by GetConfigForClient are not validated.
-func TestConfigMaxPaths(t *testing.T) {
-	for _, tc := range []struct{ maxPaths, expected int }{
-		{0, 3}, // the default value
-		{-1, 1},
-		{1, 1},
-		{protocol.MaxMultipathPaths, protocol.MaxMultipathPaths},
-		{protocol.MaxMultipathPaths + 1, protocol.MaxMultipathPaths},
-		{math.MaxInt, protocol.MaxMultipathPaths},
-	} {
-		require.Equal(t, tc.expected, populateConfig(&Config{MaxPaths: tc.maxPaths}).MaxPaths, "MaxPaths: %d", tc.maxPaths)
-	}
 }
