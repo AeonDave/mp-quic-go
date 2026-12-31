@@ -1520,7 +1520,7 @@ func (h *sentPacketHandler) pathLossDetectionTime(now monotime.Time, r *pathReco
 		}
 	}
 	if _, p := r.hist.FirstOutstandingPathProbe(); p != nil {
-		if lossTime := p.SendTime.Add(pathProbePacketLossTimeout); alarm.Time.IsZero() || lossTime.Before(alarm.Time) {
+		if lossTime := p.SendTime.Add(pathProbePacketLossTimeout); alarm.Time.IsZero() || lossTime.Before(alarm.Time) || (PathProbeTimerFirst && lossTime.Equal(alarm.Time)) {
 			alarm = alarmTimer{
 				Time:            lossTime,
 				TimerType:       qlog.TimerTypePathProbe,

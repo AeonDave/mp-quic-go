@@ -17,3 +17,8 @@ func SetPacketsUntilSkip(h MultipathSentPacketHandler, pathID protocol.PathID, n
 func NextPacketNumber(h MultipathSentPacketHandler, pathID protocol.PathID) protocol.PacketNumber {
 	return h.(*sentPacketHandler).path(pathID).pns.next
 }
+
+// PathProbeTimerFirst makes the handler treat equal timers of a path like quic-go does with IETF Multipath QUIC:
+// if the path probe timer and the PTO or loss timer of a path expire at the same time, the path probe timer comes
+// first. Without it, the other timer does, as this module did before every path used quic-go's handler.
+var PathProbeTimerFirst bool
