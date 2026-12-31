@@ -14,9 +14,9 @@ A sync therefore consists of two commits:
 2. A merge of that commit into the development branch, which resolves the conflicts with the changes made
    by this module.
 
-The merge base of a sync is always a quic-go commit with the original module path: the parent of the
-mechanical commit of the previous sync. The mechanical commit of the previous sync is the same tree with the
-new module path, and it is used as the merge base when resolving conflicts (see below).
+`scripts/sync-upstream.sh` creates both (see [Syncing with quic-go](#syncing-with-quic-go)). It merges using the last
+merged quic-go commit, with the module path rewritten, as the merge base. That commit is named in
+`scripts/upstream-commit`, and its mechanical commit in `scripts/upstream-base`.
 
 Each row of the table lists the parent of the sync's mechanical commit, which is the merge base of the next sync:
 
@@ -56,10 +56,50 @@ storage:
 Most of the core files (`connection.go`, `packet_packer.go`, `internal/ackhandler`,
 `internal/handshake`, `internal/wire`, ...) are changed by this module; the sections below describe how.
 
+## Footprint
+
+Every line that this module changes in a quic-go file can conflict in the next sync. `scripts/footprint.sh` counts
+those changes: hunks, added and deleted lines of every quic-go `.go` file, compared with the commit in
+`scripts/upstream-base`, and the number and size of the files that this module added. Test files are listed, but not
+enforced, and generated mocks are not counted. The script measures the tracked files of the work tree (`git add` new
+files to include them), or the revision given as an argument.
+
+```sh
+scripts/footprint.sh --check    # fails if a file grew beyond scripts/footprint.baseline
+scripts/footprint.sh --update   # rewrites the baseline
+```
+
+A file fails the check if it has more hunks or more deleted lines than the baseline records, or if it is changed but
+not listed. CI runs `--check` (`.github/workflows/footprint.yml`). Run it before and after every sync. A change that
+lowers the footprint updates the baseline in the same commit. Before raising the baseline, check whether the new code
+can go into a file of this module, leaving a one-line hook in the quic-go file.
+
+`scripts/upstream-base` changes with each sync. The mechanical commit it names is only reachable through the merge
+commit of the sync, so don't squash or rebase a sync.
+
 ## Multipath changes to the core files
 
 The multipath code keeps the structure of quic-go, so that upstream changes can be applied to it. Without IETF
 Multipath QUIC, path 0 is the only path, and the multipath branches are not taken.
+
+### Access to `Conn.mp`
+
+`Conn.mp` is nil until multipath is negotiated. `maybeNegotiateMultipath` assigns it once, on the run loop and under
+`connStateMutex`, when the peer's transport parameters are received, which is before `handshakeCompleteChan` is
+closed. Restored 0-RTT transport parameters don't assign it.
+
+The run loop reads it without a lock. Any other goroutine reads it only if one of these applies:
+
+- it holds `connStateMutex` (`ConnectionState`, via `supportsMultipath`);
+- it saw `handshakeCompleteChan` closed (`ClosePath`, `SetPathStatus`, `deferredPath.resolve`, and `AddPath` and
+  `AddPathFromAddr` after `waitForMultipathNegotiation`);
+- the connection didn't advertise multipath, so that it is never assigned (`waitForMultipathNegotiation` returns
+  false right away; `advertisedMultipath` is only set while the connection is constructed).
+
+A `Path` keeps the pointer it got when it was created (`mpPathHandle.mp`).
+
+The fields of `multipathState` belong to the run loop. Other goroutines don't access them: they post an `mpRequest`
+(`postRequest`, which takes its own lock), or read the snapshot that `Conn.Paths` returns (`mpPaths`).
 
 ### internal/ackhandler
 
@@ -257,7 +297,6 @@ Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY
 - `sent_packet_handler.go`: `pathRecovery.firstRTTSampleTime`, set in `ReceivedAck` and reset on migration;
   `detectLostPackets` establishes persistent congestion (`updatePersistentCongestion`); `queueProbePacket` calls
   `DeclareProbed`; `detectAndRemoveAckedPackets` removes acknowledged probed packets without processing them.
-
 When quic-go changes the sent packet history, check that the `precedingAcked` value still reaches the next packet
 whenever a packet leaves the history (acknowledged, declared lost or removed). If quic-go implements persistent
 congestion, replace this code with quic-go's, and keep the per-path state.
@@ -310,27 +349,27 @@ and test names in it valid; a renamed function is easy to miss.
 
 ## Rewriting the module path
 
-The module path is rewritten everywhere, with these rules:
+`scripts/sync-upstream.sh` applies these rules to the quic-go commits:
 
-- Links to the quic-go repository (`https://github.com/quic-go/quic-go/...`) are kept, so that references to quic-go
-  issues, pull requests and wiki pages keep working. Every other occurrence of `github.com/quic-go/quic-go` is
-  rewritten: imports, `go.mod` files, mockgen directives and generated mocks, the lint configuration, package paths
-  in `-ldflags`, the fuzzing scripts and the CI workflows.
+- In `.go` files, the root `go.mod` and `.golangci.yml`, `github.com/quic-go/quic-go` is rewritten, except in links
+  (`https://github.com/quic-go/quic-go/...`), so that references to quic-go issues, pull requests and wiki pages keep
+  working.
 - Imports of the root package are named `quic`, since the last element of the import path (`mp-quic-go`) differs
   from the package name. goimports requires the explicit name.
 - `gofmt` sorts the imports again, since the import paths sort differently.
+- `integrationtests/upstream` is not rewritten: it tests against the real quic-go.
 
-The following commands apply these rules to the checked out tree:
+Other files that name the module path (the CI workflows, the `go.mod` files of the integration tests, the Dockerfile
+of the interop tests, the fuzzing scripts) were changed by hand. A merge keeps those changes, but a module path that
+quic-go adds to such a file needs to be rewritten in the merge commit.
 
-```sh
-git grep -l -I -F 'github.com/quic-go/quic-go' |
-  xargs perl -pi -e 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/AeonDave/mp-quic-go}g'
-git grep -l -E '^\s*(import\s+)?"github.com/AeonDave/mp-quic-go"$' -- '*.go' |
-  xargs perl -pi -e 's{^(\s*(?:import\s+)?)"github\.com/AeonDave/mp-quic-go"$}{$1quic "github.com/AeonDave/mp-quic-go"}'
-gofmt -w .
-```
+The mechanical commits up to 38756a9a followed different rules: they also rewrote the links, and didn't name the
+imports of the root package. Both were corrected afterwards, except for two links in test files, so against 38756a9a
+these corrections count as changes to quic-go files. Expect the footprint to drop with the first sync done with the
+script: when the script was added, 91 quic-go non-test files differed from 38756a9a, and 73 from 20b2c26e rewritten
+by the current rules. Until that sync, the script notes that the rules changed since 38756a9a.
 
-The same commands can be used to backport a single quic-go commit between syncs:
+To backport a single quic-go commit between syncs:
 
 ```sh
 git format-patch -1 --stdout <commit> |
@@ -343,90 +382,46 @@ If the commit adds imports of the root package, name them `quic` and run `gofmt`
 Note backported fixes in `CHANGELOG.md` with the quic-go pull request number, so that the upstream version can be
 used when the release containing the fix is merged.
 
-## Syncing with a quic-go release
+## Syncing with quic-go
 
-The following steps use quic-go vX.Y.Z and the development branch `next`.
+The script needs git 2.40 or later, perl, gofmt and a clean work tree. It runs on Linux and in Git Bash. Add the
+remote once, then run the script on the branch that receives the sync, with a release tag, `upstream/master` or a
+commit hash:
 
-1. Fetch the release into a temporary branch, without fetching the quic-go tags, and check the commit against the
-   tag on GitHub:
+```sh
+git remote add upstream https://github.com/quic-go/quic-go
+git switch next
+scripts/sync-upstream.sh vX.Y.Z
+```
 
-   ```sh
-   git fetch --no-tags https://github.com/quic-go/quic-go refs/tags/vX.Y.Z
-   git branch upstream-sync-vX.Y.Z 'FETCH_HEAD^{commit}'
-   git ls-remote https://github.com/quic-go/quic-go 'refs/tags/vX.Y.Z^{}'
-   ```
+It rewrites the last merged and the new quic-go commit by the rules above, commits the second tree as the mechanical
+commit (with the quic-go commit as its parent), and merges it into `HEAD`, with the first tree as the merge base. The
+result is left in the index and the work tree, with `MERGE_HEAD` set, and `scripts/upstream-base` and
+`scripts/upstream-commit` updated. The script fetches only from the `upstream` remote, doesn't add quic-go's tags to
+this repository (which has its own), and never pushes. `git merge --abort` undoes the merge.
 
-   To sync with a commit of the quic-go master branch, fetch `refs/heads/master` instead, and use the abbreviated
-   commit hash instead of vX.Y.Z.
+For a release, check that the commit in `scripts/upstream-commit` is the one that
+`git ls-remote upstream 'refs/tags/vX.Y.Z^{}'` prints. Then:
 
-2. In a separate worktree of the temporary branch, rewrite the module path (see above). Check that the result
-   builds and passes the linters before committing it:
-
-   ```sh
-   go build ./... && go vet ./... && golangci-lint run ./...
-   (cd integrationtests/fips && go vet ./...)
-   git commit -a -m "rewrite module path to github.com/AeonDave/mp-quic-go (quic-go vX.Y.Z)"
-   ```
-
-   This commit only contains the mechanical rewrite. Don't make any other changes in it.
-
-3. Merge the temporary branch into the development branch:
-
-   ```sh
-   git switch next
-   git -c merge.conflictStyle=zdiff3 merge --no-ff --no-commit upstream-sync-vX.Y.Z
-   ```
-
-4. Many conflicts are only caused by the rewrite: one side changed a line, and the other side rewrote the module
-   path in it. Merge these files again, using the mechanical commit of the previous sync as the merge base.
-   Check that its parent is the merge base reported by git first:
-
-   ```sh
-   R=$(git log --format=%H -1 --grep '^rewrite module path to github.com/AeonDave/mp-quic-go' HEAD)
-   test "$(git rev-parse "$R^")" = "$(git merge-base HEAD upstream-sync-vX.Y.Z)"
-
-   tmp=$(mktemp -d)
-   for f in $(git diff --name-only --diff-filter=U); do
-     # only files that exist on both sides and in the merge base
-     git cat-file -e ":2:$f" 2>/dev/null && git cat-file -e ":3:$f" 2>/dev/null &&
-       git cat-file -e "$R:$f" 2>/dev/null || continue
-     git show "$R:$f" > "$tmp/base"
-     git show ":2:$f" > "$tmp/ours"
-     git show ":3:$f" > "$tmp/theirs"
-     if git merge-file --zdiff3 -L HEAD -L base -L upstream "$tmp/ours" "$tmp/base" "$tmp/theirs"; then
-       cp "$tmp/ours" "$f" && git add "$f"
-     else
-       cp "$tmp/ours" "$f"
-     fi
-   done
-   ```
-
-   If the merge base is not the parent of a mechanical commit (as for the first sync), use the merge base with
-   the module path rewritten instead.
-
-5. Resolve the remaining conflicts by hand. Files deleted by quic-go and only changed by this module through the
-   rewrite (or through changes that no longer apply) are deleted. For code:
+1. Resolve the conflicts. Files that this module removed (see [Files](#files)) stay removed when quic-go changes them,
+   and files that quic-go deleted are deleted unless this module's changes to them are still needed. For code:
    - Keep the multipath behavior, and adapt it to the upstream changes. Upstream changes that don't conflict can
      still break the multipath code, so read the quic-go release notes and the diff of the core files
      (`connection.go`, `packet_packer.go`, `framer.go`, `send_queue.go`, `send_conn.go`,
      `internal/ackhandler`, `internal/wire`).
    - Use the upstream version of fixes that were backported, and remove duplicate code that git merged twice.
      A useful check is to compare this module's changes to the merge base before and after the merge, file by
-     file (`git diff <merge base, rewritten> HEAD` against `git diff upstream-sync-vX.Y.Z <merged tree>`).
+     file.
    - Update `go.mod`: use the upstream Go version and dependency versions, unless this module needs a newer one.
-
-6. Run the checks below, and fix the problems they find. Changes that are needed to make the merged tree build and
+2. Look for module paths that the merge added to other files, and rewrite them:
+   `git diff --cached -U0 | grep -E '^\+.*github\.com/quic-go/quic-go'`.
+3. Run the checks below, and fix the problems they find. Changes that are needed to make the merged tree build and
    pass the tests belong to the merge commit. Unrelated fixes are separate commits after the merge.
-
-7. Commit the merge with the subject `merge quic-go vX.Y.Z`, and describe how the conflicts were resolved in the
-   commit message. Then delete the temporary branch and its worktree:
-
-   ```sh
-   git worktree remove <worktree>
-   git branch -D upstream-sync-vX.Y.Z
-   ```
-
-8. Update the upstream base in `README.md` and `CHANGELOG.md`, and add a row to the table above.
+4. Commit the merge with `git commit`, with the subject `merge quic-go vX.Y.Z`, and describe how the conflicts were
+   resolved.
+5. Run `scripts/footprint.sh --check`, review the files it reports, and commit the result of
+   `scripts/footprint.sh --update`.
+6. Update the upstream base in `README.md` and `CHANGELOG.md`, and add a row to the table above.
 
 ## Checks
 
@@ -447,6 +442,7 @@ go list ./... | grep -v '/internal/ackhandler$' | xargs go fix -diff
 go fix -diff -slicesbackward=false ./internal/ackhandler
 .github/workflows/go-generate.sh
 go tool gcassert ./...
+scripts/footprint.sh --check
 ```
 
 `TestFrameParserAllocs` is skipped under the race detector, since the race instrumentation allocates.
