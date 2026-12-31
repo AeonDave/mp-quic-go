@@ -41,6 +41,7 @@ The following files are maintained by this module, and conflicts are resolved in
   protection of multipath connections in addition to the text of quic-go)
 - the multipath code (`multipath*.go`, `multi_socket_manager.go`, the frames of the multipath and address
   advertisement extensions in `internal/wire`, `example/multipath` and their tests)
+- the `*_fork.go` and `*_fork_test.go` files (see [Footprint](#footprint))
 
 The quic-go contribution policy and the quic-go issue and pull request templates describe the processes of the
 quic-go project. They are not part of this module, and are removed in the merge when quic-go adds or changes them.
