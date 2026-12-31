@@ -14,7 +14,11 @@ import (
 
 const (
 	maxPathResponses = 256
-	maxControlFrames = 16 << 10
+	// The maximum number of PATH_RESPONSE frames sent in response to a single packet.
+	// They fit into a datagram of 1200 bytes, even if the packet contains other frames.
+	// The peer has no reason to send more PATH_CHALLENGE frames in a packet, so the excess ones are ignored.
+	maxPathResponsesPerPacket = 100
+	maxControlFrames          = 16 << 10
 )
 
 // sendState says what a stream can send after popping a STREAM frame.
@@ -86,7 +90,9 @@ type framer struct {
 	retransmissionQueue [8]ringbuffer.RingBuffer[protocol.StreamID]
 
 	controlFrameMutex sync.Mutex
-	pathResponses     []*wire.PathResponseFrame
+	// The PATH_RESPONSE frames sent in response to the same packet are packed into the same packet.
+	pathResponses    [][]*wire.PathResponseFrame
+	numPathResponses int
 	// Frames that aren't queued by any of the types below, e.g. frames of the multipath extension and custom frames.
 	controlFrames              []ackhandler.Frame
 	queuedTooManyControlFrames bool
@@ -206,17 +212,20 @@ func (f *framer) queueControlFrame(frame ackhandler.Frame) {
 	f.controlFrames = append(f.controlFrames, frame)
 }
 
-func (f *framer) QueuePathResponse(frame *wire.PathResponseFrame) {
+// QueuePathResponse queues the PATH_RESPONSE frames sent in response to a packet.
+func (f *framer) QueuePathResponse(frames ...*wire.PathResponseFrame) {
 	f.controlFrameMutex.Lock()
 	defer f.controlFrameMutex.Unlock()
 
 	// Only queue up to maxPathResponses PATH_RESPONSE frames.
 	// This limit should be high enough to never be hit in practice,
 	// unless the peer is doing something malicious.
-	if len(f.pathResponses) >= maxPathResponses {
+	frames = frames[:min(len(frames), maxPathResponses-f.numPathResponses)]
+	if len(frames) == 0 {
 		return
 	}
-	f.pathResponses = append(f.pathResponses, frame)
+	f.pathResponses = append(f.pathResponses, frames)
+	f.numPathResponses += len(frames)
 }
 
 // UpdateStreamsBlocked sets the stream limit for a stream type.
@@ -412,14 +421,22 @@ func (f *framer) AppendControlFrames(
 	defer f.controlFrameMutex.Unlock()
 
 	var length protocol.ByteCount
-	// add a PATH_RESPONSE first, but only pack a single PATH_RESPONSE per packet
+	// add PATH_RESPONSEs first, but only pack the PATH_RESPONSEs sent in response to a single packet
 	if len(f.pathResponses) > 0 {
-		frame := f.pathResponses[0]
-		frameLen := frame.Length(v)
-		if frameLen <= maxLen {
+		responses := f.pathResponses[0]
+		for len(responses) > 0 {
+			frameLen := responses[0].Length(v)
+			if length+frameLen > maxLen {
+				break
+			}
 			// Lost PATH_RESPONSE frames aren't retransmitted (RFC 9000, Section 13.3).
-			frames = append(frames, ackhandler.Frame{Frame: frame})
+			frames = append(frames, ackhandler.Frame{Frame: responses[0]})
 			length += frameLen
+			responses = responses[1:]
+			f.numPathResponses--
+		}
+		f.pathResponses[0] = responses
+		if len(responses) == 0 {
 			f.pathResponses = f.pathResponses[1:]
 		}
 	}

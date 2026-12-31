@@ -612,6 +612,36 @@ func Test0RTT(t *testing.T) {
 	})
 }
 
+// 0-RTT is also accepted if the tls.Config used for the connection is returned by GetConfigForClient.
+func Test0RTTGetConfigForClient(t *testing.T) {
+	clientConf, serverConf := getTLSConfigs()
+	csc := newMockClientSessionCache()
+	clientConf.ClientSessionCache = csc
+	serverConf.SetSessionTicketKeys([][32]byte{{1, 2, 3}})
+	conf := serverConf.Clone()
+	serverConf.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return conf, nil }
+	for i := range 2 {
+		client, _, clientErr, server, _, serverErr := handshakeWithTLSConf(
+			t,
+			clientConf, serverConf,
+			utils.NewRTTStats(), utils.NewRTTStats(),
+			&wire.TransportParameters{ActiveConnectionIDLimit: 2},
+			&wire.TransportParameters{ActiveConnectionIDLimit: 2},
+			true,
+		)
+		require.NoError(t, clientErr)
+		require.NoError(t, serverErr)
+		select {
+		case <-csc.puts:
+		case <-time.After(time.Second):
+			t.Fatal("didn't receive a session ticket")
+		}
+		require.Equal(t, i == 1, server.ConnectionState().DidResume)
+		require.Equal(t, i == 1, server.ConnectionState().Used0RTT)
+		require.Equal(t, i == 1, client.ConnectionState().Used0RTT)
+	}
+}
+
 func Test0RTTReducedLimits(t *testing.T) {
 	clientConf, serverConf := getTLSConfigs()
 	csc := newMockClientSessionCache()
@@ -711,6 +741,173 @@ func Test0RTTReplay(t *testing.T) {
 	require.True(t, server.ConnectionState().DidResume)
 	require.False(t, server.ConnectionState().Used0RTT)
 	require.False(t, client.ConnectionState().Used0RTT)
+}
+
+// Resuming a session only uses up the session ticket for 0-RTT if 0-RTT is accepted.
+func TestResumptionWithout0RTTDoesntUseTicket(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// configures the connections that resume the session without using 0-RTT
+		configure func(clientConf, serverConf *tls.Config) (clientEnables0RTT bool)
+	}{
+		{
+			name:      "client doesn't offer 0-RTT",
+			configure: func(_, _ *tls.Config) bool { return false },
+		},
+		{
+			name: "client doesn't offer 0-RTT, GetConfigForClient",
+			configure: func(_, serverConf *tls.Config) bool {
+				conf := serverConf.Clone()
+				serverConf.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return conf, nil }
+				return false
+			},
+		},
+		{
+			name: "different ALPN",
+			configure: func(clientConf, serverConf *tls.Config) bool {
+				clientConf.NextProtos = []string{"crypto-setup", "other"}
+				serverConf.NextProtos = []string{"other"}
+				return true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConf, serverConf := getTLSConfigs()
+			serverConf.SetSessionTicketKeys([][32]byte{{1, 2, 3}})
+			csc := newMockClientSessionCache()
+			clientConf.ClientSessionCache = csc
+			register := newTestTicketRegister()
+			var ticket, sessionState []byte
+			connect := func(t *testing.T, clientConf, serverConf *tls.Config, clientEnables0RTT bool) (client, server CryptoSetup) {
+				t.Helper()
+				if ticket != nil {
+					// always use the first session ticket
+					state, err := tls.ParseSessionState(sessionState)
+					require.NoError(t, err)
+					session, err := tls.NewResumptionState(ticket, state)
+					require.NoError(t, err)
+					csc.cache.Put(clientConf.ServerName, session)
+				}
+				client = NewCryptoSetupClient(
+					protocol.ConnectionID{},
+					&wire.TransportParameters{ActiveConnectionIDLimit: 2},
+					clientConf,
+					clientEnables0RTT,
+					utils.NewRTTStats(),
+					nil,
+					utils.DefaultLogger.WithPrefix("client"),
+					protocol.Version1,
+					nil,
+					false,
+				)
+				server = NewCryptoSetupServer(
+					protocol.ConnectionID{},
+					&net.UDPAddr{IP: net.IPv6loopback, Port: 1234},
+					&net.UDPAddr{IP: net.IPv6loopback, Port: 4321},
+					&wire.TransportParameters{ActiveConnectionIDLimit: 2, StatelessResetToken: &protocol.StatelessResetToken{}},
+					serverConf,
+					true,
+					register.use,
+					utils.NewRTTStats(),
+					nil,
+					utils.DefaultLogger.WithPrefix("server"),
+					protocol.Version1,
+					nil,
+				)
+				_, clientErr, _, serverErr := handshake(t, client, server)
+				require.NoError(t, clientErr)
+				require.NoError(t, serverErr)
+				if ticket != nil {
+					<-csc.puts // drop the new session ticket
+				}
+				return client, server
+			}
+			_, server := connect(t, clientConf, serverConf, true)
+			require.False(t, server.ConnectionState().DidResume)
+			firstTicket, state, err := (<-csc.puts).ResumptionState()
+			require.NoError(t, err)
+			ticket = firstTicket
+			sessionState, err = state.Bytes()
+			require.NoError(t, err)
+
+			resumeClientConf, resumeServerConf := clientConf.Clone(), serverConf.Clone()
+			clientEnables0RTT := tc.configure(resumeClientConf, resumeServerConf)
+			for range 2 {
+				client, server := connect(t, resumeClientConf, resumeServerConf, clientEnables0RTT)
+				require.True(t, server.ConnectionState().DidResume)
+				require.False(t, server.ConnectionState().Used0RTT)
+				require.False(t, client.ConnectionState().Used0RTT)
+				require.Empty(t, register.issued)
+			}
+
+			// the ticket can still be used for 0-RTT, but only once
+			for i := range 2 {
+				client, server := connect(t, clientConf, serverConf, true)
+				require.True(t, server.ConnectionState().DidResume)
+				require.Equal(t, i == 0, server.ConnectionState().Used0RTT)
+				require.Equal(t, i == 0, client.ConnectionState().Used0RTT)
+				require.Len(t, register.issued, 1)
+			}
+		})
+	}
+}
+
+// crypto/tls only accepts 0-RTT for the first session ticket of the first ClientHello, and if the cipher suite is the
+// same as on the connection that the ticket was issued on.
+func TestSessionTicketNotAcceptedFor0RTT(t *testing.T) {
+	tp := &wire.TransportParameters{ActiveConnectionIDLimit: 2}
+	for _, tc := range []struct {
+		name              string
+		extensions        []uint16
+		numTickets        int
+		helloRetryRequest bool
+		cipherSuite       uint16 // the handshake wasn't started, so the cipher suite of the connection is 0
+		accepted          bool
+	}{
+		{name: "0-RTT", extensions: []uint16{extensionEarlyData}, numTickets: 1, accepted: true},
+		{name: "0-RTT not offered", extensions: []uint16{quicTransportParametersExtension}, numTickets: 1},
+		{name: "after a HelloRetryRequest", extensions: []uint16{extensionEarlyData}, numTickets: 1, helloRetryRequest: true},
+		{name: "second ticket", extensions: []uint16{extensionEarlyData}, numTickets: 2},
+		{name: "other cipher suite", extensions: []uint16{extensionEarlyData}, numTickets: 1, cipherSuite: tls.TLS_AES_128_GCM_SHA256},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			register := newTestTicketRegister()
+			server := NewCryptoSetupServer(
+				protocol.ConnectionID{},
+				&net.UDPAddr{IP: net.IPv6loopback, Port: 1234},
+				&net.UDPAddr{IP: net.IPv6loopback, Port: 4321},
+				tp,
+				testdata.GetTLSConfig(),
+				true,
+				register.use,
+				utils.NewRTTStats(),
+				nil,
+				utils.DefaultLogger.WithPrefix("server"),
+				protocol.Version1,
+				nil,
+			).(*cryptoSetup)
+			conf, err := server.tlsConf.GetConfigForClient(&tls.ClientHelloInfo{Extensions: tc.extensions})
+			require.NoError(t, err)
+			require.Nil(t, conf)
+			if tc.helloRetryRequest {
+				require.NoError(t, server.handleEvent(tls.QUICEvent{Kind: tls.QUICWriteData, Level: tls.QUICEncryptionLevelInitial, Data: []byte("HRR")}))
+			}
+			for range tc.numTickets {
+				_, err := server.tlsConf.UnwrapSession([]byte("ticket"), tls.ConnectionState{})
+				require.NoError(t, err)
+			}
+			ticket := newSessionTicket(protocol.Version1, tp, time.Now())
+			ticket.CipherSuite = tc.cipherSuite
+			state := &tls.SessionState{EarlyData: true, Extra: [][]byte{addSessionStateExtraPrefix(ticket.Marshal())}}
+			require.NoError(t, server.handleEvent(tls.QUICEvent{Kind: tls.QUICResumeSession, SessionState: state}))
+			require.Equal(t, tc.accepted, state.EarlyData)
+			if tc.accepted {
+				require.Contains(t, register.issued, ticket.ID)
+			} else {
+				require.Empty(t, register.issued)
+			}
+		})
+	}
 }
 
 func Test0RTTRejectionOnTransportParametersChanged(t *testing.T) {

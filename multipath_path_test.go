@@ -63,8 +63,17 @@ type mpPathTestConn struct {
 	nextPN map[protocol.PathID]protocol.PacketNumber
 	// called by AppendPacket, if set
 	appendPacket func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error)
+	// if set, the paths that PackAckOnlyPacket is called for are recorded, and an ACK-only packet is sent
+	packAckOnly  bool
+	ackOnlyPaths []protocol.PathID
 	// returned by the WouldBlock method of the sender
 	wouldBlock bool
+	// if set, the WouldBlock method of the sender returns true once this number of packets was sent
+	maxSent int
+}
+
+func (tc *mpPathTestConn) sendWouldBlock() bool {
+	return tc.wouldBlock || (tc.maxSent > 0 && len(tc.sent) >= tc.maxSent)
 }
 
 type mpPathTestConnOpts struct {
@@ -122,12 +131,14 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 	c.sentPacketHandler.DropPackets(protocol.EncryptionInitial, monotime.Now())
 	c.sentPacketHandler.DropPackets(protocol.EncryptionHandshake, monotime.Now())
 	activateMultipathTestConnection(t, tc.testConnection)
-	sender.EXPECT().WouldBlock().DoAndReturn(func() bool { return tc.wouldBlock }).AnyTimes()
+	sender.EXPECT().WouldBlock().DoAndReturn(tc.sendWouldBlock).AnyTimes()
 	sender.EXPECT().Send(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(b *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) {
+		require.False(t, tc.sendWouldBlock(), "the send queue panics if it's full")
 		tc.sent = append(tc.sent, sentTestPacket{size: b.Len(), gsoSize: gsoSize, ecn: ecn})
 		b.Release()
 	}).AnyTimes()
 	sender.EXPECT().SendOnConn(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(b *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN, conn sendConn) {
+		require.False(t, tc.sendWouldBlock(), "the send queue panics if it's full")
 		tc.sent = append(tc.sent, sentTestPacket{conn: conn, size: b.Len(), gsoSize: gsoSize, ecn: ecn})
 		b.Release()
 	}).AnyTimes()
@@ -153,7 +164,26 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 			return tc.appendPacket(buf, maxSize, pathID)
 		},
 	).AnyTimes()
-	tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, nil, errNothingToPack).AnyTimes()
+	tc.packer.EXPECT().PackAckOnlyPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ protocol.ByteCount, now monotime.Time, _ protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+			if !tc.packAckOnly {
+				return shortHeaderPacket{}, nil, errNothingToPack
+			}
+			var ack *wire.AckFrame
+			for id := range tc.conn.mp.paths {
+				if a := c.receivedPacketHandler.GetAckFrame(protocol.Encryption1RTT, now, true, id); a != nil {
+					ack = a
+				}
+			}
+			if ack == nil {
+				return shortHeaderPacket{}, nil, errNothingToPack
+			}
+			tc.ackOnlyPaths = append(tc.ackOnlyPaths, pathID)
+			p := tc.packPacket(pathID, nil, 100, false)
+			p.Ack = ack
+			return p, getTestPacketBuffer(100), nil
+		},
+	).AnyTimes()
 	tc.packer.EXPECT().PackPathPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(pathID protocol.PathID, frames []ackhandler.Frame, streamFrames []ackhandler.StreamFrame, maxSize protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			size := tc.conn.shortHeaderPacketOverhead(tc.conn.mp.paths[pathID], tc.connIDForTestPath(pathID))

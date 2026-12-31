@@ -419,6 +419,8 @@ func TestMultipathServerValidatesPath(t *testing.T) {
 		rand.Read(data)
 		p.transfer(t, data)
 		require.ErrorIs(t, <-errChan, errPathValidationFailed)
+		// Probe returns when the path is abandoned. The PATH_ABANDON frame is sent afterwards.
+		require.Eventually(t, func() bool { return len(sentPathAbandonFrames(p.clientEvents)) > 0 }, 5*time.Second, time.Millisecond)
 		p.close(t)
 
 		serverPackets := sentPathPackets(p.serverEvents, 1)

@@ -9,8 +9,9 @@ import (
 //   - EnableMultipath, when the extension becomes active (on completion of the handshake),
 //   - RegisterPath and ValidatePath, when a path becomes active (path 0 when the extension becomes active),
 //   - RemovePath, when an active path is abandoned,
-//   - UpdatePathState, when a path potentially failed or recovered, and with the congestion state and RTT of a path
-//     when packets are sent and acknowledged (unless the controller implements MultipathObserver),
+//   - UpdatePathState, with the RTT of a path when it becomes active, when a path potentially failed or recovered,
+//     and with the congestion state and RTT of a path when packets are sent and acknowledged (unless the controller
+//     implements MultipathObserver),
 //   - OnPacketSent, OnPacketAcked and OnPacketLost (or the methods of MultipathObserver), for every packet.
 
 // notifyMultipathActive is called when IETF Multipath QUIC becomes active.
@@ -32,6 +33,16 @@ func (c *Conn) notifyPathActive(path *mpPath) {
 	}
 	if validator, ok := c.multipathController.(multipathPathValidator); ok {
 		validator.ValidatePath(path.id)
+	}
+	// The RTT was measured when validating the path. Without it, a controller that prefers paths with a low RTT might
+	// never select the path, and no packet would be acknowledged on it.
+	updater, ok := c.multipathController.(multipathPathStateUpdater)
+	if !ok {
+		return
+	}
+	if rttStats := c.sentPacketHandler.GetPathRTTStats(path.id); rttStats != nil && rttStats.HasMeasurement() {
+		smoothedRTT, rttVar := rttStats.SmoothedRTT(), rttStats.MeanDeviation()
+		updater.UpdatePathState(path.id, PathStateUpdate{SmoothedRTT: &smoothedRTT, RTTVar: &rttVar})
 	}
 }
 

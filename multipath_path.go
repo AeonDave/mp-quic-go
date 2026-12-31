@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -118,8 +119,8 @@ type mpPath struct {
 	// PATH_ABANDON frame is received, and it keeps counting towards Config.MaxPaths until then.
 	zombie bool
 
-	// frames that need to be sent on this path, e.g. PATH_RESPONSE frames
-	frames []ackhandler.Frame
+	// frames that need to be sent on this path, e.g. PATH_RESPONSE frames, see queuePathFrame
+	frames [][]ackhandler.Frame
 
 	// Path MTU discovery, started when the path becomes active.
 	// It is nil for path 0, which uses the connection's mtuDiscoverer.
@@ -432,6 +433,7 @@ func (c *Conn) addPathFromAddr(local, remote net.Addr) (*Path, error) {
 		// This is the server's handshake address, unless path 0 migrated to the server's preferred address.
 		remote = c.conn.RemoteAddr()
 	}
+	remote = remoteAddrForDial(runtime.GOOS, remote)
 	if c.peerParams.Load().DisableActiveMigration && peerAddrsEqual(remote, c.peerHandshakeAddr) {
 		return nil, errors.New("server disabled active migration to its handshake address")
 	}
@@ -1358,9 +1360,12 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 	pm := c.pathMigrationManager(path)
 	// The anti-amplification limit applies until the client's address is validated.
 	// The packets sent in response to this datagram share 3 times its size.
+	// Once the address is validated, a datagram of at least 1200 bytes can be sent (section 8.2.2 of RFC 9000).
+	// The limit still applies to larger datagrams: the address might have been validated a while ago, e.g. that of
+	// the previously active 4-tuple, and might be spoofed by an attacker now.
 	budget := amplificationFactor * p.Size()
 	if pm.AddrValidated(p.remoteAddr, localAddr) {
-		budget = protocol.MaxByteCount
+		budget = max(budget, protocol.MinInitialPacketSize)
 	}
 	var shouldSwitch bool
 	for i := 0; i == 0 || i < len(challenges); i++ {
@@ -1374,6 +1379,9 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 		connID, frames, switchPath := pm.HandlePacketOnTuple(p.remoteAddr, p.info, p.rcvTime, challenge, isNonProbing)
 		shouldSwitch = shouldSwitch || switchPath
 		if len(frames) == 0 {
+			continue
+		}
+		if !c.canSendPathProbeFrames(path.id, frames) {
 			continue
 		}
 		frames = c.observedAddrProbeFrame(frames, path.id, multipathObservationTuple(p.remoteAddr, p.info))
@@ -1420,6 +1428,18 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 		c.qlogTupleAssigned(multipathProbeTupleID(path.id, prevSlot), prevLocalAddr, prevAddr)
 	}
 	return nil
+}
+
+// canSendPathProbeFrames says if the frames sent in response to a packet received from another 4-tuple than the one
+// used by the path can be sent. These packets are not congestion controlled.
+// The number of PATH_RESPONSE frames is determined by the peer, so they are limited, see CanSendPathProbe.
+// PATH_CHALLENGE frames are always sent: there's not more than one per PTO, with exponential backoff.
+// Dropping them would delay the validation of the peer's new address when the congestion window is small.
+func (c *Conn) canSendPathProbeFrames(pathID protocol.PathID, frames []ackhandler.Frame) bool {
+	return slices.ContainsFunc(frames, func(f ackhandler.Frame) bool {
+		_, ok := f.Frame.(*wire.PathChallengeFrame)
+		return ok
+	}) || c.sentPacketHandler.CanSendPathProbe(pathID)
 }
 
 // sendMultipathProbeToTuple sends a packet with PATH_CHALLENGE and PATH_RESPONSE frames on a path,

@@ -14,8 +14,9 @@ import (
 	"github.com/AeonDave/mp-quic-go/quicvarint"
 )
 
-// Revision 6 is used by quic-go. Revision 7 is the previous format, which started with the revision.
-const sessionTicketRevision = 8
+// Revision 6 is used by quic-go. Revision 7 started with the revision.
+// Revision 8 didn't contain the cipher suite and the application protocol.
+const sessionTicketRevision = 9
 
 // A SessionTicketID identifies a session ticket issued by a server.
 // It is used to accept 0-RTT only once per session ticket (see section 8.1 of RFC 8446).
@@ -26,9 +27,13 @@ type sessionTicket struct {
 	// Session tickets are specific to a QUIC version (section 5 of RFC 9369).
 	Version protocol.Version
 	// A random ID, and the time the ticket was issued (with microsecond precision).
-	ID         SessionTicketID
-	Issued     time.Time
-	Parameters *wire.TransportParameters
+	ID     SessionTicketID
+	Issued time.Time
+	// The cipher suite and the application protocol of the connection that the ticket was issued on.
+	// 0-RTT is only accepted if they are the same (section 4.2.10 of RFC 8446).
+	CipherSuite uint16
+	ALPN        string
+	Parameters  *wire.TransportParameters
 }
 
 func newSessionTicket(v protocol.Version, params *wire.TransportParameters, now time.Time) *sessionTicket {
@@ -43,6 +48,9 @@ func (t *sessionTicket) Marshal() []byte {
 	b = quicvarint.Append(b, sessionTicketRevision)
 	b = append(b, t.ID[:]...)
 	b = quicvarint.Append(b, uint64(max(t.Issued.UnixMicro(), 0)))
+	b = binary.BigEndian.AppendUint16(b, t.CipherSuite)
+	b = quicvarint.Append(b, uint64(len(t.ALPN)))
+	b = append(b, t.ALPN...)
 	return t.Parameters.MarshalForSessionTicket(b)
 }
 
@@ -63,6 +71,18 @@ func (t *sessionTicket) Unmarshal(b []byte) error {
 	}
 	b = b[l:]
 	t.Issued = time.UnixMicro(int64(issued))
+	if len(b) < 2 {
+		return errors.New("failed to read the cipher suite of the session ticket")
+	}
+	t.CipherSuite = binary.BigEndian.Uint16(b)
+	b = b[2:]
+	alpnLen, l, err := quicvarint.Parse(b)
+	if err != nil || alpnLen > uint64(len(b)-l) {
+		return errors.New("failed to read the application protocol of the session ticket")
+	}
+	b = b[l:]
+	t.ALPN = string(b[:alpnLen])
+	b = b[alpnLen:]
 	var tp wire.TransportParameters
 	if err := tp.UnmarshalFromSessionTicket(b); err != nil {
 		return fmt.Errorf("unmarshaling transport parameters from session ticket failed: %s", err.Error())
@@ -109,9 +129,7 @@ func parseSessionTicketHeader(b []byte) (protocol.Version, int, error) {
 // Other tickets are rejected, resulting in a full handshake.
 //
 // It returns a copy of the config, with an UnwrapSession callback that checks the version.
-// If the GetConfigForClient callback of the config returns a config without an UnwrapSession callback,
-// crypto/tls decrypts the ticket with keys that can't be accessed here. For these configs, a ticket of another
-// version is still used for resumption, but 0-RTT is rejected (see cryptoSetup.handleSessionTicket).
+// The same applies to configs returned by the GetConfigForClient callback of the config.
 func restrictSessionTicketsToVersion(conf *tls.Config, v protocol.Version) *tls.Config {
 	// Workaround for https://github.com/golang/go/issues/60506.
 	// This initializes the session tickets _before_ cloning the config.
@@ -125,14 +143,57 @@ func restrictSessionTicketsToVersion(conf *tls.Config, v protocol.Version) *tls.
 	if gcfc := conf.GetConfigForClient; gcfc != nil {
 		conf.GetConfigForClient = func(info *tls.ClientHelloInfo) (*tls.Config, error) {
 			c, err := gcfc(info)
-			if c != nil && c.UnwrapSession != nil {
+			if c != nil {
 				c = c.Clone()
-				c.UnwrapSession = unwrapSessionForVersion(c.UnwrapSession, v)
+				unwrap := c.UnwrapSession
+				if unwrap == nil {
+					unwrap = decryptTicketForClientConfig(conf, c)
+				}
+				c.UnwrapSession = unwrapSessionForVersion(unwrap, v)
 			}
 			return c, err
 		}
 	}
 	return conf
+}
+
+// decryptTicketForClientConfig returns an UnwrapSession callback that decrypts session tickets in the same way as
+// crypto/tls does for a config returned by the GetConfigForClient callback of conf, if this config doesn't have an
+// UnwrapSession callback: If session ticket keys were set on the returned config, only those keys are used.
+// Otherwise, the keys of the original config are used. See the documentation of tls.Config.GetConfigForClient.
+func decryptTicketForClientConfig(conf, returned *tls.Config) func([]byte, tls.ConnectionState) (*tls.SessionState, error) {
+	return func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
+		if state, err := returned.DecryptTicket(identity, cs); err != nil || state != nil {
+			if err == nil && !hasSessionTicketKeys(returned, cs, state) {
+				return nil, nil
+			}
+			return state, err
+		}
+		state, err := conf.DecryptTicket(identity, cs)
+		if err != nil || state == nil || hasSessionTicketKeys(returned, cs, state) {
+			return nil, err
+		}
+		return state, nil
+	}
+}
+
+// hasSessionTicketKeys says if session ticket keys were set on the config (using SessionTicketKey or
+// SetSessionTicketKeys). crypto/tls doesn't export this. However, it only drops automatically managed keys,
+// 7 days after they were created (see the documentation of tls.Config.SessionTicketKey).
+// Any session state can be used for this check.
+func hasSessionTicketKeys(conf *tls.Config, cs tls.ConnectionState, state *tls.SessionState) bool {
+	ticket, err := conf.EncryptTicket(cs, state)
+	if err != nil {
+		return true
+	}
+	now := time.Now
+	if conf.Time != nil {
+		now = conf.Time
+	}
+	later := conf.Clone()
+	later.Time = func() time.Time { return now().Add(30 * 24 * time.Hour) }
+	s, err := later.DecryptTicket(ticket, cs)
+	return err != nil || s != nil
 }
 
 func unwrapSessionForVersion(

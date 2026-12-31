@@ -2426,3 +2426,68 @@ func TestSentPacketHandlerMultipathPrimaryPathCongestionWindow(t *testing.T) {
 	checkWindow(1)
 	require.Equal(t, uint64(initialWindow), sph.connStats.PrimaryPathCongestionWindow.Load())
 }
+
+// Path probe packets are not congestion controlled. The peer can make us send them by sending PATH_CHALLENGE frames,
+// so their total size and the number of tracked packets are limited.
+func TestSentPacketHandlerPathProbeLimit(t *testing.T) {
+	var packets packetTracker
+	sendPathProbe := func(sph *sentPacketHandler, now monotime.Time) protocol.PacketNumber {
+		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
+		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNUnsupported, 1200, false, true, 0)
+		return pn
+	}
+
+	t.Run("congestion window", func(t *testing.T) {
+		now := monotime.Now()
+		sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+		confirmHandshake(sph, now)
+		cwnd, _, ok := sph.PathCongestionState(0)
+		require.True(t, ok)
+		var pns []protocol.PacketNumber
+		for sph.CanSendPathProbe(0) {
+			pns = append(pns, sendPathProbe(sph, now))
+		}
+		require.Len(t, pns, int((cwnd+1199)/1200))
+		require.Zero(t, sph.BytesInFlight())
+
+		_, err := sph.ReceivedAck(pathAck(0, pns[0]), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+		require.NoError(t, err)
+		require.True(t, sph.CanSendPathProbe(0))
+		sendPathProbe(sph, now)
+		require.False(t, sph.CanSendPathProbe(0))
+
+		// lost path probe packets don't count
+		require.NoError(t, sph.OnLossDetectionTimeout(now.Add(pathProbePacketLossTimeout)))
+		require.True(t, sph.CanSendPathProbe(0))
+		require.Zero(t, sph.appData.hist.PathProbeBytes())
+	})
+
+	t.Run("tracked packets", func(t *testing.T) {
+		now := monotime.Now()
+		sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+		confirmHandshake(sph, now)
+		var numPackets int
+		for sph.CanSendPathProbe(0) {
+			sendPathProbe(sph, now)
+			numPackets++
+			if numPackets%10 == 0 {
+				now = now.Add(pathProbePacketLossTimeout)
+				require.NoError(t, sph.OnLossDetectionTimeout(now))
+			}
+		}
+		// skipped packet numbers are tracked as well
+		require.LessOrEqual(t, numPackets, protocol.MaxTrackedSentPackets)
+		require.Equal(t, protocol.MaxTrackedSentPackets, sph.appData.hist.Len())
+	})
+
+	t.Run("unknown and abandoned paths", func(t *testing.T) {
+		now := monotime.Now()
+		sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+		confirmHandshake(sph, now)
+		require.False(t, sph.CanSendPathProbe(1))
+		sph.AddPath(1, true)
+		require.True(t, sph.CanSendPathProbe(1))
+		sph.AbandonPath(1, now)
+		require.False(t, sph.CanSendPathProbe(1))
+	})
+}

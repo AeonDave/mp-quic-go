@@ -20,8 +20,9 @@ const aeadTagLen = 16
 // triggerSendingMultipath sends packets once IETF Multipath QUIC is active and the handshake is confirmed.
 //
 // It sends, in this order:
-//  1. packets with frames that are bound to a path (PATH_CHALLENGE, PATH_RESPONSE), on that path,
-//     not limited by congestion control (as path probing packets in RFC 9000),
+//  1. packets with frames that are bound to a path (PATH_CHALLENGE, PATH_RESPONSE), on that path.
+//     PATH_CHALLENGE frames are not limited by congestion control (as path probing packets in RFC 9000),
+//     PATH_RESPONSE frames are (see canSendPathFrames),
 //  2. PTO probe packets on the paths whose PTO expired (section 5.7 of draft-ietf-quic-multipath-21),
 //  3. MTU probe packets, on the paths whose MTU discovery asks for one,
 //  4. all other packets, on the active paths selected by the scheduler.
@@ -71,7 +72,7 @@ func (c *Conn) sendMultipathPathProbes(now monotime.Time) error {
 		if err := c.sendDueTupleChallenges(path, now); err != nil {
 			return err
 		}
-		for path.challengeDue || len(path.frames) > 0 || c.observedAddrDue(path.id) {
+		for path.challengeDue || c.canSendPathFrames(path, now) || c.observedAddrDue(path.id) {
 			if c.sendQueue.WouldBlock() {
 				// keep sending if the send queue frees up before the run loop checks it
 				c.pacingDeadline = deadlineSendImmediately
@@ -87,6 +88,18 @@ func (c *Conn) sendMultipathPathProbes(now monotime.Time) error {
 		}
 	}
 	return nil
+}
+
+// canSendPathFrames says if a probe packet with the frames queued for a path (see queuePathFrame) can be sent.
+// The number of PATH_RESPONSE frames is determined by the peer. Section 8.2.2 of RFC 9000: a packet containing a
+// PATH_RESPONSE frame is only delayed if the path is constrained by congestion control.
+// On an active path, the frames are then sent in one of the next packets, or in a PTO probe packet.
+func (c *Conn) canSendPathFrames(path *mpPath, now monotime.Time) bool {
+	if len(path.frames) == 0 || !c.sentPacketHandler.CanSendPathProbe(path.id) {
+		return false
+	}
+	mode := c.sentPacketHandler.SendModeForPath(path.id, now)
+	return mode == ackhandler.SendAny || mode == ackhandler.SendPacingLimited
 }
 
 // sendMultipathProbePacket sends a packet with the PATH_CHALLENGE and PATH_RESPONSE frames of a path,
@@ -124,7 +137,10 @@ func (c *Conn) sendMultipathProbePacket(path *mpPath, now monotime.Time) (bool, 
 		frames = append(frames, ackhandler.Frame{Frame: challenge})
 		maxFramesLen -= challenge.Length(c.version)
 	}
-	frames, length := c.mp.AppendPathFrames(frames, path.id, maxFramesLen, c.version)
+	var length protocol.ByteCount
+	if c.canSendPathFrames(path, now) {
+		frames, length = c.mp.AppendPathFrames(frames, path.id, maxFramesLen, c.version)
+	}
 	if c.addrDisc != nil {
 		var l protocol.ByteCount
 		frames, l = c.addrDisc.AppendObservedAddress(frames, path.id, maxFramesLen-length, c.version)
@@ -197,6 +213,11 @@ func (c *Conn) sendMultipathPTOProbes(now monotime.Time) error {
 		}
 		failed := c.mp.failures.potentiallyFailed(id) && c.hasOtherWorkingPath(id)
 		if path.pingDue && c.sentPacketHandler.SendModeForPath(id, now) != ackhandler.SendNone {
+			// Several paths might have failed at the same time.
+			if failed && c.sendQueue.WouldBlock() {
+				c.scheduleSending()
+				return nil
+			}
 			path.pingDue = false
 			if failed {
 				if err := c.sendMultipathPing(path, now); err != nil {
@@ -338,6 +359,18 @@ func (c *Conn) sendMultipathPackets(now monotime.Time) error {
 		clear(c.reinjectionQueueCounts)
 		return c.sendMultipathPacketsWithGSO(usable[0], now)
 	}
+	if !c.hasFramesToSend() {
+		// If only ACKs are sent, the path is not selected by the scheduler: it might have failed, which is not detected
+		// as long as only ACKs are sent on it. The peer would then not receive the ACKs for the other paths.
+		if err := c.maybeSendMultipathAckOnlyPacket(nil, now); err != nil {
+			return err
+		}
+		if c.sendQueue.WouldBlock() {
+			// keep sending if the send queue frees up before the run loop checks it
+			c.pacingDeadline = deadlineSendImmediately
+			return nil
+		}
+	}
 	dataPaths := c.multipathDataPaths(usable)
 	for {
 		path := c.selectMultipathSendPath(dataPaths, now)
@@ -367,6 +400,12 @@ func (c *Conn) sendMultipathPackets(now monotime.Time) error {
 			return nil
 		}
 	}
+}
+
+// hasFramesToSend says if frames other than ACKs are queued that can be sent on any path.
+func (c *Conn) hasFramesToSend() bool {
+	return c.framer.HasData() || c.cryptoStreamManager.HasData(protocol.Encryption1RTT) ||
+		(c.datagramQueue != nil && c.datagramQueue.Peek() != nil)
 }
 
 // sendMultipathPacketsWithGSO sends packets on a single path, using Generic Segmentation Offload.
@@ -602,8 +641,8 @@ func (c *Conn) handleMultipathSendBlocked(dataPaths, usable []*mpPath, now monot
 }
 
 // maybeSendMultipathAckOnlyPacket sends a packet containing the ACK frames that are due.
-// It is sent on the path with the lowest path ID that an ACK is due for, if it can be used,
-// and on the path with the lowest path ID that can send otherwise.
+// It is sent on the path with the lowest path ID that an ACK is due for, if it can be used and didn't potentially fail,
+// and on the first of the given paths that can send otherwise, preferring paths that didn't potentially fail.
 // The packet contains the ACK frames of all paths that an ACK is due for.
 func (c *Conn) maybeSendMultipathAckOnlyPacket(paths []*mpPath, now monotime.Time) error {
 	if c.sendQueue.WouldBlock() {
@@ -614,16 +653,19 @@ func (c *Conn) maybeSendMultipathAckOnlyPacket(paths []*mpPath, now monotime.Tim
 	}
 	var target *mpPath
 	for _, id := range c.receivedPacketHandler.AckDuePaths(now) {
-		if path, ok := c.mp.paths[id]; ok && canSendAck(path) {
+		// A path might only have failed in the direction that we send in.
+		if path, ok := c.mp.paths[id]; ok && canSendAck(path) && !c.mp.failures.potentiallyFailed(id) {
 			target = path
 			break
 		}
 	}
 	if target == nil {
 		for _, path := range paths {
-			if canSendAck(path) {
+			if !canSendAck(path) {
+				continue
+			}
+			if target == nil || (c.mp.failures.potentiallyFailed(target.id) && !c.mp.failures.potentiallyFailed(path.id)) {
 				target = path
-				break
 			}
 		}
 	}
@@ -661,12 +703,15 @@ func (c *Conn) sendMultipathConnectionClose(path *mpPath, packet *coalescedPacke
 	return conn.Write(packet.buffer.Data, 0, ecn)
 }
 
-// multipathConnectionClosePackets returns the packets containing a CONNECTION_CLOSE frame that are sent in the closing
-// state, in response to packets received on a path (section 10.2.1 of RFC 9000), by path.
+// sendMultipathConnectionCloseOnOtherPaths sends a packet containing a CONNECTION_CLOSE frame on every path that can be
+// used for sending, except for the path chosen by sendConnectionClose: that path might have failed, which is not
+// detected while the connection is idle, and the packet is not retransmitted.
+// It returns the packets that are sent in the closing state, in response to packets received on a path
+// (section 10.2.1 of RFC 9000), by path.
 // A packet sent in response to a packet received on a path uses a connection ID of that path (section 3.1 of
 // draft-ietf-quic-multipath-21), so a packet is packed for every path that can be used for sending. sent is the packet
 // that was sent on the path chosen by sendConnectionClose. No packet is sent on the other paths, e.g. abandoned paths.
-func (c *Conn) multipathConnectionClosePackets(e error, sent []byte) map[protocol.PathID][]byte {
+func (c *Conn) sendMultipathConnectionCloseOnOtherPaths(e error, sent []byte) map[protocol.PathID][]byte {
 	packets := make(map[protocol.PathID][]byte)
 	closePathID, ok := c.mp.closePathID()
 	if !ok {
@@ -684,6 +729,9 @@ func (c *Conn) multipathConnectionClosePackets(e error, sent []byte) map[protoco
 		if err != nil {
 			c.logger.Debugf("Error packing CONNECTION_CLOSE for path %d: %s", id, err)
 			continue
+		}
+		if err := c.sendMultipathConnectionClose(path, packet); err != nil {
+			c.logger.Debugf("Error sending CONNECTION_CLOSE on path %d: %s", id, err)
 		}
 		packets[id] = packet.buffer.Data
 	}

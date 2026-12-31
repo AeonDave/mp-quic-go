@@ -3525,6 +3525,12 @@ func testConnectionClientDialUnspecifiedAddressEndToEnd(t *testing.T, network st
 	data, err := io.ReadAll(rstr)
 	require.NoError(t, err)
 	require.Equal(t, []byte("foobar"), data)
+
+	if multipath {
+		path, err := conn.AddPathFromAddr(nil, ln.Addr())
+		require.NoError(t, err)
+		require.NoError(t, path.Probe(ctx))
+	}
 }
 
 // When the send queue frees up after the send loop stopped, but before the run loop checks it,
@@ -4936,6 +4942,18 @@ func TestConnectionServerPathChallengesFromValidatedAddress(t *testing.T) {
 	require.Equal(t, []protocol.ByteCount{protocol.MinInitialPacketSize}, probeSizes)
 	require.Equal(t, 1, responses)
 	require.Equal(t, tc.remoteAddr, c.RemoteAddr())
+
+	// If the packets are not acknowledged, their total size is limited by the congestion window.
+	for range 100 {
+		receive(135, 1250)
+	}
+	cwnd, _, ok := c.sentPacketHandler.PathCongestionState(0)
+	require.True(t, ok)
+	sent = 0
+	for _, s := range probeSizes {
+		sent += s
+	}
+	require.LessOrEqual(t, sent, cwnd+3*1250)
 }
 
 // After the client migrated, the server uses the connection ID it used to validate the new path,
@@ -5300,6 +5318,61 @@ func TestConnectionClientPathChallengeOnProbedPath(t *testing.T) {
 	require.NoError(t, path.Switch())
 	receive(tr, [8]byte{10, 11, 12})
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{10, 11, 12}}}}, queuedFrames(c))
+}
+
+// The PATH_CHALLENGE frames of a packet received on a path that the client probes are answered in a single packet.
+// The packets are limited to the congestion window, if they are not acknowledged.
+func TestConnectionClientPathChallengeFloodOnProbedPath(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	unpacker := NewMockUnpacker(mockCtrl)
+	tc := newClientTestConnection(t, mockCtrl, nil, false, connectionOptHandshakeConfirmed(), connectionOptUnpacker(unpacker))
+	require.NoError(t, tc.conn.handleTransportParameters(&wire.TransportParameters{
+		InitialSourceConnectionID:       tc.destConnID,
+		OriginalDestinationConnectionID: tc.destConnID,
+	}))
+	c := tc.conn.Conn
+	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
+	_, err := c.handleFrame(&wire.NewConnectionIDFrame{SequenceNumber: 1, ConnectionID: protocol.ParseConnectionID([]byte{1, 2, 3, 4})}, protocol.Encryption1RTT, tc.destConnID, monotime.Now())
+	require.NoError(t, err)
+	tr := &Transport{Conn: newUDPConnLocalhost(t)}
+	defer tr.Close()
+	_, err = c.AddPath(tr)
+	require.NoError(t, err)
+
+	serverAddr := newUDPConnLocalhost(t).LocalAddr()
+	var probes [][]ackhandler.Frame
+	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
+		func(_ protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
+			probes = append(probes, frames)
+			return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
+		},
+	).AnyTimes()
+	receive := func(pn protocol.PacketNumber, frames ...wire.Frame) {
+		t.Helper()
+		var payload []byte
+		for _, f := range frames {
+			payload, err = f.Append(payload, protocol.Version1)
+			require.NoError(t, err)
+		}
+		unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any(), gomock.Any()).Return(pn, protocol.PacketNumberLen2, protocol.KeyPhaseZero, payload, nil)
+		_, err = c.handleShortHeaderPacket(receivedPacket{
+			remoteAddr: serverAddr,
+			data:       make([]byte, 1200),
+			buffer:     udp.GetPacketBuffer(),
+			rcvTime:    monotime.Now(),
+			transport:  tr,
+		}, false, 0, activePathID)
+		require.NoError(t, err)
+	}
+	receive(0, newTestPathChallenges(130)...)
+	require.Len(t, probes, 1)
+	require.Len(t, probes[0], maxPathResponsesPerPacket)
+	for pn := range protocol.PacketNumber(100) {
+		receive(pn+1, newTestPathChallenges(130)...)
+	}
+	cwnd, _, ok := c.sentPacketHandler.PathCongestionState(0)
+	require.True(t, ok)
+	require.LessOrEqual(t, len(probes), int(cwnd/protocol.MinInitialPacketSize)+1)
 }
 
 // After the client switched paths, the server validates the previous path (section 9.3.3 of RFC 9000).

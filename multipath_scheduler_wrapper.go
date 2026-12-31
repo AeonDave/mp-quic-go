@@ -159,6 +159,23 @@ func (s *PathSchedulerWrapper) RegisterPath(info PathInfo) {
 	}
 }
 
+// UpdatePathState updates the RTT of a path. The connection calls it when the path becomes active.
+// Later, the RTT is updated by OnPacketAcked.
+func (s *PathSchedulerWrapper) UpdatePathState(pathID PathID, update PathStateUpdate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stats := s.pathStats[pathID]
+	if stats == nil {
+		return
+	}
+	if update.SmoothedRTT != nil {
+		stats.smoothedRTT = *update.SmoothedRTT
+	}
+	if update.RTTVar != nil {
+		stats.rttVar = *update.RTTVar
+	}
+}
+
 // OnPacketSent updates scheduler and path statistics.
 func (s *PathSchedulerWrapper) OnPacketSent(ev PathEvent) {
 	if ev.PathID == InvalidPathID || ev.IsPathProbe || ev.IsPathMTUProbe || !ev.AckEliciting {

@@ -497,7 +497,7 @@ type Config struct {
 	// MultipathController enables path-aware scheduling and packet mapping.
 	// A controller keeps per-connection state, so it is only used by one connection at a time.
 	// If it is already used by another connection, the built-in controllers are cloned (without their paths),
-	// and multipath is disabled for other controllers.
+	// and multipath is disabled for other controllers, unless they don't have any fields.
 	// Use MultipathControllerFactory to create a controller per connection, e.g. on a server.
 	MultipathController MultipathController
 	// MultipathControllerFactory creates the multipath controller of a connection.

@@ -663,6 +663,37 @@ func TestTransportSetTLSConfigServerName(t *testing.T) {
 	}
 }
 
+func TestRemoteAddrForDial(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		addr     net.Addr
+		expected net.Addr // for platforms that can't send to an unspecified address, nil if unchanged
+	}{
+		{name: "IPv4", addr: &net.UDPAddr{IP: net.IPv4zero, Port: 1234}, expected: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}},
+		{name: "IPv4, 4 bytes", addr: &net.UDPAddr{IP: net.IPv4zero.To4(), Port: 1234}, expected: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}},
+		{name: "IPv6", addr: &net.UDPAddr{IP: net.IPv6unspecified, Port: 1234}, expected: &net.UDPAddr{IP: net.IPv6loopback, Port: 1234}},
+		{name: "no IP", addr: &net.UDPAddr{Port: 1234}, expected: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}},
+		{name: "other IPv4", addr: &net.UDPAddr{IP: net.IPv4(1, 3, 5, 7), Port: 1234}},
+		{name: "other IPv6", addr: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 1234}},
+		{name: "nil", addr: (*net.UDPAddr)(nil)},
+		{name: "not a UDP address", addr: &net.UnixAddr{Name: "foobar"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, goos := range []string{"linux", "darwin"} {
+				require.Same(t, tt.addr, remoteAddrForDial(goos, tt.addr))
+			}
+			for _, goos := range []string{"windows", "freebsd", "openbsd"} {
+				if tt.expected == nil {
+					require.Same(t, tt.addr, remoteAddrForDial(goos, tt.addr))
+					continue
+				}
+				require.Equal(t, tt.expected, remoteAddrForDial(goos, tt.addr))
+				require.NotSame(t, tt.addr, remoteAddrForDial(goos, tt.addr))
+			}
+		})
+	}
+}
+
 func TestTransportDial(t *testing.T) {
 	t.Run("regular", func(t *testing.T) {
 		testTransportDial(t, false)

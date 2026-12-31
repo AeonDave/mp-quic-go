@@ -200,7 +200,10 @@ type packetPacker struct {
 	datagramQueue *datagramQueue
 	rand          rand.Rand
 
-	numNonAckElicitingAcks int
+	// The number of ACK-only packets sent in a row on a path. If none of the packets sent on a path elicited an ACK,
+	// it would not be detected that the path failed, and the ACK ranges sent on it would never be dropped.
+	// Paths whose path IDs differ by a multiple of protocol.MaxMultipathPaths share an entry, which is harmless.
+	numNonAckElicitingAcks [protocol.MaxMultipathPaths]int
 	qlogger                qlogwriter.Recorder
 
 	// IETF Multipath QUIC
@@ -768,22 +771,24 @@ func (p *packetPacker) maybeGetAppDataPacket(
 ) payload {
 	pl := p.composeNextPacket(maxPayloadSize, onlyAck, ackAllowed, now, v, pathID)
 
+	numNonAckElicitingAcks := &p.numNonAckElicitingAcks[pathID%protocol.MaxMultipathPaths]
 	// check if we have anything to send
 	if len(pl.frames) == 0 && len(pl.streamFrames) == 0 {
 		if pl.ack == nil && len(pl.extraAcks) == 0 {
 			return payload{}
 		}
 		// the packet only contains an ACK
-		if p.numNonAckElicitingAcks >= protocol.MaxNonAckElicitingAcks {
-			ping := &wire.PingFrame{}
+		// The PATH_ACK frames of several paths might fill the packet. The PING is then sent in one of the next packets.
+		ping := &wire.PingFrame{}
+		if *numNonAckElicitingAcks >= protocol.MaxNonAckElicitingAcks && pl.length+ping.Length(v) <= maxPayloadSize {
 			pl.frames = append(pl.frames, ackhandler.Frame{Frame: ping})
 			pl.length += ping.Length(v)
-			p.numNonAckElicitingAcks = 0
+			*numNonAckElicitingAcks = 0
 		} else {
-			p.numNonAckElicitingAcks++
+			(*numNonAckElicitingAcks)++
 		}
 	} else {
-		p.numNonAckElicitingAcks = 0
+		*numNonAckElicitingAcks = 0
 	}
 	return pl
 }
@@ -1034,9 +1039,11 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 		pl.frames = slices.Insert(pl.frames, len(pl.frames)-pl.numDatagramFrames, ackhandler.Frame{Frame: immediateAckFrame})
 		pl.length += immediateAckFrame.Length(v)
 	}
+	size := p.shortHeaderPacketLength(connID, pnLen, pl) + protocol.ByteCount(s.Overhead())
+	padding := p.pathValidationPadding(pl, size, maxPacketSize, pathID)
 	buffer := udp.GetPacketBuffer()
 	packet := &coalescedPacket{buffer: buffer}
-	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, 0, maxPacketSize, s, false, v, pathID)
+	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, maxPacketSize, s, false, v, pathID)
 	if err != nil {
 		return nil, err
 	}

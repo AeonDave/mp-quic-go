@@ -195,6 +195,44 @@ func (c *MockSentPacketHandlerBytesInFlightCall) DoAndReturn(f func() protocol.B
 	return c
 }
 
+// CanSendPathProbe mocks base method.
+func (m *MockSentPacketHandler) CanSendPathProbe(arg0 protocol.PathID) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CanSendPathProbe", arg0)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// CanSendPathProbe indicates an expected call of CanSendPathProbe.
+func (mr *MockSentPacketHandlerMockRecorder) CanSendPathProbe(arg0 any) *MockSentPacketHandlerCanSendPathProbeCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CanSendPathProbe", reflect.TypeOf((*MockSentPacketHandler)(nil).CanSendPathProbe), arg0)
+	return &MockSentPacketHandlerCanSendPathProbeCall{Call: call}
+}
+
+// MockSentPacketHandlerCanSendPathProbeCall wrap *gomock.Call
+type MockSentPacketHandlerCanSendPathProbeCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockSentPacketHandlerCanSendPathProbeCall) Return(arg0 bool) *MockSentPacketHandlerCanSendPathProbeCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockSentPacketHandlerCanSendPathProbeCall) Do(f func(protocol.PathID) bool) *MockSentPacketHandlerCanSendPathProbeCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockSentPacketHandlerCanSendPathProbeCall) DoAndReturn(f func(protocol.PathID) bool) *MockSentPacketHandlerCanSendPathProbeCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // DeclareOutstandingLost mocks base method.
 func (m *MockSentPacketHandler) DeclareOutstandingLost(arg0 protocol.PathID, arg1 monotime.Time) {
 	m.ctrl.T.Helper()

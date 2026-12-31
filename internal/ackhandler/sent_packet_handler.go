@@ -2045,6 +2045,18 @@ func (h *sentPacketHandler) pathSendMode(r *pathRecovery, now monotime.Time) Sen
 	return SendAny
 }
 
+// CanSendPathProbe says if another path probe packet can be sent in response to a packet received on a path.
+// Path probe packets are not counted as bytes in flight, so that a new address can be validated while the path is
+// congestion limited. The peer decides how many of them are sent, so their total size is limited to the congestion
+// window, and the limit on tracked packets applies.
+func (h *sentPacketHandler) CanSendPathProbe(pathID protocol.PathID) bool {
+	r := h.path(pathID)
+	if r == nil || r.abandoned {
+		return false
+	}
+	return r.hist.Len() < protocol.MaxTrackedSentPackets && r.hist.PathProbeBytes() < r.congestion.GetCongestionWindow()
+}
+
 func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 	if !h.multipath {
 		return h.appData.congestion.TimeUntilSend()

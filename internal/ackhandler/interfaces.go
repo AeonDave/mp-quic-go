@@ -71,6 +71,8 @@ type SentPacketHandler interface {
 	AmplificationBudgetForPath(protocol.PathID) protocol.ByteCount
 	ReceivedBytesForPath(_ protocol.PathID, _ protocol.ByteCount, rcvTime monotime.Time)
 	SendModeForPath(_ protocol.PathID, now monotime.Time) SendMode
+	// CanSendPathProbe says if another path probe packet can be sent in response to a packet received on a path.
+	CanSendPathProbe(protocol.PathID) bool
 	TimeUntilSendForPath(protocol.PathID) monotime.Time
 	QueueProbePacketForPath(protocol.PathID) bool /* was a packet queued */
 	NextProbePath() (protocol.PathID, bool)

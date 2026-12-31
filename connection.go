@@ -1745,7 +1745,7 @@ func (c *Conn) handleShortHeaderPacket(
 			frames = append(frames, fs...)
 		}
 	}
-	if len(frames) > 0 {
+	if len(frames) > 0 && c.canSendPathProbeFrames(0, frames) {
 		frames = c.observedAddrProbeFrame(frames, 0, rfc9000ObservationTuple(nil, p.remoteAddr))
 		if err := c.sendPathProbes(probeConnID, frames, p.remoteAddr, p.info, budget, p.rcvTime, datagramPayloadChecksum); err != nil {
 			return true, err
@@ -1826,18 +1826,15 @@ func (c *Conn) respondOnProbedPath(p receivedPacket, challenges []*wire.PathChal
 		return false, nil
 	}
 	// The response is sent directly, so enforce the send loop's limit on tracked packets.
-	if c.sentPacketHandler.SendMode(p.rcvTime) == ackhandler.SendNone {
+	// It is not congestion controlled either, see CanSendPathProbe.
+	if c.sentPacketHandler.SendMode(p.rcvTime) == ackhandler.SendNone || !c.sentPacketHandler.CanSendPathProbe(0) {
 		return true, nil
 	}
 	if !ok {
 		c.logger.Debugf("Not answering PATH_CHALLENGE frames on path from %s: no connection ID available.", p.transport.conn.LocalAddr())
 		return true, nil
 	}
-	frames := make([]ackhandler.Frame, 0, len(challenges))
-	for _, ch := range challenges {
-		frames = append(frames, ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: ch.Data}, Handler: emptyHandler{}})
-	}
-	probe, buf, err := c.packer.PackPathProbePacket(connID, frames, protocol.MinInitialPacketSize, c.version, 0)
+	probe, buf, err := c.packer.PackPathProbePacket(connID, pathResponseFrames(challenges), protocol.MinInitialPacketSize, c.version, 0)
 	if err != nil {
 		if err == errNothingToPack {
 			c.logger.Debugf("Not answering PATH_CHALLENGE frames on path from %s: frames too large.", p.transport.conn.LocalAddr())
@@ -1860,6 +1857,18 @@ func (c *Conn) respondOnProbedPath(p receivedPacket, challenges []*wire.PathChal
 	}
 	buf.Release()
 	return true, nil
+}
+
+// pathResponseFrames returns the PATH_RESPONSE frames sent in response to the PATH_CHALLENGE frames of a packet,
+// if they are sent in a probe packet right away (client only). Like for queuePathResponses, their number is limited to
+// maxPathResponsesPerPacket, so that they fit into a single packet.
+func pathResponseFrames(challenges []*wire.PathChallengeFrame) []ackhandler.Frame {
+	challenges = challenges[:min(len(challenges), maxPathResponsesPerPacket)]
+	frames := make([]ackhandler.Frame, 0, len(challenges))
+	for _, ch := range challenges {
+		frames = append(frames, ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: ch.Data}, Handler: emptyHandler{}})
+	}
+	return frames
 }
 
 // isKnownServerAddr0 says if the client accepts packets from a server address on the path used for the handshake
@@ -2914,18 +2923,29 @@ func (c *Conn) handleHandshakeEvents(now monotime.Time) error {
 }
 
 // queuePathResponses queues a PATH_RESPONSE frame for every PATH_CHALLENGE frame received in a packet
-// (section 8.2.2 of RFC 9000).
+// (section 8.2.2 of RFC 9000), up to maxPathResponsesPerPacket.
+// They are sent in a single packet: the datagram is expanded to 1200 bytes, so sending a datagram for every
+// PATH_CHALLENGE frame would allow the peer to make us send many times the number of bytes it sent.
 // With IETF Multipath QUIC, they are sent on the path that the packet was received on.
 func (c *Conn) queuePathResponses(pathID protocol.PathID, pathChallenges []*wire.PathChallengeFrame) {
-	for _, f := range pathChallenges {
-		resp := &wire.PathResponseFrame{Data: f.Data}
-		if c.mp == nil || !c.mp.active {
-			c.framer.QueuePathResponse(resp)
-		} else {
-			c.mp.queuePathFrame(pathID, ackhandler.Frame{Frame: resp})
-		}
-		c.scheduleSending()
+	if len(pathChallenges) == 0 {
+		return
 	}
+	pathChallenges = pathChallenges[:min(len(pathChallenges), maxPathResponsesPerPacket)]
+	if c.mp == nil || !c.mp.active {
+		responses := make([]*wire.PathResponseFrame, 0, len(pathChallenges))
+		for _, f := range pathChallenges {
+			responses = append(responses, &wire.PathResponseFrame{Data: f.Data})
+		}
+		c.framer.QueuePathResponse(responses...)
+	} else {
+		responses := make([]ackhandler.Frame, 0, len(pathChallenges))
+		for _, f := range pathChallenges {
+			responses = append(responses, ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: f.Data}})
+		}
+		c.mp.queuePathFrame(pathID, responses...)
+	}
+	c.scheduleSending()
 }
 
 func (c *Conn) handlePathResponseFrame(f *wire.PathResponseFrame, rcvTime monotime.Time) error {
@@ -3250,7 +3270,7 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 		c.logger.Debugf("Error sending CONNECTION_CLOSE: %s", err)
 	}
 	if c.mp != nil && c.mp.active {
-		c.connIDGenerator.ReplaceWithClosedPaths(c.multipathConnectionClosePackets(e, connClosePacket), 3*c.maxPTO(true))
+		c.connIDGenerator.ReplaceWithClosedPaths(c.sendMultipathConnectionCloseOnOtherPaths(e, connClosePacket), 3*c.maxPTO(true))
 		return
 	}
 	c.connIDGenerator.ReplaceWithClosed(connClosePacket, 3*c.maxPTO(true))
@@ -4110,7 +4130,8 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 }
 
 func (c *Conn) sendConnectionClose(e error) ([]byte, error) {
-	// With IETF Multipath QUIC, the CONNECTION_CLOSE is sent on the path that the last packet was received on.
+	// With IETF Multipath QUIC, this is the path that the last packet was received on.
+	// The CONNECTION_CLOSE is sent on the other paths as well, see sendMultipathConnectionCloseOnOtherPaths.
 	var pathID protocol.PathID
 	maxPacketSize := c.maxPacketSize()
 	if c.mp != nil && c.mp.active {

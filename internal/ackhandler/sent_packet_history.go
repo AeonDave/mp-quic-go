@@ -16,6 +16,7 @@ type sentPacketHistory struct {
 	skippedPackets   []protocol.PacketNumber
 
 	numOutstanding int
+	pathProbeBytes protocol.ByteCount // the size of the packets in pathProbePackets
 
 	firstPacketNumber   protocol.PacketNumber
 	highestPacketNumber protocol.PacketNumber
@@ -72,6 +73,7 @@ func (h *sentPacketHistory) SentPathProbePacket(pn protocol.PacketNumber, p *pac
 	h.packets = append(h.packets, &packet{EncryptionLevel: p.EncryptionLevel, IsPathProbePacket: true, precedingAcked: h.ackedAfterLast})
 	h.ackedAfterLast = protocol.InvalidPacketNumber
 	h.pathProbePackets = append(h.pathProbePackets, packetWithPacketNumber{PacketNumber: pn, packet: p})
+	h.pathProbeBytes += p.Length
 }
 
 func (h *sentPacketHistory) Packets() iter.Seq2[protocol.PacketNumber, *packet] {
@@ -181,6 +183,7 @@ func (h *sentPacketHistory) RemovePathProbe(pn protocol.PacketNumber) *packet {
 		// don't use slices.Delete, because it zeros the deleted element
 		copy(h.pathProbePackets[idx:], h.pathProbePackets[idx+1:])
 		h.pathProbePackets = h.pathProbePackets[:len(h.pathProbePackets)-1]
+		h.pathProbeBytes -= packetToDelete.Length
 	}
 	return packetToDelete
 }
@@ -210,6 +213,11 @@ func (h *sentPacketHistory) FirstPacketNumber() protocol.PacketNumber {
 
 func (h *sentPacketHistory) HasOutstandingPathProbes() bool {
 	return len(h.pathProbePackets) > 0
+}
+
+// PathProbeBytes returns the size of all outstanding path probe packets.
+func (h *sentPacketHistory) PathProbeBytes() protocol.ByteCount {
+	return h.pathProbeBytes
 }
 
 // delete all nil entries at the beginning of the packets slice

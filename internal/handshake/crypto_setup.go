@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -66,6 +67,10 @@ type cryptoSetup struct {
 	allow0RTT         bool
 	// Server only: records that a session ticket is used for 0-RTT, see NewCryptoSetupServer.
 	useTicketFor0RTT func(SessionTicketID, time.Time) bool
+	// Server only: Does the first ClientHello offer 0-RTT?
+	clientOffers0RTT bool
+	// Server only: the number of session tickets of the ClientHello that crypto/tls processed so far
+	numSessionTickets int
 
 	rttStats *utils.RTTStats
 
@@ -157,7 +162,8 @@ func NewCryptoSetupClient(
 // The CryptoSetup then emits an EventVersionNegotiated, if it switched to a different version.
 //
 // If allow0RTT is set, useTicketFor0RTT is called for every session ticket that a client uses for 0-RTT, with the ID
-// and the issue time of the ticket, before accepting 0-RTT. It returns false if the ticket must not be used for 0-RTT,
+// and the issue time of the ticket, before accepting 0-RTT. It is not called if 0-RTT is rejected for another reason,
+// or if the client resumes the session without using 0-RTT. It returns false if the ticket must not be used for 0-RTT,
 // because it was already used, which protects against the replay of 0-RTT data (section 9.2 of RFC 9001,
 // section 8 of RFC 8446). If it is nil, 0-RTT is rejected.
 func NewCryptoSetupServer(
@@ -188,6 +194,7 @@ func NewCryptoSetupServer(
 
 	tlsConf = setupConfigForServer(tlsConf, localAddr, remoteAddr)
 	tlsConf = restrictSessionTicketsToVersion(tlsConf, version)
+	cs.recordSessionTickets(tlsConf)
 
 	cs.tlsConf = tlsConf
 	cs.conn = tls.QUICServer(getQUICConfig(tlsConf, localAddr, remoteAddr))
@@ -469,7 +476,7 @@ func (h *cryptoSetup) handleEvent(ev tls.QUICEvent) (err error) {
 			// for servers, this event occurs when receiving the client's session ticket
 			allowEarlyData = h.handleSessionTicket(
 				findSessionStateExtraData(ev.SessionState.Extra),
-				ev.SessionState.EarlyData,
+				ev.SessionState.EarlyData && h.clientUses0RTT(),
 			)
 		}
 		if ev.SessionState.EarlyData {
@@ -570,7 +577,11 @@ func decodeDataFromSessionState(b []byte, earlyData bool) (*wire.TransportParame
 
 func (h *cryptoSetup) getDataForSessionTicket() []byte {
 	// After compatible version negotiation, the ticket belongs to the Negotiated Version (section 5 of RFC 9369).
-	return newSessionTicket(h.version, h.ourParams, time.Now()).Marshal()
+	t := newSessionTicket(h.version, h.ourParams, time.Now())
+	cs := h.conn.ConnectionState()
+	t.CipherSuite = cs.CipherSuite
+	t.ALPN = cs.NegotiatedProtocol
+	return t.Marshal()
 }
 
 // GetSessionTicket generates a new session ticket.
@@ -604,8 +615,41 @@ func (h *cryptoSetup) GetSessionTicket() ([]byte, error) {
 	return ticket, nil
 }
 
+// recordSessionTickets records if the client offers 0-RTT, and how many session tickets crypto/tls processes.
+// The config must be a config returned by restrictSessionTicketsToVersion.
+func (h *cryptoSetup) recordSessionTickets(conf *tls.Config) {
+	countTickets := func(conf *tls.Config) {
+		unwrap := conf.UnwrapSession
+		conf.UnwrapSession = func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
+			h.numSessionTickets++
+			return unwrap(identity, cs)
+		}
+	}
+	countTickets(conf)
+	gcfc := conf.GetConfigForClient
+	conf.GetConfigForClient = func(info *tls.ClientHelloInfo) (*tls.Config, error) {
+		// When using Encrypted Client Hello, these are the extensions of the decrypted ClientHello.
+		h.clientOffers0RTT = slices.Contains(info.Extensions, extensionEarlyData)
+		if gcfc == nil {
+			return nil, nil
+		}
+		c, err := gcfc(info)
+		if c != nil {
+			countTickets(c)
+		}
+		return c, err
+	}
+}
+
+// clientUses0RTT is called for the server when receiving the client's session ticket.
+// It says if crypto/tls can accept 0-RTT for this ticket: 0-RTT is only accepted for the first session ticket, and
+// it is always rejected when sending a HelloRetryRequest (sections 4.2.10 and 4.2.11 of RFC 8446).
+func (h *cryptoSetup) clientUses0RTT() bool {
+	return h.clientOffers0RTT && h.numSessionTickets == 1 && !h.wroteInitialData
+}
+
 // handleSessionTicket is called for the server when receiving the client's session ticket.
-// It reads parameters from the session ticket and checks whether to accept 0-RTT if the session ticket enabled 0-RTT.
+// It reads parameters from the session ticket and checks whether to accept 0-RTT if the client uses 0-RTT.
 // Note that the fact that the session ticket allows 0-RTT doesn't mean that the actual TLS handshake enables 0-RTT:
 // A client may use a 0-RTT enabled session to resume a TLS session without using 0-RTT.
 func (h *cryptoSetup) handleSessionTicket(data []byte, using0RTT bool) (allowEarlyData bool) {
@@ -621,6 +665,10 @@ func (h *cryptoSetup) handleSessionTicket(data []byte, using0RTT bool) (allowEar
 	// Tickets of other versions are usually rejected by the UnwrapSession callback already.
 	if t.Version != h.chosenVersion {
 		h.logger.Debugf("Session ticket was issued for QUIC version %s. Rejecting 0-RTT.", t.Version)
+		return false
+	}
+	if cs := h.conn.ConnectionState(); t.CipherSuite != cs.CipherSuite || t.ALPN != cs.NegotiatedProtocol {
+		h.logger.Debugf("Cipher suite or application protocol changed. Rejecting 0-RTT.")
 		return false
 	}
 	valid := h.ourParams.ValidFor0RTT(t.Parameters)

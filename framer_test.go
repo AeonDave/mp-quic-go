@@ -440,6 +440,38 @@ func TestFramerDetectsFramePathResponseDoS(t *testing.T) {
 	require.Zero(t, length)
 }
 
+// The PATH_RESPONSE frames that are sent don't count towards the limit anymore.
+func TestFramerPathResponseLimitAfterSending(t *testing.T) {
+	framer := newTestFramerWithFlowController(newConnectionFlowController(0, 0, nil, nil, nil))
+	for i := range 3 * maxPathResponses {
+		f := &wire.PathResponseFrame{}
+		binary.BigEndian.PutUint64(f.Data[:], uint64(i))
+		framer.QueuePathResponse(f)
+		frames, _ := framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+		require.Equal(t, []ackhandler.Frame{{Frame: f}}, frames)
+		require.False(t, framer.HasData())
+	}
+}
+
+// If the PATH_RESPONSE frames sent in response to a packet don't fit into a packet,
+// the remaining ones are sent in the next packet.
+func TestFramerSplitsPathResponses(t *testing.T) {
+	framer := newTestFramerWithFlowController(newConnectionFlowController(0, 0, nil, nil, nil))
+	f1 := &wire.PathResponseFrame{Data: [8]byte{1}}
+	f2 := &wire.PathResponseFrame{Data: [8]byte{2}}
+	f3 := &wire.PathResponseFrame{Data: [8]byte{3}}
+	framer.QueuePathResponse(f1, f2, f3)
+	frameLen := f1.Length(protocol.Version1)
+	frames, length := framer.AppendControlFrames(nil, 3*frameLen-1, monotime.Now(), protocol.Version1)
+	require.Equal(t, []ackhandler.Frame{{Frame: f1}, {Frame: f2}}, frames)
+	require.Equal(t, 2*frameLen, length)
+	require.True(t, framer.HasData())
+	frames, length = framer.AppendControlFrames(nil, 3*frameLen-1, monotime.Now(), protocol.Version1)
+	require.Equal(t, []ackhandler.Frame{{Frame: f3}}, frames)
+	require.Equal(t, frameLen, length)
+	require.False(t, framer.HasData())
+}
+
 func TestFramerPacksSinglePathResponsePerPacket(t *testing.T) {
 	framer := newTestFramerWithFlowController(newConnectionFlowController(0, 0, nil, nil, nil))
 	f1 := &wire.PathResponseFrame{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}

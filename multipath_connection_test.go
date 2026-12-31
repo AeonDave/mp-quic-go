@@ -15,6 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A statelessTestController is a controller without any fields.
+type statelessTestController struct{}
+
+func (statelessTestController) SelectPath(PathSelectionContext) (PathInfo, bool) {
+	return PathInfo{}, false
+}
+
 func TestMultipathControllerPerConnection(t *testing.T) {
 	t.Run("built-in controller", func(t *testing.T) {
 		controller := NewDefaultMultipathController(NewMinRTTScheduler(0.3))
@@ -43,6 +50,26 @@ func TestMultipathControllerPerConnection(t *testing.T) {
 		tc2 := newServerTestConnection(t, nil, &Config{MultipathController: controller}, false)
 		require.Nil(t, tc2.conn.MultipathController())
 		tc1.conn.releaseMultipath()
+	})
+
+	// Pointers to different controllers without fields might be equal.
+	// These controllers don't have any state, so they can be used by several connections.
+	t.Run("custom controller without fields", func(t *testing.T) {
+		for _, controller := range []MultipathController{statelessTestController{}, &statelessTestController{}} {
+			tc1 := newServerTestConnection(t, nil, &Config{MultipathController: controller}, false)
+			tc2 := newServerTestConnection(t, nil, &Config{MultipathController: controller}, false)
+			require.Equal(t, controller, tc1.conn.MultipathController())
+			require.Equal(t, controller, tc2.conn.MultipathController())
+			tc1.conn.releaseMultipath()
+			tc2.conn.releaseMultipath()
+		}
+		config := &Config{MultipathControllerFactory: func() MultipathController { return &statelessTestController{} }}
+		tc1 := newServerTestConnection(t, nil, config, false)
+		tc2 := newServerTestConnection(t, nil, config, false)
+		require.NotNil(t, tc1.conn.MultipathController())
+		require.NotNil(t, tc2.conn.MultipathController())
+		tc1.conn.releaseMultipath()
+		tc2.conn.releaseMultipath()
 	})
 
 	t.Run("factory", func(t *testing.T) {

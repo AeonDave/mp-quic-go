@@ -403,18 +403,32 @@ func (m *multipathState) setPeerStatus(id protocol.PathID, status peerPathStatus
 	m.pendingPeerStatus[id] = status
 }
 
-// queuePathFrame queues a frame that needs to be sent on a specific path.
-func (m *multipathState) queuePathFrame(id protocol.PathID, f ackhandler.Frame) {
+// queuePathFrame queues frames that need to be sent on a specific path.
+// PATH_RESPONSE frames are only sent in the same packet if they were queued together.
+func (m *multipathState) queuePathFrame(id protocol.PathID, frames ...ackhandler.Frame) {
 	path, ok := m.paths[id]
 	if !ok || path.state == mpPathAbandoned {
 		return
 	}
 	// Only queue a limited number of frames per path.
 	// This limit should be high enough to never be hit in practice, unless the peer is doing something malicious.
-	if len(path.frames) >= maxPathResponses {
-		return
+	// The oldest PATH_RESPONSE frames are dropped first: the peer probably doesn't wait for them anymore.
+	numFrames := len(frames)
+	for _, fs := range path.frames {
+		numFrames += len(fs)
 	}
-	path.frames = append(path.frames, f)
+	for numFrames > maxPathResponses {
+		idx := slices.IndexFunc(path.frames, func(fs []ackhandler.Frame) bool {
+			_, ok := fs[0].Frame.(*wire.PathResponseFrame)
+			return ok
+		})
+		if idx == -1 {
+			return
+		}
+		numFrames -= len(path.frames[idx])
+		path.frames = slices.Delete(path.frames, idx, idx+1)
+	}
+	path.frames = append(path.frames, frames)
 }
 
 // HasPathFrames says if there are frames to send on a path.
@@ -424,7 +438,7 @@ func (m *multipathState) HasPathFrames(id protocol.PathID) bool {
 }
 
 // AppendPathFrames appends the frames that need to be sent on a path, as long as they fit into maxLen.
-// Like the framer, it only packs a single PATH_RESPONSE frame per packet.
+// Like the framer, it only packs the PATH_RESPONSE frames sent in response to a single packet.
 func (m *multipathState) AppendPathFrames(frames []ackhandler.Frame, id protocol.PathID, maxLen protocol.ByteCount, v protocol.Version) ([]ackhandler.Frame, protocol.ByteCount) {
 	path, ok := m.paths[id]
 	if !ok {
@@ -433,20 +447,23 @@ func (m *multipathState) AppendPathFrames(frames []ackhandler.Frame, id protocol
 	var length protocol.ByteCount
 	var hasPathResponse bool
 	for len(path.frames) > 0 {
-		f := path.frames[0]
-		if _, ok := f.Frame.(*wire.PathResponseFrame); ok {
+		if _, ok := path.frames[0][0].Frame.(*wire.PathResponseFrame); ok {
 			if hasPathResponse {
 				break
 			}
 			hasPathResponse = true
 		}
-		l := f.Frame.Length(v)
-		if length+l > maxLen {
-			break
+		for len(path.frames[0]) > 0 {
+			f := path.frames[0][0]
+			l := f.Frame.Length(v)
+			if length+l > maxLen {
+				return frames, length
+			}
+			frames = append(frames, f)
+			length += l
+			path.frames[0] = path.frames[0][1:]
 		}
-		frames = append(frames, f)
-		length += l
-		path.frames[0] = ackhandler.Frame{}
+		path.frames[0] = nil
 		path.frames = path.frames[1:]
 	}
 	return frames, length
@@ -513,7 +530,10 @@ func (c *Conn) maybeNegotiateMultipath(params *wire.TransportParameters) error {
 	if !c.advertisedMultipath || !params.HasInitialMaxPathID {
 		return nil
 	}
+	// ConnectionState can be called concurrently, e.g. by an application that sends 0-RTT data.
+	c.connStateMutex.Lock()
 	c.mp = newMultipathState(localInitialMaxPathID(c.config), params.InitialMaxPathID)
+	c.connStateMutex.Unlock()
 	return c.cryptoStreamHandler.EnableMultipath(func() time.Duration {
 		return c.sentPacketHandler.MaxPTO(true)
 	})

@@ -17,11 +17,25 @@ var multipathControllersInUse = struct {
 	m map[MultipathController]struct{}
 }{m: make(map[MultipathController]struct{})}
 
+// tracksMultipathController says if controllers of this type are tracked while they are used by a connection.
+// Types that are not comparable can't be tracked. Controllers without any fields don't keep any state, so they can be
+// used by multiple connections: all values of such a type are equal, and pointers to different values might be equal.
+func tracksMultipathController(ctrl MultipathController) bool {
+	t := reflect.TypeOf(ctrl)
+	if !t.Comparable() {
+		return false
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Size() > 0
+}
+
 // claimMultipathController marks a controller as used by a connection.
 // It returns false if the controller is already used by another connection.
 func claimMultipathController(ctrl MultipathController) bool {
-	if !reflect.TypeOf(ctrl).Comparable() {
-		return true // can't track it
+	if !tracksMultipathController(ctrl) {
+		return true
 	}
 	multipathControllersInUse.Lock()
 	defer multipathControllersInUse.Unlock()
@@ -33,7 +47,7 @@ func claimMultipathController(ctrl MultipathController) bool {
 }
 
 func releaseMultipathController(ctrl MultipathController) {
-	if !reflect.TypeOf(ctrl).Comparable() {
+	if !tracksMultipathController(ctrl) {
 		return
 	}
 	multipathControllersInUse.Lock()

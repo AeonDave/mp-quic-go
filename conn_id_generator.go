@@ -96,6 +96,7 @@ const maxConnIDsToRetire = 8 * protocol.MaxIssuedConnectionIDs
 type connIDToRetire struct {
 	t      monotime.Time
 	connID protocol.ConnectionID
+	pathID protocol.PathID
 }
 
 // pathSrcConnIDs are the connection IDs issued for one path ID.
@@ -422,8 +423,9 @@ func (m *connIDGenerator) queueConnIDForRetiring(connID protocol.ConnectionID, e
 	if idx == -1 {
 		idx = len(m.connIDsToRetire)
 	}
-	m.connIDsToRetire = slices.Insert(m.connIDsToRetire, idx, connIDToRetire{t: expiry, connID: connID})
-	m.limitConnIDsToRetire(m.pathOf[connID])
+	id := m.pathOf[connID]
+	m.connIDsToRetire = slices.Insert(m.connIDsToRetire, idx, connIDToRetire{t: expiry, connID: connID, pathID: id})
+	m.limitConnIDsToRetire(id)
 }
 
 func (m *connIDGenerator) limitConnIDsToRetire(id protocol.PathID) {
@@ -433,7 +435,7 @@ func (m *connIDGenerator) limitConnIDsToRetire(id protocol.PathID) {
 	first := -1 // the connection ID of this path that expires first
 	var count int
 	for i, c := range m.connIDsToRetire {
-		if m.pathOf[c.connID] != id {
+		if c.pathID != id {
 			continue
 		}
 		if first == -1 {

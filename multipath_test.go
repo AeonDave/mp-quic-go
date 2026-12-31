@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
@@ -571,6 +572,40 @@ func TestMultipathRetryZeroLengthConnectionID(t *testing.T) {
 				require.Empty(t, serverEvents.Events(qlog.ParametersSet{}))
 			})
 		})
+	}
+}
+
+// multipathNegotiationCryptoSetup is used instead of a mock:
+// the mutex of a mock would hide data races from the race detector.
+type multipathNegotiationCryptoSetup struct {
+	handshake.CryptoSetup
+}
+
+func (*multipathNegotiationCryptoSetup) ConnectionState() handshake.ConnectionState {
+	return handshake.ConnectionState{}
+}
+
+func (*multipathNegotiationCryptoSetup) EnableMultipath(func() time.Duration) error { return nil }
+
+// The application can call ConnectionState during a 0-RTT handshake, while the connection processes the server's
+// transport parameters.
+func TestMultipathConnectionStateDuringNegotiation(t *testing.T) {
+	c := newClientTestConnection(t, nil, nil, false).conn.Conn
+	c.cryptoStreamHandler = &multipathNegotiationCryptoSetup{}
+	c.advertisedMultipath = true
+	require.False(t, c.ConnectionState().SupportsMultipath)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !c.ConnectionState().SupportsMultipath {
+			time.Sleep(time.Microsecond)
+		}
+	}()
+	require.NoError(t, c.maybeNegotiateMultipath(&wire.TransportParameters{HasInitialMaxPathID: true, InitialMaxPathID: 2}))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout")
 	}
 }
 
@@ -1587,6 +1622,52 @@ func TestMultipathPathFramesSinglePathResponse(t *testing.T) {
 	frames, _ = m.AppendPathFrames(nil, 0, protocol.MaxByteCount, protocol.Version1)
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{2}}}}, frames)
 	require.False(t, m.HasPathFrames(0))
+}
+
+// The number of frames queued for a path is limited. The oldest PATH_RESPONSE frames are dropped first,
+// other frames are never dropped.
+func TestMultipathPathFramesLimit(t *testing.T) {
+	response := func(i int) ackhandler.Frame {
+		f := &wire.PathResponseFrame{}
+		binary.BigEndian.PutUint64(f.Data[:], uint64(i))
+		return ackhandler.Frame{Frame: f}
+	}
+	numQueued := func(m *multipathState) (n int) {
+		for _, fs := range m.paths[0].frames {
+			n += len(fs)
+		}
+		return n
+	}
+
+	m := newMultipathState(2, 2)
+	ping := ackhandler.Frame{Frame: &wire.PingFrame{}}
+	m.queuePathFrame(0, ping)
+	m.queuePathFrame(0, response(0), response(1))
+	for i := range maxPathResponses - 3 {
+		m.queuePathFrame(0, response(i+2))
+	}
+	require.Equal(t, maxPathResponses, numQueued(m))
+	// frames sent in response to the same packet are dropped together
+	m.queuePathFrame(0, response(1000))
+	require.Equal(t, maxPathResponses-1, numQueued(m))
+	m.queuePathFrame(0, response(1001))
+	m.queuePathFrame(0, response(1002))
+	require.Equal(t, maxPathResponses, numQueued(m))
+
+	frames, _ := m.AppendPathFrames(nil, 0, protocol.MaxByteCount, protocol.Version1)
+	require.Equal(t, []ackhandler.Frame{ping, response(3)}, frames)
+	var last []ackhandler.Frame
+	for m.HasPathFrames(0) {
+		frames, _ := m.AppendPathFrames(nil, 0, protocol.MaxByteCount, protocol.Version1)
+		last = append(last, frames...)
+	}
+	require.Equal(t, []ackhandler.Frame{response(1000), response(1001), response(1002)}, last[len(last)-3:])
+
+	// all queued frames are frames that are never dropped
+	for range 2 * maxPathResponses {
+		m.queuePathFrame(0, ping)
+	}
+	require.Equal(t, maxPathResponses, numQueued(m))
 }
 
 // With IETF Multipath QUIC, the destination connection ID of a 1-RTT packet determines its path.

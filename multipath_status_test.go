@@ -258,6 +258,110 @@ func TestMultipathPotentiallyFailedPathStatus(t *testing.T) {
 	})
 }
 
+// If there's nothing else to send, ACKs are not sent on the path selected by the scheduler:
+// a failure of that path wouldn't be detected, since packets that only contain ACKs are not acknowledged.
+// They are sent on the path that they acknowledge packets on, unless that path potentially failed.
+func TestMultipathAckOnlyPacketPath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
+		c := tc.conn.Conn
+		c.multipathController = &selectingTestController{selectPath: func([]PathInfo) PathID { return 0 }}
+		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
+		tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})))
+		require.NoError(t, c.triggerSending(monotime.Now()))
+		queuedFrames(c)
+		tc.packAckOnly = true
+		receivePings := func(ids ...protocol.PathID) {
+			t.Helper()
+			for _, id := range ids {
+				for range 2 {
+					_, err := tc.receivePacket(t, id, tc.remoteAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
+					require.NoError(t, err)
+				}
+			}
+			tc.ackOnlyPaths = nil
+			require.NoError(t, c.triggerSending(monotime.Now()))
+		}
+		receivePings(1)
+		require.Equal(t, []protocol.PathID{1}, tc.ackOnlyPaths)
+		receivePings(0)
+		require.Equal(t, []protocol.PathID{0}, tc.ackOnlyPaths)
+		// the ACKs for all paths are sent in a single packet
+		receivePings(1, 0)
+		require.Equal(t, []protocol.PathID{0}, tc.ackOnlyPaths)
+
+		// If there's data to send, the packet is sent on the path selected by the scheduler. It contains the ACKs.
+		c.framer.QueuePing()
+		var paths []protocol.PathID
+		tc.appendPacket = func(buf *udp.PacketBuffer, _ protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+			if len(queuedFrames(c)) == 0 {
+				return shortHeaderPacket{}, errNothingToPack
+			}
+			paths = append(paths, pathID)
+			return tc.appendDataPacket(buf, 100, pathID), nil
+		}
+		receivePings(1)
+		require.Empty(t, tc.ackOnlyPaths)
+		require.Equal(t, []protocol.PathID{0}, paths)
+
+		// Path 1 only failed in the direction that we send in.
+		c.multipathController = nil
+		_, pns := tc.sendTestDataPackets(t, 4)
+		require.NotEmpty(t, pns[1])
+		require.NoError(t, handleTestFrame(t, c, &wire.AckFrame{PathID: 0, HasPathID: true, AckRanges: ackRangesFor(pns[0])}, protocol.Encryption1RTT))
+		tc.advanceToNextMultipathTimeout(t)
+		require.True(t, c.mp.failures.potentiallyFailed(1))
+		// The scheduler selects one of the other paths.
+		c.multipathController = &selectingTestController{selectPath: func([]PathInfo) PathID { return 1 }}
+		paths = nil
+		tc.appendPacket = func(_ *udp.PacketBuffer, _ protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+			paths = append(paths, pathID)
+			return shortHeaderPacket{}, errNothingToPack
+		}
+		receivePings(1)
+		require.Empty(t, tc.ackOnlyPaths)
+		require.Equal(t, []protocol.PathID{0}, paths)
+	})
+}
+
+// Several paths fail at the same time. The PING frames that probe them are only sent as long as there's space in the
+// send queue, the remaining ones are sent once there's space again.
+func TestMultipathPotentiallyFailedPathsSendQueueFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
+		c := tc.conn.Conn
+		for id := range protocol.PathID(3) {
+			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(id+1, 0)))
+			tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})))
+		}
+		queuedFrames(c)
+		_, pns := tc.sendTestDataPackets(t, 8)
+		require.Len(t, pns, 4)
+		require.NoError(t, handleTestFrame(t, c, &wire.AckFrame{PathID: 0, HasPathID: true, AckRanges: ackRangesFor(pns[0])}, protocol.Encryption1RTT))
+		tc.advanceToNextMultipathTimeout(t)
+		for id := range protocol.PathID(3) {
+			require.True(t, c.mp.failures.potentiallyFailed(id+1))
+		}
+
+		var pinged []protocol.PathID
+		for range 3 {
+			tc.maxSent = len(tc.sent) + 1
+			tc.pathPackets = nil
+			require.NoError(t, c.triggerSending(monotime.Now()))
+			require.Len(t, tc.pathPackets, 1)
+			require.Equal(t, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, tc.pathPackets[0].frames)
+			pinged = append(pinged, tc.pathPackets[0].pathID)
+			// sending continues once there's space in the send queue
+			require.Equal(t, deadlineSendImmediately, c.pacingDeadline)
+		}
+		require.Equal(t, []protocol.PathID{1, 2, 3}, pinged)
+		tc.maxSent = 0
+		tc.pathPackets = nil
+		require.NoError(t, c.triggerSending(monotime.Now()))
+		require.Empty(t, tc.pathPackets)
+	})
+}
+
 // If a path potentially failed while no other path works, it is still used, and its packets stay outstanding.
 // Once another path is validated, the packets are declared lost, and their frames are retransmitted on the new path.
 // Then only PING frames are sent on the failed path.

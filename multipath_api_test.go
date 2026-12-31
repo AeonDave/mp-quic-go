@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -282,6 +284,123 @@ func TestMultipathPotentiallyFailedPathEndToEnd(t *testing.T) {
 		require.Equal(t, []bool{true, false}, ctrl.getFailed(1))
 		p.close(t)
 	})
+}
+
+// The built-in controllers learn the RTT of a path when it becomes active. Otherwise, a scheduler that prefers paths
+// with a low RTT might never use the path, and its RTT would never be measured.
+func TestMultipathSchedulersUseFasterPath(t *testing.T) {
+	const slowLatency, fastLatency = 50 * time.Millisecond, 5 * time.Millisecond
+	testFasterPath := func(t *testing.T, ctrl MultipathController, pers protocol.Perspective) {
+		synctest.Test(t, func(t *testing.T) {
+			opts := multipathPathTestOpts{
+				rtt: 2 * slowLatency,
+				latency: func(pkt simnet.Packet) time.Duration {
+					if sameAddr(pkt.From, multipathTestClientAddr2) || sameAddr(pkt.To, multipathTestClientAddr2) {
+						return fastLatency
+					}
+					return slowLatency
+				},
+			}
+			if pers == protocol.PerspectiveClient {
+				opts.clientConf = useTestController(ctrl)
+			} else {
+				opts.serverConf = useTestController(ctrl)
+			}
+			p := newMultipathPathTestPair(t, opts)
+			p.openPath(t)
+			conn, sent := p.client, p.clientEvents
+			if pers == protocol.PerspectiveServer {
+				conn, sent = p.server, p.serverEvents
+			}
+			before := countPathDataPackets(sent)
+			str, err := conn.OpenUniStream()
+			require.NoError(t, err)
+			for range 20 {
+				_, err := str.Write([]byte("foobar"))
+				require.NoError(t, err)
+				time.Sleep(10 * time.Millisecond)
+			}
+			after := countPathDataPackets(sent)
+			require.Equal(t, before[0], after[0])
+			require.GreaterOrEqual(t, after[1]-before[1], 20)
+			p.close(t)
+		})
+	}
+
+	for _, tt := range []struct {
+		name          string
+		newController func() MultipathController
+	}{
+		{name: "DefaultMultipathController, LowLatencyScheduler", newController: func() MultipathController { return NewDefaultMultipathController(NewLowLatencyScheduler()) }},
+		{name: "DefaultMultipathController, MinRTTScheduler", newController: func() MultipathController { return NewDefaultMultipathController(NewMinRTTScheduler(1)) }},
+		{name: "PathSchedulerWrapper, LowLatency", newController: func() MultipathController { return NewMultipathScheduler(SchedulingPolicyLowLatency) }},
+		{name: "PathSchedulerWrapper, MinRTT", newController: func() MultipathController { return NewMultipathScheduler(SchedulingPolicyMinRTT) }},
+	} {
+		for _, pers := range []protocol.Perspective{protocol.PerspectiveClient, protocol.PerspectiveServer} {
+			t.Run(fmt.Sprintf("%s, %s sends", tt.name, pers), func(t *testing.T) {
+				testFasterPath(t, tt.newController(), pers)
+			})
+		}
+	}
+}
+
+// The server only sends ACKs. The scheduler would send all of them on path 0. If path 0 fails, the client still
+// receives the ACKs for the packets sent on path 1, and doesn't consider path 1 as failed.
+func TestMultipathAcksOnHealthyPath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctrl := newNotificationTestController()
+		p := newMultipathPathTestPair(t, multipathPathTestOpts{
+			clientConf: useTestController(ctrl),
+			serverConf: useTestController(&selectingTestController{selectPath: func([]PathInfo) PathID { return 0 }}),
+		})
+		p.openPath(t)
+		str, err := p.client.OpenUniStream()
+		require.NoError(t, err)
+		send := func(d time.Duration) {
+			for start := time.Now(); time.Since(start) < d; time.Sleep(10 * time.Millisecond) {
+				_, err := str.Write(make([]byte, 1000))
+				require.NoError(t, err)
+			}
+		}
+		send(time.Second)
+		require.Empty(t, ctrl.getFailed(0))
+		require.Empty(t, ctrl.getFailed(1))
+		p.router.SetDrop(func(pkt simnet.Packet) bool {
+			return sameAddr(pkt.From, multipathTestClientAddr) || sameAddr(pkt.To, multipathTestClientAddr)
+		})
+		send(3 * time.Second)
+		require.Equal(t, []bool{true}, ctrl.getFailed(0))
+		require.Empty(t, ctrl.getFailed(1))
+		p.close(t)
+	})
+}
+
+// The CONNECTION_CLOSE frame is sent on all paths. The peer receives it, even if one of the paths failed.
+func TestMultipathConnectionCloseOnFailedPath(t *testing.T) {
+	for _, failed := range []net.Addr{multipathTestClientAddr, multipathTestClientAddr2} {
+		for _, pers := range []protocol.Perspective{protocol.PerspectiveClient, protocol.PerspectiveServer} {
+			t.Run(fmt.Sprintf("%s closes, path of %s failed", pers, failed), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newMultipathPathTestPair(t, multipathPathTestOpts{})
+					p.openPath(t)
+					p.transfer(t, randomData(10<<10))
+					time.Sleep(time.Second)
+					p.router.SetDrop(func(pkt simnet.Packet) bool { return sameAddr(pkt.From, failed) || sameAddr(pkt.To, failed) })
+					conn, peer := p.client, p.server
+					if pers == protocol.PerspectiveServer {
+						conn, peer = p.server, p.client
+					}
+					require.NoError(t, conn.CloseWithError(42, "done"))
+					time.Sleep(100 * time.Millisecond)
+					synctest.Wait()
+					var appErr *ApplicationError
+					require.ErrorAs(t, context.Cause(peer.Context()), &appErr)
+					require.True(t, appErr.Remote)
+					require.EqualValues(t, 42, appErr.ErrorCode)
+				})
+			})
+		}
+	}
 }
 
 // The only path fails while data is in flight: its data can't be retransmitted on another path yet.

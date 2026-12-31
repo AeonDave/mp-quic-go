@@ -571,7 +571,9 @@ func (m *preferredAddrMigration) isProbePath(id protocol.PathID, remoteAddr net.
 // The PATH_RESPONSE frames are sent to the preferred address, i.e. on the path that the PATH_CHALLENGE frames were
 // received on, in a datagram expanded to 1200 bytes (section 8.2.2 of RFC 9000).
 func (c *Conn) respondOnPreferredAddrPath(challenges []*wire.PathChallengeFrame, now monotime.Time) error {
-	if len(challenges) == 0 {
+	// The server chose the preferred address, and it is not validated yet.
+	// These packets are not congestion controlled, see CanSendPathProbe.
+	if len(challenges) == 0 || !c.sentPacketHandler.CanSendPathProbe(0) {
 		return nil
 	}
 	var connID protocol.ConnectionID
@@ -585,11 +587,7 @@ func (c *Conn) respondOnPreferredAddrPath(challenges []*wire.PathChallengeFrame,
 		// The packet completed the validation. The connection uses the preferred address now.
 		connID = c.connIDManager.Get()
 	}
-	frames := make([]ackhandler.Frame, 0, len(challenges))
-	for _, ch := range challenges {
-		frames = append(frames, ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: ch.Data}, Handler: emptyHandler{}})
-	}
-	return c.sendPreferredAddrProbe(connID, frames, now)
+	return c.sendPreferredAddrProbe(connID, pathResponseFrames(challenges), now)
 }
 
 // handlePreferredAddrPathResponse handles a PATH_RESPONSE frame for a PATH_CHALLENGE frame sent to the preferred

@@ -344,6 +344,11 @@ func TestChoosePreferredAddr(t *testing.T) {
 // receiveTestPacket makes the connection receive a 1-RTT packet with the frames.
 func receiveTestPacket(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr net.Addr, info udp.PacketInfo, pn protocol.PacketNumber, frames ...wire.Frame) bool {
 	t.Helper()
+	return receiveTestPacketWithSize(t, c, unpacker, remoteAddr, info, pn, 10, frames...)
+}
+
+func receiveTestPacketWithSize(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr net.Addr, info udp.PacketInfo, pn protocol.PacketNumber, size int, frames ...wire.Frame) bool {
+	t.Helper()
 	var data []byte
 	for _, f := range frames {
 		var err error
@@ -356,7 +361,7 @@ func receiveTestPacket(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr
 	processed, err := c.handleShortHeaderPacket(receivedPacket{
 		remoteAddr: remoteAddr,
 		info:       info,
-		data:       make([]byte, 10),
+		data:       make([]byte, size),
 		buffer:     udp.GetPacketBuffer(),
 		rcvTime:    monotime.Now(),
 	}, false, 0, activePathID)
@@ -704,6 +709,36 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 	defer tr.Close()
 	_, err = c.AddPath(tr)
 	require.NoError(t, err)
+}
+
+// While the client validates the preferred address, the server can make it send packets to that address.
+// The PATH_CHALLENGE frames of a packet are answered in a single packet, and the packets are limited to the congestion
+// window, if they are not acknowledged. The limit doesn't apply to the PATH_CHALLENGE frames that the client sends.
+func TestConnectionClientPreferredAddressPathChallengeFlood(t *testing.T) {
+	tc := newPreferredAddrTestClient(t, false)
+	c := tc.conn.Conn
+	now := monotime.Now()
+	require.NoError(t, c.handleHandshakeConfirmed(now))
+	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, udp.PacketInfo{}).AnyTimes()
+	require.NoError(t, c.handlePreferredAddrTimers(now))
+	require.Len(t, tc.probes, 1)
+
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 1, newTestPathChallenges(130)...))
+	require.Len(t, tc.probes, 2)
+	require.Len(t, tc.probes[1], maxPathResponsesPerPacket)
+	for pn := range protocol.PacketNumber(100) {
+		require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, pn+2, newTestPathChallenges(130)...))
+	}
+	require.False(t, c.sentPacketHandler.CanSendPathProbe(0))
+	numProbes := len(tc.probes)
+	cwnd, _, ok := c.sentPacketHandler.PathCongestionState(0)
+	require.True(t, ok)
+	require.LessOrEqual(t, numProbes, int(cwnd/protocol.MinInitialPacketSize)+1)
+
+	// the next PATH_CHALLENGE is sent when the PTO expires
+	require.NoError(t, c.handlePreferredAddrTimers(c.prefAddrMigration.timeout()))
+	require.Len(t, tc.probes, numProbes+1)
+	require.IsType(t, &wire.PathChallengeFrame{}, tc.probes[numProbes][0].Frame)
 }
 
 // If the validation of the preferred address fails, the client keeps using the original address.

@@ -751,6 +751,43 @@ func testConnIDGeneratorMultipathTopUpPath(t *testing.T, limit uint64, expected 
 	require.Zero(t, g.NextSequenceNumber(3))
 }
 
+// The number of retired connection IDs that are kept until they expire is limited for every path.
+func TestConnIDGeneratorMultipathRetiredConnIDLimit(t *testing.T) {
+	var tr connIDGeneratorTracker
+	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})
+	require.NoError(t, g.SetMaxActiveConnIDs(3))
+	tr.clearFrames()
+	tr.added = tr.added[:0]
+	require.NoError(t, g.EnableMultipath(2, 2))
+	require.NoError(t, g.TopUpPath(1))
+	require.NoError(t, g.TopUpPath(2))
+	connIDs := make(map[protocol.PathID][]protocol.ConnectionID)
+	addConnIDs := func() {
+		for _, f := range tr.popPathNewConnectionIDFrames(t) {
+			require.Len(t, connIDs[f.PathID], int(f.SequenceNumber))
+			connIDs[f.PathID] = append(connIDs[f.PathID], f.ConnectionID)
+		}
+	}
+	addConnIDs()
+
+	otherConnID := protocol.ParseConnectionID([]byte{9, 9, 9, 9})
+	now := monotime.Now()
+	for seq := range uint64(maxConnIDsToRetire) {
+		// the connection IDs of path 2 expire first
+		require.NoError(t, g.RetireForPath(1, seq, otherConnID, now.Add(time.Hour)))
+		require.NoError(t, g.RetireForPath(2, seq, otherConnID, now.Add(time.Minute)))
+		addConnIDs()
+	}
+	require.Empty(t, tr.removed)
+	// only the connection ID of path 1 that expires first is removed
+	require.NoError(t, g.RetireForPath(1, maxConnIDsToRetire, otherConnID, now.Add(time.Hour)))
+	addConnIDs()
+	require.Equal(t, []protocol.ConnectionID{connIDs[1][0]}, tr.removed)
+	require.NoError(t, g.RetireForPath(2, maxConnIDsToRetire, otherConnID, now.Add(time.Minute)))
+	addConnIDs()
+	require.Equal(t, []protocol.ConnectionID{connIDs[1][0], connIDs[2][0]}, tr.removed)
+}
+
 func TestConnIDGeneratorMultipathRetireForPath(t *testing.T) {
 	var tr connIDGeneratorTracker
 	g := newMultipathTestConnIDGenerator(&tr, protocol.ConnectionID{})

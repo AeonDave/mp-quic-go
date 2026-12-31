@@ -442,6 +442,7 @@ func TestMultipathConnectionCloseWithoutUsablePath(t *testing.T) {
 	})
 }
 
+// The CONNECTION_CLOSE frame is sent on every path that can be used: one of the paths might have failed.
 // After the connection was closed, a packet received on a path is answered with a packet containing the
 // CONNECTION_CLOSE frame, sent on that path: it uses a connection ID of that path (section 3.1 of
 // draft-ietf-quic-multipath-21). Packets received on abandoned paths are not answered (section 3.4).
@@ -467,8 +468,9 @@ func TestMultipathConnectionClosePacketsForEveryPath(t *testing.T) {
 				return &coalescedPacket{buffer: buf, shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID)}}, nil
 			},
 		).Times(2)
-		// the CONNECTION_CLOSE is sent on path 1, the path that the last packet was received on
+		// the CONNECTION_CLOSE is sent on path 1, the path that the last packet was received on, and on path 0
 		pathConn1.EXPECT().Write([]byte("close on path 1"), uint16(0), gomock.Any())
+		tc.sendConn.EXPECT().Write([]byte("close on path 0"), uint16(0), gomock.Any())
 		replaced := make(map[string][]protocol.PathID)
 		// The closing period lasts 3 times the largest PTO among all paths, including the max_ack_delay.
 		path1RTTStats := c.sentPacketHandler.GetPathRTTStats(1)

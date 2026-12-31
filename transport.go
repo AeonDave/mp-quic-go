@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -317,6 +318,7 @@ func (t *Transport) dial(ctx context.Context, addr net.Addr, host string, tlsCon
 	conf = populateConfig(conf)
 	tlsConf = tlsConf.Clone()
 	setTLSConfigServerName(tlsConf, addr, host)
+	addr = remoteAddrForDial(runtime.GOOS, addr)
 	version := conf.Versions[0]
 	if conf.InitialVersion != 0 {
 		version = conf.InitialVersion
@@ -874,6 +876,26 @@ func (t *Transport) ReadNonQUICPacket(ctx context.Context, b []byte) (int, net.A
 	case <-t.listening:
 		return 0, nil, errors.New("closed")
 	}
+}
+
+// remoteAddrForDial maps an unspecified IP address (0.0.0.0 or ::) to the loopback address of the same address family,
+// on the platforms where packets can't be sent to an unspecified address. This is what the net package does when dialing
+// (see internetSocket in net/ipsock_posix.go). Other platforms send these packets to the local host.
+func remoteAddrForDial(goos string, addr net.Addr) net.Addr {
+	switch goos {
+	case "aix", "freebsd", "windows", "openbsd", "js", "wasip1":
+	default:
+		return addr
+	}
+	udpAddr, ok := addr.(*net.UDPAddr)
+	if !ok || udpAddr == nil || (len(udpAddr.IP) > 0 && !udpAddr.IP.IsUnspecified()) {
+		return addr
+	}
+	ip := net.IPv4(127, 0, 0, 1)
+	if len(udpAddr.IP) > 0 && udpAddr.IP.To4() == nil {
+		ip = net.IPv6loopback
+	}
+	return &net.UDPAddr{IP: ip, Port: udpAddr.Port, Zone: udpAddr.Zone}
 }
 
 func setTLSConfigServerName(tlsConf *tls.Config, addr net.Addr, host string) {

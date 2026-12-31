@@ -2092,6 +2092,49 @@ func TestPackMultipathPacketExtraAcksDontFit(t *testing.T) {
 	require.True(t, bytes.HasPrefix(payload, appendFrames(t, ack1)))
 }
 
+// Every 20th ACK-only packet sent on a path contains a PING frame. If the PATH_ACK frames of several paths fill the
+// packet, the PING frame is sent in one of the next packets. The packet size never exceeds the maximum.
+func TestPackMultipathAckOnlyPacketPing(t *testing.T) {
+	const maxSize = 100
+	ack := func(id protocol.PathID, numRanges int) *wire.AckFrame {
+		f := &wire.AckFrame{PathID: id, HasPathID: true}
+		for i := range numRanges {
+			pn := protocol.PacketNumber(2 * (numRanges - i))
+			f.AckRanges = append(f.AckRanges, wire.AckRange{Smallest: pn, Largest: pn})
+		}
+		return f
+	}
+	pack := func(t *testing.T, tp *multipathTestPacker, pathID protocol.PathID, acks ...*wire.AckFrame) shortHeaderPacket {
+		t.Helper()
+		for _, a := range acks {
+			tp.acks.acks[a.PathID] = a
+		}
+		p, buf, err := tp.packer.PackAckOnlyPacket(maxSize, monotime.Now(), protocol.Version1, pathID)
+		require.NoError(t, err)
+		require.LessOrEqual(t, buf.Len(), protocol.ByteCount(maxSize))
+		return p
+	}
+
+	var numFull int
+	for numRanges := 1; numRanges < 40; numRanges++ {
+		tp := newMultipathTestPacker(t)
+		for range protocol.MaxNonAckElicitingAcks {
+			require.Empty(t, pack(t, tp, 0, ack(0, 1)).Frames)
+		}
+		// the number of ACK-only packets is counted per path
+		require.Empty(t, pack(t, tp, 1, ack(1, 1)).Frames)
+
+		p := pack(t, tp, 0, ack(0, 1), ack(1, numRanges))
+		if len(p.Frames) == 0 {
+			numFull++
+			p = pack(t, tp, 0, ack(0, 1))
+		}
+		require.Equal(t, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, p.Frames)
+		require.Empty(t, pack(t, tp, 0, ack(0, 1)).Frames)
+	}
+	require.NotZero(t, numFull)
+}
+
 func TestPackMultipathConnectionClose(t *testing.T) {
 	tp := newMultipathTestPacker(t)
 	p, err := tp.packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.NoViablePathError}, protocol.MaxPacketBufferSize, protocol.Version1, 1)
@@ -2201,6 +2244,17 @@ func TestPackMultipathPTOProbePacketWithImmediateAck(t *testing.T) {
 		// the order of the frames in the packet is random
 		require.ElementsMatch(t, []wire.Frame{&wire.PingFrame{}, &wire.ImmediateAckFrame{}}, frames)
 	}
+}
+
+// A PTO probe packet that contains a PATH_RESPONSE frame is expanded to 1200 bytes (section 8.2.2 of RFC 9000).
+func TestPackPTOProbePacketWithPathResponse(t *testing.T) {
+	tp := newMultipathTestPacker(t)
+	response := ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}
+	tp.framer.controlFrames = []ackhandler.Frame{response}
+	p, err := tp.packer.PackPTOProbePacket(protocol.Encryption1RTT, protocol.MaxPacketBufferSize, true, false, monotime.Now(), protocol.Version1, 0)
+	require.NoError(t, err)
+	require.Contains(t, p.shortHdrPacket.Frames, response)
+	require.Equal(t, protocol.ByteCount(protocol.MinInitialPacketSize), p.buffer.Len())
 }
 
 // Packets are never sent on a path of IETF Multipath QUIC that the peer didn't provide a connection ID for.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/testdata"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/quicvarint"
 
@@ -54,6 +55,8 @@ func TestUnmarshal0RTTRefusesInvalidTransportParameters(t *testing.T) {
 	b = quicvarint.Append(b, sessionTicketRevision)
 	b = append(b, make([]byte, 16)...) // ID
 	b = quicvarint.Append(b, 1234)     // issue time
+	b = append(b, 0x13, 0x01)          // cipher suite
+	b = quicvarint.Append(b, 0)        // length of the application protocol
 	b = append(b, []byte("foobar")...)
 	err := (&sessionTicket{}).Unmarshal(b)
 	require.ErrorContains(t, err, "unmarshaling transport parameters from session ticket failed")
@@ -65,6 +68,8 @@ func TestSessionTicketIDAndIssueTime(t *testing.T) {
 	params := &wire.TransportParameters{ActiveConnectionIDLimit: 2, MaxDatagramFrameSize: protocol.InvalidByteCount}
 	now := time.Now()
 	ticket := newSessionTicket(protocol.Version1, params, now)
+	ticket.CipherSuite = tls.TLS_AES_256_GCM_SHA384
+	ticket.ALPN = "proto"
 	require.NotZero(t, ticket.ID)
 	require.NotEqual(t, ticket.ID, newSessionTicket(protocol.Version1, params, now).ID)
 
@@ -74,10 +79,16 @@ func TestSessionTicketIDAndIssueTime(t *testing.T) {
 	require.Equal(t, ticket.ID, t2.ID)
 	require.Equal(t, now.UnixMicro(), t2.Issued.UnixMicro())
 	require.Equal(t, protocol.Version1, t2.Version)
+	require.Equal(t, tls.TLS_AES_256_GCM_SHA384, t2.CipherSuite)
+	require.Equal(t, "proto", t2.ALPN)
 
 	// truncated tickets
 	_, l, err := parseSessionTicketHeader(b)
 	require.NoError(t, err)
+	issuedLen := quicvarint.Len(uint64(now.UnixMicro()))
+	require.EqualError(t, (&sessionTicket{}).Unmarshal(b[:l+16+issuedLen+1]), "failed to read the cipher suite of the session ticket")
+	require.EqualError(t, (&sessionTicket{}).Unmarshal(b[:l+16+issuedLen+2]), "failed to read the application protocol of the session ticket")
+	require.EqualError(t, (&sessionTicket{}).Unmarshal(b[:l+16+issuedLen+3+4]), "failed to read the application protocol of the session ticket")
 	require.EqualError(t, (&sessionTicket{}).Unmarshal(b[:l+15]), "failed to read the session ticket ID")
 	require.EqualError(t, (&sessionTicket{}).Unmarshal(b[:l+16]), "failed to read the issue time of the session ticket")
 }
@@ -185,11 +196,89 @@ func TestRestrictSessionTicketsToVersionGetConfigForClient(t *testing.T) {
 	require.True(t, unwrapCalled)
 	require.Nil(t, s) // no session ticket data of this module
 
-	// configs without an UnwrapSession callback are returned unmodified
+	// Configs without an UnwrapSession callback are not modified, but the version is checked as well,
+	// see TestSessionTicketVersionGetConfigForClientWithoutUnwrapSession.
 	returnConf = withoutUnwrap
 	c, err = restricted.GetConfigForClient(&tls.ClientHelloInfo{})
 	require.NoError(t, err)
-	require.Same(t, withoutUnwrap, c)
+	require.NotSame(t, withoutUnwrap, c)
+	require.NotNil(t, c.UnwrapSession)
+	require.Nil(t, withoutUnwrap.UnwrapSession)
+
+	// if the callback returns no config, the original config is used
+	returnConf = nil
+	c, err = restricted.GetConfigForClient(&tls.ClientHelloInfo{})
+	require.NoError(t, err)
+	require.Nil(t, c)
+}
+
+// The config returned by GetConfigForClient has no UnwrapSession callback. The session tickets are decrypted with the
+// keys that crypto/tls uses: the keys set on the returned config, or otherwise the keys of the original config.
+func TestSessionTicketVersionGetConfigForClientWithoutUnwrapSession(t *testing.T) {
+	key1, key2 := [32]byte{1}, [32]byte{2}
+	// The ticket is issued using the original config.
+	for _, tc := range []struct {
+		name string
+		// the keys of the original config, automatically managed if not set
+		originalKeys [][32]byte
+		configure    func(*tls.Config)
+		resumes      bool
+	}{
+		{name: "automatic keys", configure: func(*tls.Config) {}, resumes: true},
+		{name: "keys of the original config", originalKeys: [][32]byte{key1}, configure: func(*tls.Config) {}, resumes: true},
+		{name: "same SessionTicketKey", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SessionTicketKey = key1 }, resumes: true},
+		{name: "same key, using SetSessionTicketKeys", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SetSessionTicketKeys([][32]byte{key2, key1}) }, resumes: true},
+		// the config has its own keys: tickets of the original config must not be accepted
+		{name: "other SessionTicketKey", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SessionTicketKey = key2 }},
+		{name: "other key, using SetSessionTicketKeys", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SetSessionTicketKeys([][32]byte{key2}) }},
+		{name: "other SessionTicketKey, automatic keys", configure: func(c *tls.Config) { c.SessionTicketKey = key2 }},
+		{name: "other key, using SetSessionTicketKeys, automatic keys", configure: func(c *tls.Config) { c.SetSessionTicketKeys([][32]byte{key2}) }},
+		{name: "session tickets disabled", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SessionTicketsDisabled = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConf, serverConf := getTLSConfigs()
+			if tc.originalKeys != nil {
+				serverConf.SetSessionTicketKeys(tc.originalKeys)
+			}
+			clientConf.ClientSessionCache = &replayingSessionCache{}
+			returnedConf := testdata.GetTLSConfig()
+			returnedConf.NextProtos = serverConf.NextProtos
+			tc.configure(returnedConf)
+			var useReturnedConf bool
+			serverConf.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+				if !useReturnedConf {
+					return nil, nil
+				}
+				return returnedConf, nil
+			}
+			connect := func(t *testing.T, version protocol.Version) (server CryptoSetup) {
+				t.Helper()
+				e := &versionNegotiationTestEndpoints{
+					clientVersion:  version,
+					clientVersions: []protocol.Version{version},
+					clientConf:     clientConf,
+					serverConf:     serverConf,
+				}
+				// the client uses the session ticket for all versions
+				client, server := e.newEndpoints()
+				_, clientErr, _, serverErr := handshake(t, client, server)
+				require.NoError(t, clientErr)
+				require.NoError(t, serverErr)
+				require.Equal(t, client.ConnectionState().DidResume, server.ConnectionState().DidResume)
+				return server
+			}
+
+			require.False(t, connect(t, protocol.Version2).ConnectionState().DidResume)
+			useReturnedConf = true
+			// The config is used for multiple connections.
+			for range 2 {
+				require.Equal(t, tc.resumes, connect(t, protocol.Version2).ConnectionState().DidResume)
+				// a ticket of another version is rejected
+				require.False(t, connect(t, protocol.Version1).ConnectionState().DidResume)
+			}
+			require.Nil(t, returnedConf.UnwrapSession)
+		})
+	}
 }
 
 type recordingSessionCache struct {
