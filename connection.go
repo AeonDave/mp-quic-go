@@ -1111,30 +1111,8 @@ func (c *Conn) handleOnePacket(
 	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
 	path pathID, // only for logging
 ) (wasProcessed bool, _ error) {
-	// A client discards packets from unknown server addresses (section 9 of RFC 9000).
-	// With IETF Multipath QUIC, every path has its own server address, see multipathReceivePathID.
-	if c.perspective == protocol.PerspectiveClient && len(rp.data) > 0 &&
-		(c.mp == nil || !c.mp.active || wire.IsLongHeaderPacket(rp.data[0])) &&
-		!c.isKnownServerAddr0(rp.remoteAddr) {
-		if c.qlogger != nil {
-			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Raw:                     qlog.RawInfo{Length: int(rp.Size()), PayloadLength: qlog.OmitLength},
-				DatagramPayloadChecksum: datagramPayloadChecksum,
-				Trigger:                 qlog.PacketDropUnexpectedPacket,
-			})
-		}
-		c.logger.Debugf("Dropping packet (%d bytes) from unknown server address %s.", rp.Size(), rp.remoteAddr)
-		rp.buffer.Decrement()
-		rp.buffer.MaybeRelease()
+	if !c.receivedDatagram(rp, datagramPayloadChecksum) {
 		return false, nil
-	}
-	// With IETF Multipath QUIC, the bytes of a datagram starting with a 1-RTT packet count for the path
-	// that the packet was received on, see handleShortHeaderPacket.
-	if c.mp == nil || len(rp.data) == 0 || wire.IsLongHeaderPacket(rp.data[0]) {
-		c.sentPacketHandler.ReceivedBytes(rp.Size(), rp.rcvTime)
-	}
-	if c.primaryLocalIP == nil && rp.info.Addr.IsValid() && !c.handshakeComplete {
-		c.primaryLocalIP = rp.info.Addr.Unmap().AsSlice()
 	}
 
 	if wire.IsVersionNegotiationPacket(rp.data) {
@@ -1177,11 +1155,7 @@ func (c *Conn) handleOnePacket(
 		}
 
 		if wire.IsLongHeaderPacket(p.data[0]) {
-			parsePacket := wire.ParsePacket
-			if c.config.EnableQUICBitGreasing {
-				parsePacket = wire.ParsePacketWithGreasedQUICBit
-			}
-			hdr, packetData, rest, err := parsePacket(p.data)
+			hdr, packetData, rest, err := c.parseLongHeaderPacket(p.data)
 			if err != nil {
 				if c.qlogger != nil {
 					if err == wire.ErrUnsupportedVersion {
@@ -1251,20 +1225,8 @@ func (c *Conn) handleOnePacket(
 		}
 	}
 
-	// Stateless resets are sent as short header packets (see handleShortHeaderPacket), but any datagram ending in
-	// a valid stateless reset token is a stateless reset, since other QUIC versions might use a long header
-	// (section 10.3 of RFC 9000). The check is skipped if a packet of the datagram was processed (section 10.3.1).
-	if !wasProcessed && len(rp.data) >= protocol.MinReceivedStatelessResetSize && wire.IsLongHeaderPacket(rp.data[0]) {
-		if c.peerConnIDs.IsActiveStatelessResetToken(protocol.StatelessResetToken(rp.data[len(rp.data)-16:])) {
-			p.buffer.MaybeRelease()
-			return false, &StatelessResetError{}
-		}
-	}
-
-	if wasProcessed && c.perspective == protocol.PerspectiveClient && c.unspecifiedServerAddr == nil {
-		if addr, ok := c.peerHandshakeAddr.(*net.UDPAddr); ok && addr.IP.IsUnspecified() {
-			c.unspecifiedServerAddr = rp.remoteAddr
-		}
+	if err := c.processedDatagram(rp, wasProcessed); err != nil {
+		return false, err
 	}
 	p.buffer.MaybeRelease()
 	c.blocked = blockModeNone
@@ -1288,7 +1250,7 @@ func (c *Conn) handleShortHeaderPacket(
 
 	// With IETF Multipath QUIC, the bytes received count for the path of the packet,
 	// which is only known once the destination connection ID was parsed.
-	countBytes := c.mp != nil && !isCoalesced
+	countBytes := c.supportsMultipath() && !isCoalesced
 	destConnID, err := wire.ParseConnectionID(p.data, c.srcConnIDLen)
 	if err != nil {
 		if countBytes {
@@ -1324,8 +1286,7 @@ func (c *Conn) handleShortHeaderPacket(
 				return false, &StatelessResetError{}
 			}
 		}
-		// No state is created for a new path if the packet can't be decrypted.
-		if newPath {
+		if newPath { // no state is created for a new path if the packet can't be decrypted
 			c.sentPacketHandler.ReceivedBytes(p.Size(), p.rcvTime)
 		}
 		wasQueued, err = c.handleUnpackError(err, p, qlog.PacketType1RTT, datagramPayloadChecksum)
@@ -1356,13 +1317,9 @@ func (c *Conn) handleShortHeaderPacket(
 		return false, nil
 	}
 
-	// In RFC 9000, only the client can migrate between paths, so only the server receives packets from different addresses.
-	// With IETF Multipath QUIC, every path migrates on its own, see handleMultipathPacketOnPath.
-	// A server that sent a preferred address distinguishes the paths from the preferred address.
+	// Only the client can migrate between paths, so only the server receives packets from different addresses.
 	// The path is created before handling the frames, so that the packet can be logged with the path's tuple.
-	local := c.prefAddr.localAddr(p.info)
-	checkPath := c.perspective == protocol.PerspectiveServer && (c.mp == nil || !c.mp.active) &&
-		(!addrsEqual(p.remoteAddr, c.conn.RemoteAddr()) || local != c.prefAddr.currentLocalAddr())
+	local, checkPath := c.isOnOtherPath(p)
 	if checkPath {
 		if c.pathManager == nil {
 			c.pathManager = newPathManager(
@@ -1375,11 +1332,7 @@ func (c *Conn) handleShortHeaderPacket(
 		if id, isNew, ok := c.pathManager.GetOrCreatePathOnLocalAddr(p.remoteAddr, local, p.info, p.rcvTime); ok {
 			path = id
 			if isNew && c.qlogger != nil {
-				c.qlogger.RecordEvent(tupleAssignedEvent(
-					strconv.FormatInt(int64(id), 10),
-					c.localAddrForPacketInfo(p.remoteAddr, p.info),
-					p.remoteAddr,
-				))
+				c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(id), 10), c.localAddrForPacketInfo(p.remoteAddr, p.info), p.remoteAddr))
 			}
 		}
 	}
@@ -1395,7 +1348,7 @@ func (c *Conn) handleShortHeaderPacket(
 					PacketNumber:     pn,
 					KeyPhaseBit:      keyPhase,
 					PathID:           mpPathID,
-					HasPathID:        c.mp != nil && c.mp.active,
+					HasPathID:        c.multipathActive(),
 				},
 				Raw: qlog.RawInfo{
 					Length:        int(p.Size()),
@@ -1408,103 +1361,35 @@ func (c *Conn) handleShortHeaderPacket(
 			})
 		}
 	}
-	// The server validates the path from its preferred address, while the client validates it (client only).
-	// Processing the packet might complete the client's validation.
-	fromPreferredAddr := c.prefAddrMigration.isProbePath(mpPathID, p.remoteAddr)
+	fromPreferredAddr := c.prefAddrMigration.isProbePath(mpPathID, p.remoteAddr) // handling the frames might change this
 	isNonProbing, pathChallenges, err := c.handleUnpackedShortHeaderPacket(destConnID, pn, data, p.ecn, p.rcvTime, log, mpPathID)
 	if err != nil {
 		return false, err
 	}
-	if fromPreferredAddr {
-		return true, c.respondOnPreferredAddrPath(pathChallenges, p.rcvTime)
-	}
-	// With IETF Multipath QUIC, every path migrates on its own (section 3.1.2 of draft-ietf-quic-multipath-21).
-	if c.mp != nil && c.mp.active {
-		return true, c.handleMultipathPacketOnPath(c.mp.paths[mpPathID], p, pn, isNonProbing, pathChallenges)
-	}
-	// In RFC 9000, only the client can migrate between paths.
-	if c.perspective == protocol.PerspectiveClient {
-		// A PATH_CHALLENGE received on a path that the client probes is answered on that path.
-		if ok, err := c.respondOnProbedPath(p, pathChallenges); ok || err != nil {
-			return true, err
-		}
-		c.queuePathResponses(mpPathID, pathChallenges)
-		return true, nil
+	if handled, err := c.handledOnPath(p, pn, mpPathID, fromPreferredAddr, isNonProbing, pathChallenges); handled || err != nil {
+		return true, err
 	}
 	if !checkPath {
 		// The client validates the current path (see section 8.2 of RFC 9000).
 		c.queuePathResponses(mpPathID, pathChallenges)
 		return true, nil
 	}
-	// RFC 9000 connection migration sends the PATH_RESPONSE frames in probe packets right away.
-	// The anti-amplification limit applies until the client's address is validated (section 8 of RFC 9000):
-	// the packets sent in response to this datagram share 3 times its size.
-	// Once the address is validated, a datagram of at least 1200 bytes can be sent (section 8.2.2 of RFC 9000).
-	// The limit still applies to larger datagrams: the address might have been validated a while ago, e.g. that of
-	// the previous path, and might be spoofed by an attacker now.
-	budget := amplificationFactor * p.Size()
-	if c.pathManager.AddrValidated(p.remoteAddr, local) {
-		budget = max(budget, protocol.MinInitialPacketSize)
-	}
-	var shouldSwitchPath bool
-	var probeConnID protocol.ConnectionID
-	var frames []ackhandler.Frame
-	for i := 0; i == 0 || i < len(pathChallenges); i++ {
-		var pathChallenge *wire.PathChallengeFrame
-		if i < len(pathChallenges) {
-			pathChallenge = pathChallenges[i]
-		}
-		connID, fs, switchPath := c.pathManager.HandlePacketOnLocalAddr(p.remoteAddr, local, p.info, p.rcvTime, pathChallenge, isNonProbing)
-		shouldSwitchPath = shouldSwitchPath || switchPath
-		if len(fs) > 0 {
-			probeConnID = connID
-			frames = append(frames, fs...)
-		}
-	}
-	if len(frames) > 0 && c.canSendPathProbeFrames(0, frames) {
-		frames = c.observedAddrProbeFrame(frames, 0, rfc9000ObservationTuple(nil, p.remoteAddr))
-		if err := c.sendPathProbes(probeConnID, frames, p.remoteAddr, p.info, budget, p.rcvTime, datagramPayloadChecksum); err != nil {
-			return true, err
-		}
+	shouldSwitchPath, err := c.probeClientPath(p, local, isNonProbing, pathChallenges, datagramPayloadChecksum)
+	if err != nil {
+		return true, err
 	}
 	// We only switch paths in response to the highest-numbered non-probing packet,
 	// see section 9.3 of RFC 9000.
 	if !shouldSwitchPath || pn != c.largestRcvdAppData {
 		return true, nil
 	}
-	prevAddr, prevLocal, prevInfo := c.conn.RemoteAddr(), c.prefAddr.currentLocalAddr(), sendConnInfo(c.conn)
-	prevLocalAddr := c.conn.LocalAddr() // only for logging
-	id, ok := c.pathManager.SwitchToPathOnLocalAddr(p.remoteAddr, local)
-	prevID := invalidPathID
-	if c.prefAddr.isMigration(mpPathID, p.info) {
-		// Packets received on the original address are dropped (section 9.6.2 of RFC 9000),
-		// so the previous path is not validated.
-		c.prefAddr.migrated(local)
-		c.logger.Debugf("Migrated to the preferred address %s.", local)
-	} else {
-		// Section 9.3.3 of RFC 9000: the previously active path is validated.
-		// This defends against an attacker that forwards packets from another address:
-		// a non-probing packet received on the previous path switches the connection back.
-		prevID = c.pathManager.AddPreviousPath(prevAddr, prevLocal, prevInfo, p.rcvTime)
-	}
-	// The connection ID used to validate the path was only used towards the new address (section 9.5 of RFC 9000).
-	// The connection uses it from now on. The connection ID used so far is used to validate the previous path,
-	// or retired if the previous path is not validated.
-	if ok {
-		c.connIDManager.UseConnIDForPath(id, prevID)
-	}
-	c.observedAddrPathSwitched(0, rfc9000ObservationTuple(nil, p.remoteAddr))
 	// After validating a new client address, the server should send a new token.
 	// It uses the RTT measured before the RTT stats are reset for the new path.
-	// The client's address doesn't change when the client only migrates to the server's preferred address.
-	if !addrsEqual(p.remoteAddr, prevAddr) {
-		token, err := c.tokenGenerator.NewToken(p.remoteAddr, c.rttStats.SmoothedRTT(), c.version)
-		if err != nil {
-			return true, err
-		}
-		c.framer.QueueNewToken(token)
+	prev, err := c.switchToClientPath(p, local, mpPathID)
+	if err != nil {
+		return true, err
 	}
-	initialPacketSize := c.config.newPathPacketSize()
+	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize, c.conn.capabilities().ECN)
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
@@ -1515,10 +1400,7 @@ func (c *Conn) handleShortHeaderPacket(
 	if c.qlogger != nil {
 		// the TupleID "" refers to the active path
 		c.qlogger.RecordEvent(tupleAssignedEvent("", c.conn.LocalAddr(), p.remoteAddr))
-		if prevID != invalidPathID {
-			// the previous path is assigned its own TupleID, which is used for validating it
-			c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(prevID), 10), prevLocalAddr, prevAddr))
-		}
+		c.logPreviousPath(prev)
 	}
 	return true, nil
 }
@@ -1622,10 +1504,7 @@ func (c *Conn) handleLongHeaderPacket(
 		wasQueued, err = c.handleUnpackError(err, p, toQlogPacketType(hdr.Type), datagramPayloadChecksum)
 		return false, err
 	}
-	// The client learns the Negotiated Version from the first Initial packet using a different version.
-	if c.perspective == protocol.PerspectiveClient && hdr.Version != c.version {
-		c.switchVersion(hdr.Version)
-	}
+	c.maybeSwitchVersion(hdr.Version)
 
 	if c.logger.Debug() {
 		c.logger.Debugf("<- Reading packet %d (%d bytes) for connection %s, %s", packet.hdr.PacketNumber, p.Size(), hdr.DestConnectionID, packet.encryptionLevel)
@@ -1676,20 +1555,7 @@ func (c *Conn) handleUnpackError(err error, p receivedPacket, pt qlog.PacketType
 		c.logger.Debugf("Dropping %s packet (%d bytes) because we already dropped the keys.", pt, p.Size())
 		return false, nil
 	case handshake.ErrUnexpectedVersion:
-		if c.qlogger != nil {
-			connID, _ := wire.ParseConnectionID(p.data, c.srcConnIDLen)
-			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Header: qlog.PacketHeader{
-					PacketType:       pt,
-					DestConnectionID: connID,
-					PacketNumber:     protocol.InvalidPacketNumber,
-				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
-				DatagramPayloadChecksum: datagramPayloadChecksum,
-				Trigger:                 qlog.PacketDropUnexpectedVersion,
-			})
-		}
-		c.logger.Debugf("Dropping %s packet (%d bytes) with an unexpected version.", pt, p.Size())
+		c.dropUnexpectedVersion(p, pt, datagramPayloadChecksum)
 		return false, nil
 	case handshake.ErrKeysNotYetAvailable:
 		// Sealer for this encryption level not yet available.
@@ -1822,20 +1688,9 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 		return false
 	}
 
-	// The ClientHello sent in response to the Retry carries the initial_max_path_id transport parameter, and can't
-	// be changed anymore. Endpoints advertising the parameter must not use zero-length connection IDs
-	// (section 2.1 of draft-ietf-quic-multipath-21). The Destination Connection ID of the Retry is our Source
-	// Connection ID. The server didn't create any state when sending the Retry, so the connection is closed
-	// without sending a CONNECTION_CLOSE.
-	if c.advertisedMultipath && !shouldAdvertiseMultipath(c.multipathController, hdr.DestConnectionID, hdr.SrcConnectionID) {
-		c.logger.Debugf("Received a Retry with a zero-length Source Connection ID, but advertised multipath support.")
-		c.destroyImpl(&qerr.TransportError{
-			ErrorCode:    qerr.ProtocolViolation,
-			ErrorMessage: "Retry with a zero-length connection ID, but multipath was advertised",
-		})
+	if c.destroyOnInvalidRetry(hdr) {
 		return false
 	}
-
 	newDestConnID := hdr.SrcConnectionID
 	c.receivedRetry = true
 	c.sentPacketHandler.ResetForRetry(rcvTime)
