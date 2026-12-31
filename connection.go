@@ -2,6 +2,7 @@ package quic
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -62,9 +63,7 @@ type receivedPacket struct {
 
 	info udp.PacketInfo // only valid if the contained IP address is valid
 
-	// The Transport that received the packet, if known.
-	// A client uses it to answer PATH_CHALLENGE frames on the path they were received on.
-	transport *Transport
+	transport *Transport // received the packet, if known. A client answers PATH_CHALLENGE frames on it.
 }
 
 type receivedPacketWithChecksum struct {
@@ -554,10 +553,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 		c.config.EnableStreamResetPartialDelivery,
 		false, // ACK_FREQUENCY is not supported yet
 	)
-	if c.config.ExtensionFrameHandler != nil {
-		c.extensionFrameHandler = c.config.ExtensionFrameHandler
-		c.frameParser.AllowUnknownFrameTypes()
-	}
+	c.allowExtensionFrames()
 	c.rttStats = utils.NewRTTStats()
 	c.connFlowController = newConnectionFlowController(
 		protocol.ByteCount(c.config.InitialConnectionReceiveWindow),
@@ -633,8 +629,7 @@ func (c *Conn) run() (err error) {
 
 runLoop:
 	for {
-		if c.framer.QueuedTooManyControlFrames() {
-			c.setCloseError(&closeError{err: &qerr.TransportError{ErrorCode: InternalError}})
+		if c.closeOnTooManyControlFrames() {
 			break runLoop
 		}
 		// Close immediately if requested
@@ -675,7 +670,7 @@ runLoop:
 		}
 
 		// 2nd: receive packets.
-		processed, err := c.handlePackets() // don't check receivedPackets.Len() in the run loop to avoid locking the mutex
+		processed, err := c.handleReceivedPackets() // don't check receivedPackets.Len() in the run loop to avoid locking the mutex
 		if err != nil {
 			c.setCloseError(&closeError{err: err})
 			break runLoop
@@ -699,7 +694,7 @@ runLoop:
 			case <-c.sendingScheduled:
 			case <-sendQueueAvailable:
 			case <-c.notifyReceivedPacket:
-				wasProcessed, err := c.handlePackets()
+				wasProcessed, err := c.handleReceivedPackets()
 				if err != nil {
 					c.setCloseError(&closeError{err: err})
 					break runLoop
@@ -721,13 +716,9 @@ runLoop:
 			}
 		}
 
-		if c.mp != nil && c.mp.active {
-			if err := c.handleMultipathEvents(now); err != nil {
-				c.destroyImpl(err)
-				break runLoop
-			}
+		if c.multipathActive() && c.destroyOnError(c.handleMultipathEvents(now)) {
+			break runLoop
 		}
-
 		if keepAliveTime := c.nextKeepAliveTime(); !keepAliveTime.IsZero() && !now.Before(keepAliveTime) {
 			// send a PING frame since there is no activity in the connection
 			c.logger.Debugf("Sending a keep-alive PING to keep the connection alive.")
@@ -747,17 +738,16 @@ runLoop:
 
 		c.connIDGenerator.RemoveRetiredConnIDs(now)
 
-		if err := c.handlePreferredAddrTimers(now); err != nil {
-			c.destroyImpl(err)
+		if c.destroyOnError(c.handlePreferredAddrTimers(now)) {
 			break runLoop
 		}
-
 		if c.perspective == protocol.PerspectiveClient {
 			pm := c.pathManagerOutgoing.Load()
 			if pm != nil {
 				id, tr, ok := pm.ApplyPathChanges(c.connIDManager.HasConnIDForPath)
 				if ok {
-					c.switchToNewPath(tr, id, now)
+					c.connIDManager.SwitchToPath(id)
+					c.switchToNewPath(tr, now)
 				}
 			}
 		}
@@ -777,10 +767,7 @@ runLoop:
 
 		c.blocked = blockModeNone // sending might set it back to true if we're congestion limited
 		if err := c.triggerSending(now); err != nil {
-			// No more packets are sent once the packet numbers are exhausted (section 12.3 of RFC 9000), or the
-			// confidentiality limit of the AEAD was reached (section 6.6 of RFC 9001), not even a CONNECTION_CLOSE.
-			immediate := errors.Is(err, errPacketNumbersExhausted) || errors.Is(err, handshake.ErrConfidentialityLimitReached)
-			c.setCloseError(&closeError{err: err, immediate: immediate})
+			c.setCloseError(newSendingCloseError(err))
 			break runLoop
 		}
 		if c.sendQueue.WouldBlock() {
@@ -832,13 +819,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 	}
 	c.connState.SupportsDatagrams.Local = c.config.EnableDatagrams
 	c.connState.SupportsStreamResetPartialDelivery.Local = c.config.EnableStreamResetPartialDelivery
-	c.connState.SupportsQUICBitGreasing.Local = c.config.EnableQUICBitGreasing
-	c.connState.SupportsMultipath = c.supportsMultipath()
-	c.connState.SupportsAddressAdvertisement = c.addressAdvertisementState() != nil
-	if a := c.addressDiscoveryState(); a != nil {
-		c.connState.SupportsAddressDiscovery.Send = a.send
-		c.connState.SupportsAddressDiscovery.Receive = a.receive
-	}
+	c.extendConnectionState()
 	c.connState.RequireStreamCreditRelease = c.config.RequireStreamCreditRelease
 	return c.connState
 }
@@ -892,13 +873,7 @@ type ConnectionStats struct {
 // ConnectionStats returns statistics about the connection.
 // It can be called concurrently with other connection operations.
 func (c *Conn) ConnectionStats() ConnectionStats {
-	// With IETF Multipath QUIC, the RTT statistics are those of the primary path.
-	// The same applies to the congestion window. It is 0 until multipath is active.
-	rttStats := c.primaryRTTStats()
-	congestionWindow := c.connStats.PrimaryPathCongestionWindow.Load()
-	if congestionWindow == 0 {
-		congestionWindow = c.connStats.CongestionWindow.Load()
-	}
+	rttStats, congestionWindow := c.primaryPathStats()
 	return ConnectionStats{
 		MinRTT:        rttStats.MinRTT(),
 		LatestRTT:     rttStats.LatestRTT(),
@@ -952,15 +927,7 @@ func (c *Conn) maybeResetTimer() {
 			}
 		}
 	}
-	// Path validation packets are not limited by congestion control.
-	if c.mp != nil {
-		if t := c.mp.nextTimeout(); !t.IsZero() && t.Before(deadline) {
-			deadline = t
-		}
-	}
-	if t := c.prefAddrMigration.timeout(); !t.IsZero() && t.Before(deadline) {
-		deadline = t
-	}
+	deadline = c.pathValidationDeadline(deadline)
 	// If the connection is hard-blocked, we can't even send acknowledgments,
 	// nor can we send PTO probe packets.
 	if c.blocked == blockModeHardBlocked {
@@ -993,13 +960,7 @@ func (c *Conn) idleTimeoutStartTime() monotime.Time {
 	return startTime
 }
 
-func (c *Conn) switchToNewPath(tr *Transport, id pathID, now monotime.Time) {
-	// The client sends from a new local address, using the connection ID it used for probing the path,
-	// which wasn't used on any other path. The connection ID used so far is retired (section 9.5 of RFC 9000).
-	// If the path was used before, the connection ID used for probing it was retired when the client switched to
-	// another path, and a new one is used. The switch is delayed until one is available, see HasConnIDForPath.
-	c.connIDManager.SwitchToPath(id)
-
+func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	// The connection is registered with the Transport, since it was probed before switching to it.
 	if h, ok := c.connIDGenerator.Handler((*packetHandlerMap)(tr)); ok {
 		if prev := c.receivedPackets.SwapActive(h); prev != h && c.qlogger != nil {
@@ -1012,7 +973,7 @@ func (c *Conn) switchToNewPath(tr *Transport, id pathID, now monotime.Time) {
 	c.connStateMutex.Lock()
 	c.conn = newSendConn(tr.conn, c.conn.RemoteAddr(), udp.PacketInfo{}, utils.DefaultLogger) // TODO: find a better way
 	c.connStateMutex.Unlock()
-	initialPacketSize := c.config.newPathPacketSize()
+	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	// The new path's socket might not support ECN, even if the old one did.
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize, c.conn.capabilities().ECN)
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -1029,10 +990,7 @@ func (c *Conn) switchToNewPath(tr *Transport, id pathID, now monotime.Time) {
 			c.destroyImpl(err)
 		}
 	}()
-	// Section 9.6.3 of RFC 9000: the preferred address is validated from the new local address.
-	if c.prefAddrMigration.validating() {
-		c.startPreferredAddrValidation(now)
-	}
+	c.restartPreferredAddrValidation(now)
 }
 
 func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
@@ -1041,17 +999,8 @@ func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 	// There's no point in queueing undecryptable packets for later decryption anymore.
 	c.undecryptablePackets = nil
 
-	// The client only switches to a connection ID provided in a NEW_CONNECTION_ID frame once the handshake is
-	// confirmed, i.e. once it stopped sending Initial and Handshake packets. Some servers drop long header packets
-	// that don't use the connection ID chosen during the handshake.
-	if c.perspective == protocol.PerspectiveServer {
-		c.connIDManager.SetHandshakeComplete()
-	}
-	c.connIDGenerator.SetHandshakeComplete(now.Add(3 * c.maxPTO(false)))
-	if c.mp != nil {
-		if err := c.activateMultipath(); err != nil {
-			return err
-		}
+	if err := c.setHandshakeComplete(now); err != nil {
+		return err
 	}
 
 	if c.qlogger != nil {
@@ -1088,9 +1037,7 @@ func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 		return err
 	}
 	c.framer.QueueNewToken(token)
-	if c.mp != nil {
-		c.mp.validatedClientAddrs = []net.Addr{c.conn.RemoteAddr()}
-	}
+	c.handshakeValidatedClientAddr()
 	c.framer.QueueHandshakeDone()
 	c.maybeAdvertiseLocalAddrs()
 	return nil
@@ -1125,12 +1072,6 @@ func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
 	// Process packets from the receivedPackets queue.
 	// Limit the number of packets to process to maxPacketsToProcess,
 	// so we eventually get a chance to send out an ACK when receiving a lot of packets.
-	if c.receivedPackets.Empty() {
-		return false, nil
-	}
-
-	c.processingStartTime = monotime.Now()
-	defer func() { c.processingStartTime = 0 }()
 	for range maxPacketsToProcess {
 		p, path, ok := c.receivedPackets.Pop()
 		if !ok {

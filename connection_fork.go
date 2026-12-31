@@ -17,6 +17,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/udp"
+	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/quicvarint"
@@ -192,8 +193,17 @@ func (c *Conn) acceptsGreasedQUICBit() bool {
 
 var _ greasedQUICBitAcceptor = &Conn{}
 
+// supportsMultipath says if IETF Multipath QUIC was negotiated.
+// supportsMultipath, multipathActive and lastReceivedPathID are the only access of connection.go to Conn.mp, and don't
+// lock: only the run loop and ConnectionState, which holds the connStateMutex, may call supportsMultipath.
 func (c *Conn) supportsMultipath() bool {
 	return c.mp != nil
+}
+
+// multipathActive says if IETF Multipath QUIC is used: it was negotiated, and the handshake completed.
+// It must only be called on the run loop.
+func (c *Conn) multipathActive() bool {
+	return c.mp != nil && c.mp.active
 }
 
 // ackTime returns the time that the ACK Delay of the acknowledgment of a packet received at rcvTime is measured from.
@@ -206,6 +216,124 @@ func (c *Conn) ackTime(rcvTime monotime.Time) monotime.Time {
 		return c.processingStartTime
 	}
 	return rcvTime
+}
+
+// allowExtensionFrames passes frames of unknown types to the ExtensionFrameHandler, if one is configured.
+// It is called once the frame parser was created.
+func (c *Conn) allowExtensionFrames() {
+	if c.config.ExtensionFrameHandler != nil {
+		c.extensionFrameHandler = c.config.ExtensionFrameHandler
+		c.frameParser.AllowUnknownFrameTypes()
+	}
+}
+
+// closeOnTooManyControlFrames closes the connection if too many control frames are queued.
+// It returns true if it did.
+func (c *Conn) closeOnTooManyControlFrames() bool {
+	if !c.framer.QueuedTooManyControlFrames() {
+		return false
+	}
+	c.setCloseError(&closeError{err: &qerr.TransportError{ErrorCode: InternalError}})
+	return true
+}
+
+// destroyOnError destroys the connection if err is not nil. It returns true if it did.
+func (c *Conn) destroyOnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	c.destroyImpl(err)
+	return true
+}
+
+// newSendingCloseError returns the closeError for an error that occurred when sending packets.
+// No more packets are sent once the packet numbers are exhausted (section 12.3 of RFC 9000), or the
+// confidentiality limit of the AEAD was reached (section 6.6 of RFC 9001), not even a CONNECTION_CLOSE.
+func newSendingCloseError(err error) *closeError {
+	immediate := errors.Is(err, errPacketNumbersExhausted) || errors.Is(err, handshake.ErrConfidentialityLimitReached)
+	return &closeError{err: err, immediate: immediate}
+}
+
+// handleReceivedPackets calls handlePackets, and records when the connection started processing the packets, see ackTime.
+func (c *Conn) handleReceivedPackets() (wasProcessed bool, _ error) {
+	if c.receivedPackets.Empty() {
+		return false, nil
+	}
+
+	c.processingStartTime = monotime.Now()
+	defer func() { c.processingStartTime = 0 }()
+	return c.handlePackets()
+}
+
+// extendConnectionState sets the fields of the ConnectionState that only depend on this endpoint's configuration and the
+// negotiated extensions. The caller holds the connStateMutex.
+func (c *Conn) extendConnectionState() {
+	c.connState.SupportsQUICBitGreasing.Local = c.config.EnableQUICBitGreasing
+	c.connState.SupportsMultipath = c.supportsMultipath()
+	c.connState.SupportsAddressAdvertisement = c.addressAdvertisementState() != nil
+	if a := c.addressDiscoveryState(); a != nil {
+		c.connState.SupportsAddressDiscovery.Send = a.send
+		c.connState.SupportsAddressDiscovery.Receive = a.receive
+	}
+}
+
+// primaryPathStats returns the RTT statistics and the congestion window that ConnectionStats reports.
+// With IETF Multipath QUIC, they are those of the primary path.
+// The congestion window of the primary path is 0 until multipath is active.
+func (c *Conn) primaryPathStats() (_ *utils.RTTStats, congestionWindow uint64) {
+	congestionWindow = c.connStats.PrimaryPathCongestionWindow.Load()
+	if congestionWindow == 0 {
+		congestionWindow = c.connStats.CongestionWindow.Load()
+	}
+	return c.primaryRTTStats(), congestionWindow
+}
+
+// pathValidationDeadline returns the earliest of deadline and the times when the next event of IETF Multipath QUIC, or of
+// the client's migration to the preferred address, is due.
+// It applies even if sending is blocked: path validation packets are not limited by congestion control.
+func (c *Conn) pathValidationDeadline(deadline monotime.Time) monotime.Time {
+	if c.mp != nil {
+		if t := c.mp.nextTimeout(); !t.IsZero() && t.Before(deadline) {
+			deadline = t
+		}
+	}
+	if t := c.prefAddrMigration.timeout(); !t.IsZero() && t.Before(deadline) {
+		deadline = t
+	}
+	return deadline
+}
+
+// restartPreferredAddrValidation is called when the client switched to a new local address.
+// If the server's preferred address is being validated, it is validated again from that address
+// (section 9.6.3 of RFC 9000).
+func (c *Conn) restartPreferredAddrValidation(now monotime.Time) {
+	if c.prefAddrMigration.validating() {
+		c.startPreferredAddrValidation(now)
+	}
+}
+
+// setHandshakeComplete informs the managers of the connection IDs that the handshake completed,
+// and activates IETF Multipath QUIC if it was negotiated.
+func (c *Conn) setHandshakeComplete(now monotime.Time) error {
+	// The client only switches to a connection ID provided in a NEW_CONNECTION_ID frame once the handshake is
+	// confirmed, i.e. once it stopped sending Initial and Handshake packets. Some servers drop long header packets
+	// that don't use the connection ID chosen during the handshake.
+	if c.perspective == protocol.PerspectiveServer {
+		c.connIDManager.SetHandshakeComplete()
+	}
+	c.connIDGenerator.SetHandshakeComplete(now.Add(3 * c.maxPTO(false)))
+	if c.mp == nil {
+		return nil
+	}
+	return c.activateMultipath()
+}
+
+// handshakeValidatedClientAddr is called when the handshake completes, which validates the client's address
+// (server only). IETF Multipath QUIC needs to know the validated addresses.
+func (c *Conn) handshakeValidatedClientAddr() {
+	if c.mp != nil {
+		c.mp.validatedClientAddrs = []net.Addr{c.conn.RemoteAddr()}
+	}
 }
 
 // respondOnProbedPath answers PATH_CHALLENGE frames received on a path that isn't the active path (client only,

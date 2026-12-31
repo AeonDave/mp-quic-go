@@ -1790,7 +1790,8 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 		id, tr, ok := c.pathManagerOutgoing.Load().ApplyPathChanges(c.connIDManager.HasConnIDForPath)
 		require.True(t, ok)
 		// switching to a new path closes the send queue of the previous path
-		c.switchToNewPath(tr, id, monotime.Now())
+		c.connIDManager.SwitchToPath(id)
+		c.switchToNewPath(tr, monotime.Now())
 		require.Same(t, expectedTr, tr)
 		require.Equal(t, tr.Conn.LocalAddr(), c.LocalAddr())
 	}
@@ -1827,7 +1828,8 @@ func TestConnectionClientPathSwitchConnectionID(t *testing.T) {
 	require.NoError(t, err)
 	id, tr, ok := pm.ApplyPathChanges(c.connIDManager.HasConnIDForPath)
 	require.True(t, ok)
-	c.switchToNewPath(tr, id, monotime.Now())
+	c.connIDManager.SwitchToPath(id)
+	c.switchToNewPath(tr, monotime.Now())
 	require.Same(t, tr2, tr)
 	require.Equal(t, tr2.Conn.LocalAddr(), c.LocalAddr())
 	require.Equal(t, protocol.ParseConnectionID([]byte{4, 4, 4, 4}), c.connIDManager.Get())
@@ -2017,7 +2019,7 @@ func TestConnectionAckDelayExcludesQueueingDelay(t *testing.T) {
 		tc.conn.handlePacket(p)
 		// the packet waits in the queue for 20ms before the connection processes it
 		time.Sleep(20 * time.Millisecond)
-		processed, err := c.handlePackets()
+		processed, err := c.handleReceivedPackets()
 		require.NoError(t, err)
 		require.True(t, processed)
 		// the idle timeout is still based on the time the packet was received

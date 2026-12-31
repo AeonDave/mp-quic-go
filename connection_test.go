@@ -3799,7 +3799,7 @@ func TestConnectionMigrationMTUDiscovery(t *testing.T) {
 			conn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4321}).MinTimes(1)
 			conn.EXPECT().Capabilities().Return(udp.Capabilities{DF: test.df}).AnyTimes()
 			sender.EXPECT().Close()
-			tc.conn.switchToNewPath(&Transport{conn: conn}, 0, now)
+			tc.conn.switchToNewPath(&Transport{conn: conn}, now)
 			defer tc.conn.sendQueue.Close()
 
 			require.Equal(t, protocol.ByteCount(protocol.MinInitialPacketSize), tc.conn.mtuDiscoverer.CurrentSize())
