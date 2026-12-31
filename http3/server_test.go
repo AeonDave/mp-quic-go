@@ -113,6 +113,11 @@ func testServerSettings(t *testing.T, enableDatagrams bool, other map[uint64]uin
 	require.Equal(t, settingsFrame.Other, other)
 }
 
+func TestServerInvalidSettings(t *testing.T) {
+	s := &Server{AdditionalSettings: map[uint64]uint64{quicvarint.Max + 1: 1}}
+	require.PanicsWithValue(t, "http3: setting larger than 2^62-1", func() { s.ServeListener(nil) })
+}
+
 func TestServerRequestHandling(t *testing.T) {
 	t.Run("200 with an empty handler", func(t *testing.T) {
 		var eventRecorder events.Recorder
@@ -570,6 +575,30 @@ func TestServerHandlerReturnsMidFrame(t *testing.T) {
 	require.ErrorIs(t, err, &quic.StreamError{StreamID: str.StreamID(), ErrorCode: quic.StreamErrorCode(ErrCodeRequestCanceled), Remote: true})
 }
 
+func TestServerTrailerWriteError(t *testing.T) {
+	clientConn, serverConn := newConnPair(t)
+	str, err := clientConn.OpenStream()
+	require.NoError(t, err)
+	_, err = str.Write(encodeRequest(t, httptest.NewRequest(http.MethodGet, "https://www.example.com", nil)))
+	require.NoError(t, err)
+
+	s := &Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rc := http.NewResponseController(w)
+			// send the header now, so that only writing the trailers fails
+			rc.Flush()
+			w.Header().Set(http.TrailerPrefix+"Foo", "bar")
+			rc.SetWriteDeadline(time.Now())
+		}),
+	}
+	go s.ServeQUICConn(serverConn)
+	defer s.Close()
+
+	str.SetReadDeadline(time.Now().Add(time.Second))
+	_, err = io.ReadAll(str)
+	require.ErrorIs(t, err, &quic.StreamError{StreamID: str.StreamID(), ErrorCode: quic.StreamErrorCode(ErrCodeRequestCanceled), Remote: true})
+}
+
 func TestServerRequestHeaderTooLarge(t *testing.T) {
 	t.Run("default value", func(t *testing.T) {
 		var eventRecorder events.Recorder
@@ -975,6 +1004,41 @@ func TestServerConcurrentServeAndClose(t *testing.T) {
 	}()
 	runtime.Gosched()
 	s.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timeout")
+	}
+}
+
+func TestServerCloseCanceledConnContext(t *testing.T) {
+	connCtx, cancelConnCtx := context.WithCancel(context.Background())
+	tr := &quic.Transport{
+		Conn:        newUDPConnLocalhost(t),
+		ConnContext: func(context.Context, *quic.ClientInfo) (context.Context, error) { return connCtx, nil },
+	}
+	defer tr.Close()
+	ln, err := tr.ListenEarly(getTLSConfig(), nil)
+	require.NoError(t, err)
+	s := &Server{}
+	go s.ServeListener(ln)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	conn, err := quic.DialEarly(ctx, newUDPConnLocalhost(t), ln.Addr(), getTLSClientConfig(), nil)
+	require.NoError(t, err)
+	defer conn.CloseWithError(0, "")
+	_, err = conn.AcceptUniStream(ctx) // the server is now handling the connection
+	require.NoError(t, err)
+
+	// this doesn't close the connection
+	cancelConnCtx()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Close()
+	}()
 	select {
 	case <-done:
 	case <-time.After(time.Second):

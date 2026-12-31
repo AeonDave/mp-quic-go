@@ -11,6 +11,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
+	"github.com/AeonDave/mp-quic-go/quicvarint"
 )
 
 const defaultUrgency = 3
@@ -170,11 +171,11 @@ func (s *SendStream) tryWriteAll(p []byte) (bool /* is newly completed */, bool 
 		s.cancellationFlagged = true
 		return s.isNewlyCompleted(), false, s.resetErr
 	}
-	if s.shutdownErr != nil {
-		return false, false, s.shutdownErr
-	}
 	if s.finishedWriting {
 		return false, false, ErrStreamClosed
+	}
+	if s.shutdownErr != nil {
+		return false, false, s.shutdownErr
 	}
 	if len(p) == 0 {
 		return false, false, nil
@@ -228,11 +229,11 @@ func (s *SendStream) write(p []byte, limiter func(int) int) (bool /* is newly co
 		s.cancellationFlagged = true
 		return s.isNewlyCompleted(), 0, s.resetErr
 	}
-	if s.shutdownErr != nil {
-		return false, 0, s.shutdownErr
-	}
 	if s.finishedWriting {
 		return false, 0, ErrStreamClosed
+	}
+	if s.shutdownErr != nil {
+		return false, 0, s.shutdownErr
 	}
 	if !s.deadline.IsZero() && !monotime.Now().Before(s.deadline) {
 		return false, 0, errDeadline
@@ -441,7 +442,12 @@ func (s *SendStream) popNewStreamFrameForPacket(maxBytes protocol.ByteCount, v p
 		maxDataLen = min(maxDataLen, reliableOffset-s.writeOffset)
 	}
 	if s.nextFrame != nil {
-		maxDataLen = min(maxDataLen, s.nextFrame.MaxDataLen(maxBytes, v), s.nextFrame.DataLen())
+		dataLen := s.nextFrame.DataLen()
+		if !s.nextFrameReserved && s.writeLimiter == nil {
+			// fill up the frame with data from the current Write call
+			dataLen += protocol.ByteCount(len(s.dataForWriting))
+		}
+		maxDataLen = min(maxDataLen, s.nextFrame.MaxDataLen(maxBytes, v), dataLen)
 	} else {
 		f := wire.StreamFrame{
 			StreamID:       s.streamID,
@@ -524,6 +530,8 @@ func (s *SendStream) popNewStreamFrame(maxDataLen protocol.ByteCount) (_ *wire.S
 			s.nextFrame = s.newPooledStreamFrame(s.writeOffset+maxDataLen, nextFrame.Data[maxDataLen:])
 			nextFrame.Data = nextFrame.Data[:maxDataLen]
 			s.nextFrameReserved = nextFrameReserved
+		} else if nextFrame.DataLen() < maxDataLen {
+			s.getDataForWriting(nextFrame, maxDataLen-nextFrame.DataLen())
 		} else {
 			s.signalWrite()
 		}
@@ -583,16 +591,15 @@ func (s *SendStream) popRetransmissionFrame(maxBytes protocol.ByteCount, v proto
 	return ackhandler.StreamFrame{Frame: f, Handler: (*sendStreamAckHandler)(s)}, hasMore
 }
 
+// getDataForWriting appends up to maxBytes of data from the current Write call to f.
 func (s *SendStream) getDataForWriting(f *wire.StreamFrame, maxBytes protocol.ByteCount) {
 	if protocol.ByteCount(len(s.dataForWriting)) <= maxBytes {
-		f.Data = f.Data[:len(s.dataForWriting)]
-		copy(f.Data, s.dataForWriting)
+		f.Data = append(f.Data, s.dataForWriting...)
 		s.dataForWriting = nil
 		s.signalWrite()
 		return
 	}
-	f.Data = f.Data[:maxBytes]
-	copy(f.Data, s.dataForWriting)
+	f.Data = append(f.Data, s.dataForWriting[:maxBytes]...)
 	s.dataForWriting = s.dataForWriting[maxBytes:]
 	if s.canBufferStreamFrame() {
 		s.signalWrite()
@@ -701,6 +708,9 @@ func (s *SendStream) returnFramesToPool() {
 // When called after [SendStream.Close], it aborts reliable delivery of outstanding stream data.
 // Note that there is no guarantee if the peer will receive the FIN or the cancellation error first.
 func (s *SendStream) CancelWrite(errorCode StreamErrorCode) {
+	if errorCode > quicvarint.Max {
+		panic("quic: error code larger than 2^62-1")
+	}
 	s.mutex.Lock()
 	if s.shutdownErr != nil {
 		s.mutex.Unlock()
@@ -841,11 +851,14 @@ func (s *SendStream) hasLostControlFrame() bool {
 	return s.queuedBlockedFrame != nil && s.blockedFrameLost
 }
 
-func (s *SendStream) getControlFrame(monotime.Time) (_ ackhandler.Frame, ok, hasMore bool) {
+func (s *SendStream) getControlFrame(maxLen protocol.ByteCount, _ monotime.Time, v protocol.Version) (_ ackhandler.Frame, ok, hasMore bool) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
 	if s.queuedBlockedFrame != nil {
+		if s.queuedBlockedFrame.Length(v) > maxLen {
+			return ackhandler.Frame{}, false, true
+		}
 		f := ackhandler.Frame{
 			Frame:   s.queuedBlockedFrame,
 			Handler: (*sendStreamDataBlockedHandler)(s),
@@ -855,6 +868,9 @@ func (s *SendStream) getControlFrame(monotime.Time) (_ ackhandler.Frame, ok, has
 	}
 	if s.queuedResetStreamFrame == nil {
 		return ackhandler.Frame{}, false, false
+	}
+	if s.queuedResetStreamFrame.Length(v) > maxLen {
+		return ackhandler.Frame{}, false, true
 	}
 	// The Final Size of a RESET_STREAM_AT frame must not exceed the peer's flow control limits.
 	// It includes the unsent data up to the reliable size.
@@ -946,7 +962,7 @@ func (s *SendStream) SetWriteDeadline(t time.Time) error {
 func (s *SendStream) closeForShutdown(err error) {
 	s.mutex.Lock()
 	s.completed = true
-	if s.shutdownErr == nil && !s.finishedWriting {
+	if s.shutdownErr == nil {
 		s.shutdownErr = err
 		s.returnFramesToPool()
 	}

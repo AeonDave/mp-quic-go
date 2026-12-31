@@ -263,6 +263,14 @@ func (o *OLIACongestionControl) GetCongestionWindow() protocol.ByteCount {
 	return o.congestionWindow
 }
 
+// ackElicitingThreshold returns the number of ack-eliciting packets that the peer should receive on this path
+// without sending an ACK. It is derived from the window like for quic-go's Reno controller.
+func (o *OLIACongestionControl) ackElicitingThreshold() uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return congestion.AckElicitingThreshold(o.congestionWindow, o.maxDatagramSize, o.inSlowStartLocked())
+}
+
 // OnPacketSent is called when a packet is sent.
 func (o *OLIACongestionControl) OnPacketSent(
 	sentTime time.Time,

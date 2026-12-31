@@ -14,6 +14,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
+	"github.com/AeonDave/mp-quic-go/quicvarint"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -273,7 +274,10 @@ func testReceiveStreamFlowControlUpdates(t *testing.T, hasStreamWindowUpdate, ha
 
 	if hasStreamWindowUpdate {
 		now = now.Add(time.Second)
-		f, ok, hasMore := str.getControlFrame(now)
+		_, ok, hasMore := str.getControlFrame(1, now, protocol.Version1)
+		require.False(t, ok) // the frame doesn't fit
+		require.True(t, hasMore)
+		f, ok, hasMore := str.getControlFrame(protocol.MaxByteCount, now, protocol.Version1)
 		require.True(t, ok)
 		require.Equal(t, &wire.MaxStreamDataFrame{StreamID: streamID, MaximumStreamData: protocol.ByteCount(n) + streamReceiveWindow}, f.Frame)
 		require.False(t, hasMore)
@@ -282,18 +286,18 @@ func testReceiveStreamFlowControlUpdates(t *testing.T, hasStreamWindowUpdate, ha
 		f.Handler.OnLost(&wire.MaxStreamDataFrame{StreamID: streamID, MaximumStreamData: streamReceiveWindow})
 		mockSender.EXPECT().onHasStreamControlFrame(streamID, str).Times(2)
 		f.Handler.OnLost(f.Frame)
-		retransmitted, ok, _ := str.getControlFrame(now)
+		retransmitted, ok, _ := str.getControlFrame(protocol.MaxByteCount, now, protocol.Version1)
 		require.True(t, ok)
 		require.Equal(t, f.Frame, retransmitted.Frame)
 
 		// but not once the final size is known
 		f.Handler.OnLost(f.Frame)
 		require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Offset: 4, Fin: true}, now))
-		_, ok, _ = str.getControlFrame(now)
+		_, ok, _ = str.getControlFrame(protocol.MaxByteCount, now, protocol.Version1)
 		require.False(t, ok)
 	}
 	if hasConnWindowUpdate {
-		_, ok, hasMore := str.getControlFrame(now)
+		_, ok, hasMore := str.getControlFrame(protocol.MaxByteCount, now, protocol.Version1)
 		require.False(t, ok)
 		require.False(t, hasMore)
 	}
@@ -665,6 +669,27 @@ func TestReceiveStreamCloseForShutdown(t *testing.T) {
 	})
 }
 
+func TestReceiveStreamCloseForShutdownAfterFIN(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	mockSender := NewMockStreamSender(mockCtrl)
+
+	// data is missing
+	str := newReceiveStream(42, mockSender, newTestStreamFlowController(42))
+	require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Offset: 3, Data: []byte("bar"), Fin: true}, monotime.Now()))
+	str.closeForShutdown(assert.AnError)
+	_, err := str.Read([]byte{0})
+	require.ErrorIs(t, err, assert.AnError)
+
+	// all data was received
+	str = newReceiveStream(42, mockSender, newTestStreamFlowController(42))
+	require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Data: []byte("foobar"), Fin: true}, monotime.Now()))
+	str.closeForShutdown(assert.AnError)
+	mockSender.EXPECT().onStreamCompleted(protocol.StreamID(42))
+	b, err := io.ReadAll(str)
+	require.NoError(t, err)
+	require.Equal(t, []byte("foobar"), b)
+}
+
 func TestReceiveStreamCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
@@ -682,9 +707,13 @@ func TestReceiveStreamCancellation(t *testing.T) {
 
 		synctest.Wait()
 
+		require.Panics(t, func() { str.CancelRead(quicvarint.Max + 1) })
 		str.CancelRead(1234)
 		// this queues a STOP_SENDING frame
-		f, ok, hasMore := str.getControlFrame(monotime.Now())
+		_, ok, hasMore := str.getControlFrame(1, monotime.Now(), protocol.Version1)
+		require.False(t, ok) // the frame doesn't fit
+		require.True(t, hasMore)
+		f, ok, hasMore := str.getControlFrame(protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 		require.True(t, ok)
 		require.Equal(t, &wire.StopSendingFrame{StreamID: 42, ErrorCode: 1234}, f.Frame)
 		require.False(t, hasMore)
@@ -733,7 +762,7 @@ func TestReceiveStreamCancellation(t *testing.T) {
 		require.NoError(t, str.handleResetStreamFrame(&wire.ResetStreamFrame{StreamID: 42, ErrorCode: 4321, FinalSize: 6, ReliableSize: 3}, monotime.Now()))
 		mockSender.EXPECT().onHasStreamControlFrame(str.StreamID(), str).Times(2)
 		f.Handler.OnLost(f.Frame)
-		f, ok, _ = str.getControlFrame(monotime.Now())
+		f, ok, _ = str.getControlFrame(protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 		require.True(t, ok)
 		require.Equal(t, &wire.StopSendingFrame{StreamID: 42, ErrorCode: 1234}, f.Frame)
 		f.Handler.OnLost(f.Frame)
@@ -745,7 +774,7 @@ func TestReceiveStreamCancellation(t *testing.T) {
 		require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: false})
 
 		// ... but the queued STOP_SENDING frame is not sent anymore
-		_, ok, _ = str.getControlFrame(monotime.Now())
+		_, ok, _ = str.getControlFrame(protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 		require.False(t, ok)
 	})
 }
@@ -827,7 +856,7 @@ func testReceiveStreamCancelReadAfterFIN(t *testing.T, finRead bool) {
 		mockSender.EXPECT().onHasStreamControlFrame(str.StreamID(), str)
 	}
 	str.CancelRead(1337)
-	f, ok, hasMore := str.getControlFrame(monotime.Now())
+	f, ok, hasMore := str.getControlFrame(protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 	// if the EOF was already read, no STOP_SENDING frame is queued
 	if finRead {
 		require.False(t, ok)
@@ -965,6 +994,27 @@ func TestReceiveStreamResetAfterFINRead(t *testing.T) {
 	n, err = str.Read([]byte{0})
 	require.Error(t, err)
 	require.Zero(t, n)
+}
+
+func TestReceiveStreamResetAfterAllDataReceived(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	mockSender := NewMockStreamSender(mockCtrl)
+
+	// no FIN
+	str := newReceiveStream(42, mockSender, newTestStreamFlowController(42))
+	require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Data: []byte("foobar")}, monotime.Now()))
+	require.NoError(t, str.handleResetStreamFrame(&wire.ResetStreamFrame{StreamID: 42, ErrorCode: 1234, FinalSize: 6}, monotime.Now()))
+	mockSender.EXPECT().onStreamCompleted(protocol.StreamID(42))
+	_, err := str.Read([]byte{0})
+	require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1234, Remote: true})
+
+	str = newReceiveStream(42, mockSender, newTestStreamFlowController(42))
+	require.NoError(t, str.handleStreamFrame(&wire.StreamFrame{Data: []byte("foobar"), Fin: true}, monotime.Now()))
+	require.NoError(t, str.handleResetStreamFrame(&wire.ResetStreamFrame{StreamID: 42, ErrorCode: 1234, FinalSize: 6}, monotime.Now()))
+	mockSender.EXPECT().onStreamCompleted(protocol.StreamID(42))
+	b, err := io.ReadAll(str)
+	require.NoError(t, err)
+	require.Equal(t, []byte("foobar"), b)
 }
 
 // Calling Read concurrently doesn't make any sense (and is forbidden),

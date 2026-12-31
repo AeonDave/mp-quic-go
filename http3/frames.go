@@ -281,6 +281,18 @@ type settingsFrame struct {
 
 const maxSettingsFrameSize = 8 << 10
 
+// validateSettings panics if a setting doesn't fit into a QUIC varint.
+func validateSettings(maxFieldSectionSize int, other map[uint64]uint64) {
+	if int64(maxFieldSectionSize) > quicvarint.Max {
+		panic("http3: header size limit larger than 2^62-1")
+	}
+	for id, val := range other {
+		if id > quicvarint.Max || val > quicvarint.Max {
+			panic("http3: setting larger than 2^62-1")
+		}
+	}
+}
+
 func parseSettingsFrame(r io.Reader, l uint64, headerLen int, streamID quic.StreamID, qlogger qlogwriter.Recorder) (*settingsFrame, error) {
 	if l > maxSettingsFrameSize {
 		return nil, &frameError{Type: 0x4, err: fmt.Errorf("unexpected size for SETTINGS frame: %d", l)}

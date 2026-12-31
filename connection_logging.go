@@ -334,6 +334,7 @@ func (c *Conn) qlogTransportParameters(tp *wire.TransportParameters, sentBy prot
 		EnableResetStreamAt:             tp.EnableResetStreamAt,
 		EnableAddAddress:                tp.EnableAddAddress,
 		GreaseQUICBit:                   tp.GreaseQUICBit,
+		MinAckDelay:                     tp.MinAckDelay,
 	}
 	if tp.HasInitialMaxPathID {
 		initialMaxPathID := tp.InitialMaxPathID

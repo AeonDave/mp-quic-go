@@ -411,8 +411,8 @@ func TestMultipathReinjectOnPTO(t *testing.T) {
 		require.Equal(t, ackhandler.SendPTOAppData, c.sentPacketHandler.SendModeForPath(1, monotime.Now()))
 
 		var probePaths []protocol.PathID
-		tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), false, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
+			func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
 				probePaths = append(probePaths, pathID)
 				p := tc.packPacket(pathID, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, 100, false)
 				return &coalescedPacket{buffer: getTestPacketBuffer(100), shortHdrPacket: &p}, nil
@@ -439,8 +439,8 @@ func TestMultipathReinjectOnPTO(t *testing.T) {
 		timeout = c.sentPacketHandler.GetLossDetectionTimeout()
 		time.Sleep(monotime.Until(timeout))
 		require.NoError(t, c.sentPacketHandler.OnLossDetectionTimeout(monotime.Now()))
-		tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), false, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
+			func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
 				p := tc.packPacket(pathID, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, 100, false)
 				return &coalescedPacket{buffer: getTestPacketBuffer(100), shortHdrPacket: &p}, nil
 			},
@@ -510,8 +510,8 @@ func (tc *mpPathTestConn) expirePTO(t *testing.T) {
 	sph := tc.conn.sentPacketHandler
 	time.Sleep(monotime.Until(sph.GetLossDetectionTimeout()))
 	require.NoError(t, sph.OnLossDetectionTimeout(monotime.Now()))
-	tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-		func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
+	tc.packer.EXPECT().PackPTOProbePacket(protocol.Encryption1RTT, gomock.Any(), gomock.Any(), false, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
+		func(_ protocol.EncryptionLevel, maxSize protocol.ByteCount, _, _ bool, _ monotime.Time, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
 			p := tc.packPacket(pathID, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, 100, false)
 			return &coalescedPacket{buffer: getTestPacketBuffer(100), shortHdrPacket: &p}, nil
 		},
@@ -589,7 +589,7 @@ func testMultipathReinjectOnPTOAfterStreamReset(t *testing.T, resetStreamAt bool
 		// the stream is reset, and the RESET_STREAM (or RESET_STREAM_AT) frame is sent
 		mockSender.EXPECT().onHasStreamControlFrame(streamID, gomock.Any())
 		str.CancelWrite(42)
-		cf, ok, _ := str.getControlFrame(monotime.Now())
+		cf, ok, _ := str.getControlFrame(protocol.MaxByteCount, monotime.Now(), protocol.Version1)
 		require.True(t, ok)
 		var reliableSize protocol.ByteCount
 		if resetStreamAt {

@@ -109,6 +109,10 @@ Other files:
   ID. Additions: `EnableMultipath`, `IgnorePacketsBelowForPath`, `AckDuePaths`, `AbandonPath` and `RemovePath`.
 - `received_packet_tracker.go`: an abandoned path acknowledges every packet right away (`Abandon`, `abandoned`), and
   `ackDue`.
+- ACK frequency (not enabled yet in quic-go, see `enableAckFrequency`): ACK_FREQUENCY frames don't name a path. The
+  `ReceivedPacketHandler` applies them to the trackers of all paths, and new trackers start with the values of path 0
+  (`newTracker`). `HandleImmediateAckFrame` takes the path ID that the frame was received on. `GetAckFrequencyFrame`
+  requests the smallest `AckElicitingThreshold` of all paths.
 - `ecn.go`: every path has its own `ecnTracker`. quic-go's `MigratedPath` starts ECN validation again after the path
   migrated, once the old network path drained.
 - `ack_eliciting.go`: PATH_ACK frames are not ack-eliciting, and frames that implement `AckEliciting() bool` (the raw

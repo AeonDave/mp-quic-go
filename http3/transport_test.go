@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	quic "github.com/AeonDave/mp-quic-go"
+	"github.com/AeonDave/mp-quic-go/quicvarint"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -232,6 +235,15 @@ func TestTransportQUICConfigUniStreams(t *testing.T) {
 
 	require.NoError(t, checkUniStreams(&quic.Config{}))
 	require.NoError(t, checkUniStreams(&quic.Config{MaxIncomingUniStreams: 3}))
+}
+
+func TestTransportInvalidSettings(t *testing.T) {
+	tr := &Transport{MaxResponseHeaderBytes: math.MaxInt}
+	req := httptest.NewRequest(http.MethodGet, "https://example.com", nil)
+	require.PanicsWithValue(t, "http3: header size limit larger than 2^62-1", func() { tr.RoundTrip(req) })
+
+	tr = &Transport{AdditionalSettings: map[uint64]uint64{1337: quicvarint.Max + 1}}
+	require.PanicsWithValue(t, "http3: setting larger than 2^62-1", func() { tr.NewClientConn(nil) })
 }
 
 func TestTransportDoesNotModifyQUICConfig(t *testing.T) {

@@ -332,7 +332,7 @@ func TestFrameParserFrames(t *testing.T) {
 			frame: &AckFrequencyFrame{
 				SequenceNumber:        0x1337,
 				AckElicitingThreshold: 0x42,
-				RequestMaxAckDelay:    123 * time.Second,
+				RequestedMaxAckDelay:  123 * time.Millisecond,
 				ReorderingThreshold:   0xcafe,
 			},
 		},
@@ -471,6 +471,24 @@ func TestFrameAllowedAtEncLevel(t *testing.T) {
 			allowedInitial:   false,
 			allowedHandshake: false,
 			allowedZeroRTT:   true,
+			allowedOneRTT:    true,
+		},
+		{
+			name:             "ACK_FREQUENCY",
+			frameType:        FrameTypeAckFrequency,
+			frame:            &AckFrequencyFrame{SequenceNumber: 1},
+			allowedInitial:   false,
+			allowedHandshake: false,
+			allowedZeroRTT:   false,
+			allowedOneRTT:    true,
+		},
+		{
+			name:             "IMMEDIATE_ACK",
+			frameType:        FrameTypeImmediateAck,
+			frame:            &ImmediateAckFrame{},
+			allowedInitial:   false,
+			allowedHandshake: false,
+			allowedZeroRTT:   false,
 			allowedOneRTT:    true,
 		},
 	} {
@@ -861,7 +879,7 @@ func TestFrameParserAckFrequencyUnsupported(t *testing.T) {
 		f := &AckFrequencyFrame{
 			SequenceNumber:        1337,
 			AckElicitingThreshold: 42,
-			RequestMaxAckDelay:    42 * time.Millisecond,
+			RequestedMaxAckDelay:  42 * time.Millisecond,
 			ReorderingThreshold:   1234,
 		}
 		b, err := f.Append(nil, protocol.Version1)
@@ -1271,7 +1289,7 @@ func FuzzFrames(f *testing.F) {
 		&AckFrequencyFrame{
 			SequenceNumber:        0x42,
 			AckElicitingThreshold: 10,
-			RequestMaxAckDelay:    25 * time.Millisecond,
+			RequestedMaxAckDelay:  25 * time.Millisecond,
 			ReorderingThreshold:   5,
 		},
 		&ImmediateAckFrame{},
@@ -1435,6 +1453,12 @@ func FuzzFrames(f *testing.F) {
 					require.LessOrEqual(t, f.Length(version), size, "DATAGRAM with MaxDataLen")
 					f.Data = orig
 				}
+			default:
+				typ, n, err := parser.ParseType(b[startLen:], encLevel)
+				require.NoError(t, err)
+				reparsed, _, err := parser.ParseLessCommonFrame(typ, b[startLen+n:], version)
+				require.NoError(t, err)
+				require.Equal(t, frame, reparsed, "re-parsed frame")
 			}
 			if sf, ok := frame.(*StreamFrame); ok {
 				sf.PutBack()
@@ -1507,8 +1531,8 @@ func checkFrameInvariants(t *testing.T, frame Frame) {
 			t.Fatal("RESET_STREAM frame with a FinalSize smaller than the ReliableSize")
 		}
 	case *AckFrequencyFrame:
-		if f.RequestMaxAckDelay < 0 {
-			t.Fatal("ACK_FREQUENCY frame with a negative RequestMaxAckDelay")
+		if f.RequestedMaxAckDelay < 0 || f.RequestedMaxAckDelay > maxRequestedMaxAckDelay {
+			t.Fatalf("ACK_FREQUENCY frame with an invalid RequestedMaxAckDelay: %s", f.RequestedMaxAckDelay)
 		}
 	case *AddAddressFrame:
 		if (f.IPVersion != 4 || len(f.Address) != 4) && (f.IPVersion != 6 || len(f.Address) != 16) {

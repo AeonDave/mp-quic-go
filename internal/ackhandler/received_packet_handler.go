@@ -69,13 +69,20 @@ func (h *ReceivedPacketHandler) getOrCreateTracker(pathID protocol.PathID) *appD
 	if !h.multipath || h.closedPaths.Contains(pathID) {
 		return nil
 	}
-	tracker := newAppDataReceivedPacketTracker(h.logger)
+	tracker := h.newTracker()
 	if h.paths == nil {
 		h.paths = make(map[protocol.PathID]*appDataReceivedPacketTracker)
 	}
 	h.paths[pathID] = tracker
 	idx, _ := slices.BinarySearch(h.pathIDs, pathID)
 	h.pathIDs = slices.Insert(h.pathIDs, idx, pathID)
+	return tracker
+}
+
+// newTracker creates a tracker that uses the values of the last ACK_FREQUENCY frame (see HandleAckFrequencyFrame).
+func (h *ReceivedPacketHandler) newTracker() *appDataReceivedPacketTracker {
+	tracker := newAppDataReceivedPacketTracker(h.logger)
+	tracker.copyAckFrequency(&h.appDataPackets)
 	return tracker
 }
 
@@ -154,6 +161,29 @@ func (h *ReceivedPacketHandler) IgnorePacketsBelow(pn protocol.PacketNumber) {
 func (h *ReceivedPacketHandler) IgnorePacketsBelowForPath(pathID protocol.PathID, pn protocol.PacketNumber) {
 	if tracker := h.tracker(pathID); tracker != nil {
 		tracker.IgnoreBelow(pn)
+	}
+}
+
+// HandleAckFrequencyFrame applies the values requested by the peer.
+// ACK_FREQUENCY frames don't name a path. The values apply to all paths, including paths that are used later:
+// the tracker of path 0 always processes the frame, and new trackers start with its values.
+func (h *ReceivedPacketHandler) HandleAckFrequencyFrame(f *wire.AckFrequencyFrame) error {
+	if err := h.appDataPackets.HandleAckFrequencyFrame(f); err != nil {
+		return err
+	}
+	for _, pathID := range h.pathIDs {
+		if err := h.paths[pathID].HandleAckFrequencyFrame(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HandleImmediateAckFrame queues an ACK for the packets received on a path.
+// pathID is the path that the IMMEDIATE_ACK frame was received on.
+func (h *ReceivedPacketHandler) HandleImmediateAckFrame(pathID protocol.PathID) {
+	if tracker := h.getOrCreateTracker(pathID); tracker != nil {
+		tracker.QueueACK()
 	}
 }
 
@@ -244,7 +274,7 @@ func (h *ReceivedPacketHandler) RemovePath(pathID protocol.PathID) {
 	}
 	h.closedPaths.Add(pathID)
 	if pathID == 0 {
-		h.appDataPackets = *newAppDataReceivedPacketTracker(h.logger)
+		h.appDataPackets = *h.newTracker()
 		return
 	}
 	h.deleteTracker(pathID)

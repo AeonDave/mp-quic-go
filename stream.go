@@ -228,12 +228,12 @@ func (s *Stream) hasLostControlFrame() bool {
 	return s.sendStr.hasLostControlFrame() || s.receiveStr.hasLostControlFrame()
 }
 
-func (s *Stream) getControlFrame(now monotime.Time) (_ ackhandler.Frame, ok, hasMore bool) {
-	f, ok, sendHasMore := s.sendStr.getControlFrame(now)
+func (s *Stream) getControlFrame(maxLen protocol.ByteCount, now monotime.Time, v protocol.Version) (_ ackhandler.Frame, ok, hasMore bool) {
+	f, ok, sendHasMore := s.sendStr.getControlFrame(maxLen, now, v)
 	if ok {
 		return f, true, true
 	}
-	f, ok, hasMore = s.receiveStr.getControlFrame(now)
+	f, ok, hasMore = s.receiveStr.getControlFrame(maxLen, now, v)
 	return f, ok, hasMore || sendHasMore
 }
 
@@ -257,9 +257,8 @@ func (s *Stream) SetDeadline(t time.Time) error {
 	return nil
 }
 
-// CloseForShutdown closes a stream abruptly.
-// It makes Read and Write unblock (and return the error) immediately.
-// The peer will NOT be informed about this: the stream is closed without sending a FIN or RST.
+// closeForShutdown makes Write unblock and return err, and Read too, unless all data was received.
+// The peer is not informed.
 func (s *Stream) closeForShutdown(err error) {
 	s.sendStr.closeForShutdown(err)
 	s.receiveStr.closeForShutdown(err)

@@ -702,6 +702,58 @@ func TestSentPacketHandlerMultipathPTO(t *testing.T) {
 	require.Equal(t, []protocol.PacketNumber{pn2}, tracker.Lost(2))
 }
 
+func TestSentPacketHandlerMultipathPTOBackoffOverflow(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	sph.AddPath(1, true)
+	for _, r := range []*pathRecovery{&sph.appData, sph.paths[1]} {
+		for _, rtt := range []time.Duration{time.Millisecond, 20 * time.Millisecond, 10 * time.Second} {
+			r.rttStats.UpdateRTT(rtt, 0)
+			last := r.rttStats.PTO(true)
+			for r.ptoCount = range 200 {
+				pto := sph.getScaledPathPTO(r)
+				require.GreaterOrEqual(t, pto, min(last, maxPTODuration))
+				require.LessOrEqual(t, pto, maxPTODuration)
+				last = pto
+			}
+			require.Equal(t, maxPTODuration, last)
+		}
+	}
+}
+
+// ACK_FREQUENCY frames don't name a path, so the smallest threshold of all paths is requested.
+func TestSentPacketHandlerMultipathAckFrequency(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	sph.AddPath(2, true)
+	mockCtrl := gomock.NewController(t)
+	for r, threshold := range map[*pathRecovery]uint64{&sph.appData: 7, sph.paths[1]: 4, sph.paths[2]: 9} {
+		cc := mocks.NewMockSendAlgorithm(mockCtrl)
+		cc.EXPECT().AckElicitingThreshold().Return(threshold).AnyTimes()
+		cc.EXPECT().GetCongestionWindow().Return(protocol.ByteCount(12000)).AnyTimes()
+		cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		r.congestion = cc
+	}
+	sph.EnableAckFrequency()
+
+	f, ok := sph.GetAckFrequencyFrame(protocol.MaxByteCount, protocol.Version1)
+	require.True(t, ok)
+	require.Equal(t, uint64(4), f.Frame.(*wire.AckFrequencyFrame).AckElicitingThreshold)
+	pn := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{f}, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, 1)
+	// at most one frame is in flight on all paths
+	_, ok = sph.GetAckFrequencyFrame(protocol.MaxByteCount, protocol.Version1)
+	require.False(t, ok)
+
+	// The frame is lost when path 1 is abandoned. The threshold of path 1 is not taken into account anymore.
+	sph.AbandonPath(1, now)
+	f, ok = sph.GetAckFrequencyFrame(protocol.MaxByteCount, protocol.Version1)
+	require.True(t, ok)
+	require.Equal(t, uint64(1), f.Frame.(*wire.AckFrequencyFrame).SequenceNumber)
+	require.Equal(t, uint64(7), f.Frame.(*wire.AckFrequencyFrame).AckElicitingThreshold)
+}
+
 func TestSentPacketHandlerMultipathLossDetectionAlarm(t *testing.T) {
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
 	now := monotime.Now()

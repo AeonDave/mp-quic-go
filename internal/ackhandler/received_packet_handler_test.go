@@ -71,6 +71,15 @@ func TestReceive0RTTAnd1RTT(t *testing.T) {
 	require.NoError(t, handler.ReceivedPacket(1, protocol.ECNNon, protocol.Encryption0RTT, sendTime, true, 0))
 }
 
+func TestImmediateAck(t *testing.T) {
+	handler := NewReceivedPacketHandler(utils.DefaultLogger)
+
+	now := monotime.Now()
+	handler.HandleImmediateAckFrame(0)
+	require.NoError(t, handler.ReceivedPacket(1, protocol.ECNNon, protocol.Encryption1RTT, now, true, 0))
+	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 0))
+}
+
 func TestDropPackets(t *testing.T) {
 	handler := NewReceivedPacketHandler(utils.DefaultLogger)
 

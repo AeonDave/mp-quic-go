@@ -52,6 +52,11 @@ func (a *oliaCongestionAdapter) OnECNCongestionEvent(largestAcked protocol.Packe
 	a.OnCongestionEvent(largestAcked)
 }
 
+// AckElicitingThreshold returns the number of ack-eliciting packets that the peer should receive without sending an ACK.
+func (a *oliaCongestionAdapter) AckElicitingThreshold() uint64 {
+	return a.ackElicitingThreshold()
+}
+
 // TakeOverState continues with the state of the congestion controller that this controller replaces.
 func (a *oliaCongestionAdapter) TakeOverState(s congestion.State) {
 	a.takeOverState(s)

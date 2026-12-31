@@ -32,6 +32,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
+	"github.com/AeonDave/mp-quic-go/quicvarint"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
 
 	"github.com/stretchr/testify/assert"
@@ -416,6 +417,7 @@ func testConnectionClose(t *testing.T, useApplicationClose bool, expectedErr err
 		// further calls to CloseWithError don't do anything
 		tc.conn.CloseWithError(42, "another error")
 		require.Empty(t, eventRecorder.Events(qlog.ConnectionClosed{}))
+		require.Panics(t, func() { tc.conn.CloseWithError(quicvarint.Max+1, "") })
 	})
 }
 
@@ -1312,7 +1314,7 @@ func TestConnectionMaxUnprocessedPackets(t *testing.T) {
 		var eventRecorder events.Recorder
 		tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptTracer(&eventRecorder))
 
-		for range protocol.MaxConnUnprocessedPackets {
+		for range maxConnUnprocessedPackets {
 			// nothing here should block
 			tc.conn.handlePacket(receivedPacket{data: []byte("foobar")})
 		}
@@ -1500,6 +1502,7 @@ func TestConnectionTransportParameters(t *testing.T) {
 		InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 		MaxBidiStreamNum:                1,
 		MaxUniStreamNum:                 1,
+		MinAckDelay:                     new(time.Millisecond),
 		VersionInformation: &wire.VersionInformation{
 			ChosenVersion:     protocol.Version1,
 			AvailableVersions: []protocol.Version{protocol.Version1},
@@ -1527,6 +1530,7 @@ func TestConnectionTransportParameters(t *testing.T) {
 				InitialSourceConnectionID:       protocol.ZeroLengthConnectionID,
 				InitialMaxStreamsBidi:           1,
 				InitialMaxStreamsUni:            1,
+				MinAckDelay:                     new(time.Millisecond),
 				VersionInformation: &qlog.VersionInformationParameter{
 					ChosenVersion:     protocol.Version1,
 					AvailableVersions: []protocol.Version{protocol.Version1},
@@ -3033,8 +3037,8 @@ func testConnectionPTOProbePackets(t *testing.T, encLevel protocol.EncryptionLev
 		sph.EXPECT().QueueProbePacket(encLevel.PacketNumberSpace()).Return(false)
 		sph.EXPECT().SentPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
 
-		tc.packer.EXPECT().PackPTOProbePacket(encLevel, gomock.Any(), true, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
-			func(protocol.EncryptionLevel, protocol.ByteCount, bool, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error) {
+		tc.packer.EXPECT().PackPTOProbePacket(encLevel, gomock.Any(), true, false, gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
+			func(protocol.EncryptionLevel, protocol.ByteCount, bool, bool, monotime.Time, protocol.Version, protocol.PathID) (*coalescedPacket, error) {
 				return &coalescedPacket{
 					buffer:         udp.GetPacketBuffer(),
 					shortHdrPacket: &shortHeaderPacket{PacketNumber: 1},

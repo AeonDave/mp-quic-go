@@ -223,6 +223,20 @@ func TestOLIA_ExitSlowStart(t *testing.T) {
 	require.Equal(t, olia.congestionWindow, olia.slowStartThreshold)
 }
 
+func TestOLIA_AckElicitingThreshold(t *testing.T) {
+	for cwnd, expected := range map[protocol.ByteCount]uint64{20: 1, 256: 7, 2000: 9} {
+		cc := NewOLIACongestionControlFactory(nil)(1, utils.NewRTTStats(), oliaTestMSS)
+		olia := cc.(*oliaCongestionAdapter)
+		olia.mu.Lock()
+		olia.congestionWindow = cwnd * oliaTestMSS
+		olia.mu.Unlock()
+		require.Equal(t, uint64(1), cc.AckElicitingThreshold())
+		cc.OnCongestionEvent(0) // exit slow start, and halve the congestion window
+		require.False(t, olia.InSlowStart())
+		require.Equal(t, expected, cc.AckElicitingThreshold())
+	}
+}
+
 func TestOLIA_MaybeExitSlowStartHybridSlowStart(t *testing.T) {
 	newController := func(rttStats *utils.RTTStats) *OLIACongestionControl {
 		olia := newOLIACongestionControl(1, NewOLIASharedState(), oliaTestMSS, rttStats)

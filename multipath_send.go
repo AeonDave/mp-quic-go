@@ -238,8 +238,13 @@ func (c *Conn) sendMultipathPTOProbes(now monotime.Time) error {
 }
 
 // sendMultipathPing sends a packet containing a PING frame on a path.
+// It is used to probe a path, so it also asks for an immediate acknowledgment if the peer supports that.
 func (c *Conn) sendMultipathPing(path *mpPath, now monotime.Time) error {
-	p, buf, err := c.packer.PackPathPacket(path.id, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, nil, c.pathMaxPacketSize(path), c.version)
+	frames := []ackhandler.Frame{{Frame: &wire.PingFrame{}}}
+	if c.requestsImmediateAck() {
+		frames = append(frames, ackhandler.Frame{Frame: &wire.ImmediateAckFrame{}})
+	}
+	p, buf, err := c.packer.PackPathPacket(path.id, frames, nil, c.pathMaxPacketSize(path), c.version)
 	if err != nil {
 		return err
 	}
@@ -250,8 +255,15 @@ func (c *Conn) sendMultipathPing(path *mpPath, now monotime.Time) error {
 	return nil
 }
 
+// requestsImmediateAck says if the PTO probe packets contain an IMMEDIATE_ACK frame, as in sendProbePacket.
+// The peer sends the min_ack_delay transport parameter if it supports the ACK frequency extension.
+func (c *Conn) requestsImmediateAck() bool {
+	return enableAckFrequency && c.peerParams.Load().MinAckDelay != nil
+}
+
 func (c *Conn) sendMultipathPTOProbe(path *mpPath, now monotime.Time) error {
 	maxSize := c.pathMaxPacketSize(path)
+	immediateAck := c.requestsImmediateAck()
 	// Queue probe packets until we actually send out a packet,
 	// or until there are no more packets to queue.
 	var packet *coalescedPacket
@@ -260,14 +272,14 @@ func (c *Conn) sendMultipathPTOProbe(path *mpPath, now monotime.Time) error {
 			break
 		}
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(protocol.Encryption1RTT, maxSize, false, now, c.version, path.id)
+		packet, err = c.packer.PackPTOProbePacket(protocol.Encryption1RTT, maxSize, false, immediateAck, now, c.version, path.id)
 		if err != nil {
 			return err
 		}
 	}
 	if packet == nil {
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(protocol.Encryption1RTT, maxSize, true, now, c.version, path.id)
+		packet, err = c.packer.PackPTOProbePacket(protocol.Encryption1RTT, maxSize, true, immediateAck, now, c.version, path.id)
 		if err != nil {
 			return err
 		}

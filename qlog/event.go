@@ -815,6 +815,7 @@ type ParametersSet struct {
 	AddressDiscovery *uint64
 	// GreaseQUICBit is the grease_quic_bit transport parameter (RFC 9287).
 	GreaseQUICBit bool
+	MinAckDelay   *time.Duration
 }
 
 func (e ParametersSet) Name() string { return "quic:parameters_set" }
@@ -922,6 +923,10 @@ func (e ParametersSet) Encode(enc *jsontext.Encoder, _ time.Time) error {
 	if e.GreaseQUICBit {
 		h.WriteToken(jsontext.String("grease_quic_bit"))
 		h.WriteToken(jsontext.True)
+	}
+	if e.MinAckDelay != nil {
+		h.WriteToken(jsontext.String("min_ack_delay"))
+		h.WriteToken(jsontext.Float(milliseconds(*e.MinAckDelay)))
 	}
 	h.WriteToken(jsontext.EndObject)
 	return h.err

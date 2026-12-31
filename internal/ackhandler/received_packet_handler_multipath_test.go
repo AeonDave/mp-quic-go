@@ -6,6 +6,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
@@ -70,6 +71,76 @@ func TestReceivedPacketHandlerMultipathPerPathTrackers(t *testing.T) {
 	// no ACK for a path that didn't receive any packets
 	require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, false, 3))
 	require.NotContains(t, handler.paths, protocol.PathID(3))
+}
+
+// ACK_FREQUENCY frames don't name a path: they apply to all paths, including paths used later.
+func TestReceivedPacketHandlerMultipathAckFrequency(t *testing.T) {
+	handler := newMultipathReceivedPacketHandler()
+	now := monotime.Now()
+	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, false, 0))
+	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, false, 1))
+
+	const maxAckDelay = 10 * time.Millisecond
+	require.NoError(t, handler.HandleAckFrequencyFrame(&wire.AckFrequencyFrame{
+		SequenceNumber:        5,
+		AckElicitingThreshold: 3,
+		RequestedMaxAckDelay:  maxAckDelay,
+		ReorderingThreshold:   1,
+	}))
+	checkPath := func(pathID protocol.PathID) {
+		t.Helper()
+		for pn := range protocol.PacketNumber(3) {
+			require.NoError(t, handler.ReceivedPacket(pn+1, protocol.ECNNon, protocol.Encryption1RTT, now, true, pathID))
+			require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, pathID))
+		}
+		require.Equal(t, now.Add(maxAckDelay-protocol.TimerGranularity), handler.GetAlarmTimeout())
+		require.NoError(t, handler.ReceivedPacket(4, protocol.ECNNon, protocol.Encryption1RTT, now, true, pathID))
+		require.Equal(t, []protocol.PathID{pathID}, handler.AckDuePaths(now))
+		require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, pathID))
+	}
+	checkPath(0)
+	checkPath(1)
+	// path 2 is used for the first time after the frame was received
+	checkPath(2)
+
+	// Path 2 also ignores frames that are older than the last one.
+	require.NoError(t, handler.HandleAckFrequencyFrame(&wire.AckFrequencyFrame{SequenceNumber: 4, RequestedMaxAckDelay: maxAckDelay}))
+	for _, pathID := range []protocol.PathID{0, 1, 2} {
+		require.Equal(t, 3, handler.tracker(pathID).ackElicitingThreshold)
+	}
+
+	// The values are kept when path 0 is removed.
+	handler.RemovePath(0)
+	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, false, 3))
+	checkPath(3)
+	require.NoError(t, handler.HandleAckFrequencyFrame(&wire.AckFrequencyFrame{SequenceNumber: 6, AckElicitingThreshold: 7, RequestedMaxAckDelay: maxAckDelay}))
+	require.Equal(t, 7, handler.tracker(1).ackElicitingThreshold)
+	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, false, 4))
+	require.Equal(t, 7, handler.tracker(4).ackElicitingThreshold)
+
+	require.ErrorIs(t,
+		handler.HandleAckFrequencyFrame(&wire.AckFrequencyFrame{SequenceNumber: 7, RequestedMaxAckDelay: MinAckDelay - 1}),
+		&qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: uint64(wire.FrameTypeAckFrequency)},
+	)
+}
+
+// An IMMEDIATE_ACK frame requests an ACK for the path that it was received on.
+func TestReceivedPacketHandlerMultipathImmediateAck(t *testing.T) {
+	handler := newMultipathReceivedPacketHandler()
+	now := monotime.Now()
+	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, true, 0))
+	require.Empty(t, handler.AckDuePaths(now))
+	// this is the first packet received on path 1
+	handler.HandleImmediateAckFrame(1)
+	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, true, 1))
+	require.Equal(t, []protocol.PathID{1}, handler.AckDuePaths(now))
+	require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 0))
+	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 1))
+
+	// a removed path is not created again
+	handler.RemovePath(1)
+	handler.HandleImmediateAckFrame(1)
+	require.Empty(t, handler.AckDuePaths(now))
 }
 
 func TestReceivedPacketHandlerMultipathNoFallback(t *testing.T) {

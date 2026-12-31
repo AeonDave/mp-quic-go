@@ -16,11 +16,11 @@ AES-GCM packet protection AEADs are constructed through the Go standard library'
 
 With IETF Multipath QUIC (draft-ietf-quic-multipath-21), the nonce of a 1-RTT packet is the IV XORed with the path ID and the packet number. Go's TLS 1.3 AES-GCM implementation requires the first 32 bits of the nonce to stay the same for all packets sealed with an AEAD instance, and the remaining 64 bits to increase. mp-quic-go therefore creates one AEAD instance per path, key phase and direction, from the 1-RTT key and the IV XORed with the path ID, through the same constructor. Each instance uses the packet number of its path as the nonce counter, which increases on every path. Path 0 uses the IV unchanged, so its nonces are those of RFC 9001. The AEAD usage limits count the packets of all paths.
 
-ChaCha20-Poly1305 is not used in Go's FIPS 140-3 mode. `crypto/tls` avoids that cipher suite during negotiation, and quic-go additionally guards its internal ChaCha20-Poly1305 path when FIPS 140-3 mode is enabled.
+ChaCha20-Poly1305 is not negotiated by `crypto/tls` under Go's default FIPS 140-3 TLS restrictions, and quic-go additionally guards its internal ChaCha20-Poly1305 path when strict FIPS 140-3 enforcement (`GODEBUG=fips140=only`, `fips140.Enforced()`) is active.
 
 ### Header protection
 
-For Handshake, 0-RTT, and 1-RTT packets protected with AES cipher suites, header protection keys are derived with `crypto/hkdf` and the AES block operation uses `crypto/aes`. ChaCha20 header protection is tied to the ChaCha20-Poly1305 cipher suite and is not reachable in FIPS 140-3 mode.
+For Handshake, 0-RTT, and 1-RTT packets protected with AES cipher suites, header protection keys are derived with `crypto/hkdf` and the AES block operation uses `crypto/aes`. ChaCha20 header protection is tied to the ChaCha20-Poly1305 cipher suite, which `crypto/tls` does not negotiate under FIPS 140-3 TLS restrictions and which quic-go rejects when `fips140.Enforced()` is true.
 
 ### Address validation tokens
 

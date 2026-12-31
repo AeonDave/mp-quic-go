@@ -501,11 +501,12 @@ func (p *TransportParameters) readNumericTransportParameter(b []byte, paramID tr
 	case maxDatagramFrameSizeParameterID:
 		p.MaxDatagramFrameSize = protocol.ByteCount(val)
 	case minAckDelayParameterID:
-		mad := time.Duration(val) * time.Microsecond
-		if mad < 0 {
-			mad = math.MaxInt64
+		// min_ack_delay can't exceed max_ack_delay.
+		// Checking before the conversion prevents an overflow.
+		if val > uint64(protocol.MaxMaxAckDelay/time.Microsecond) {
+			return fmt.Errorf("invalid value for min_ack_delay: %dµs (maximum %dµs)", val, protocol.MaxMaxAckDelay/time.Microsecond)
 		}
-		p.MinAckDelay = &mad
+		p.MinAckDelay = new(time.Duration(val) * time.Microsecond)
 	case initialMaxPathIDParameterID:
 		p.InitialMaxPathID = protocol.PathID(val)
 		p.HasInitialMaxPathID = true

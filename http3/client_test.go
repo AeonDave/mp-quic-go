@@ -347,10 +347,6 @@ func testClientResponseValidation(t *testing.T, tr *Transport, rsp []byte, expec
 	select {
 	case err := <-errChan:
 		expectStreamWriteReset(t, str, expectedReset)
-		// The client closes the stream after sending the request,
-		// so we need to wait for the RESET_STREAM frame to be received.
-		time.Sleep(scaleDuration(10 * time.Millisecond))
-		expectStreamReadReset(t, str, expectedReset)
 		return err
 	case <-time.After(time.Second):
 		t.Fatal("timeout")
@@ -1079,9 +1075,12 @@ func TestClientResponseTrailerValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clientConn, serverConn := newConnPair(t)
 			cc := (&Transport{MaxResponseHeaderBytes: tt.maxHeaderBytes}).NewClientConn(clientConn)
+			// The request body stays incomplete: a RESET_STREAM frame is ignored once the entire request was received.
+			body, bodyWriter := io.Pipe()
+			defer bodyWriter.Close()
 			errChan := make(chan error, 1)
 			go func() {
-				rsp, err := cc.RoundTrip(httptest.NewRequest(http.MethodGet, "http://quic-go.net", nil))
+				rsp, err := cc.RoundTrip(httptest.NewRequest(http.MethodPost, "http://quic-go.net", body))
 				if err != nil {
 					errChan <- err
 					return
@@ -1107,8 +1106,7 @@ func TestClientResponseTrailerValidation(t *testing.T) {
 				t.Fatal("timeout")
 			}
 			expectStreamWriteReset(t, str, quic.StreamErrorCode(tt.errCode))
-			// The client closes the stream after sending the request,
-			// so we need to wait for the RESET_STREAM frame to be received.
+			// wait for the RESET_STREAM frame to be received
 			time.Sleep(scaleDuration(10 * time.Millisecond))
 			expectStreamReadReset(t, str, quic.StreamErrorCode(tt.errCode))
 		})

@@ -188,6 +188,8 @@ type sentPacketHandler struct {
 	ignorePacketsBelow        func(protocol.PacketNumber)
 	ignorePacketsBelowForPath func(protocol.PathID, protocol.PacketNumber)
 
+	ackFrequency *ackFrequencySender // nil if no ACK_FREQUENCY frames are sent
+
 	ackedPackets []packetWithPacketNumber // to avoid allocations in detectAndRemoveAckedPackets
 
 	// the bytes in flight of all paths
@@ -1279,11 +1281,11 @@ func (h *sentPacketHandler) getScaledPathPTO(r *pathRecovery) time.Duration {
 }
 
 func scalePTO(pto time.Duration, ptoCount uint32) time.Duration {
-	pto <<= ptoCount
-	if pto > maxPTODuration || pto <= 0 {
+	// checking before shifting prevents an overflow
+	if pto > maxPTODuration>>ptoCount {
 		return maxPTODuration
 	}
-	return pto
+	return pto << ptoCount
 }
 
 // same logic as getLossTimeAndSpace, but for lastAckElicitingPacketTime instead of lossTime
@@ -1779,8 +1781,12 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 	// However, there's no way to reset the timer in the connection.
 	// When OnLossDetectionTimeout is called, we therefore need to make sure that there are
 	// actually packets outstanding.
-	// The bytes in flight of path 0 include the Initial and Handshake packets.
-	if r == &h.appData && r.bytesInFlight == 0 && !h.peerCompletedAddressValidation {
+	//
+	// The server might be blocked by the amplification limit. RFC 9002, Section 6.2.2.1 requires the client
+	// to send a probe packet in that case, even if no Initial or Handshake packets are outstanding.
+	// 0-RTT packets might still be in flight, but they don't have a PTO timer before the handshake is confirmed.
+	// The Initial and Handshake packets are sent on path 0.
+	if r == &h.appData && !h.peerCompletedAddressValidation && !h.hasOutstandingCryptoPackets() {
 		h.appData.ptoCount++
 		if h.qlogger != nil {
 			h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.appData.ptoCount})
@@ -1791,7 +1797,7 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		} else if h.handshakePackets != nil {
 			h.appData.ptoMode = SendPTOHandshake
 		} else {
-			return errors.New("sentPacketHandler BUG: PTO fired, but bytes_in_flight is 0 and Initial and Handshake already dropped")
+			return errors.New("sentPacketHandler BUG: PTO fired, but Initial and Handshake already dropped")
 		}
 		return nil
 	}
@@ -1887,6 +1893,35 @@ func (h *sentPacketHandler) PopPacketNumber(pathID protocol.PathID, space protoc
 		}
 	}
 	return pn
+}
+
+func (h *sentPacketHandler) EnableAckFrequency() {
+	h.ackFrequency = newAckFrequencySender()
+}
+
+func (h *sentPacketHandler) GetAckFrequencyFrame(maxLen protocol.ByteCount, v protocol.Version) (Frame, bool) {
+	if h.ackFrequency == nil {
+		return Frame{}, false
+	}
+	// ACK_FREQUENCY frames don't name a path: the peer applies the threshold to every path.
+	// Request the smallest threshold, such that no path receives fewer ACKs than its congestion controller asks for.
+	var threshold uint64
+	var found bool
+	for r := range h.allPaths() {
+		if r.abandoned || r.removed {
+			continue
+		}
+		t := r.congestion.AckElicitingThreshold()
+		if !found || t < threshold {
+			threshold = t
+			found = true
+		}
+	}
+	if !found {
+		return Frame{}, false
+	}
+	// requesting the peer's own max_ack_delay doesn't change the PTO
+	return h.ackFrequency.GetFrame(threshold, h.rttStats.MaxAckDelay(), maxLen, v)
 }
 
 func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
