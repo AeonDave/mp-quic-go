@@ -85,6 +85,7 @@ if they have no conflicts:
 | `sendConnectionClose` | `sendMultipathClose` and `packPathConnectionClose` |
 | `newConnection`, `newServer` or their callers | they take the `*serverPreferredAddr` as an additional parameter |
 | `internal/ackhandler/sent_packet_handler.go` | `multipath_sent_path.go`, which depends on how the `sentPacketHandler` works internally. If quic-go added a field that is not about a single packet number space, decide which rule for [shared state](#state-shared-by-the-paths) applies to it |
+| the qlog events of `SentPacket`, or when `SentPacket` or `ReceivedAck` update the alarm | `SentPacketForPath` logs the events of `SentPacket` itself, and `updateAlarmAfter` relies on the alarm that was set |
 | the loss thresholds in `detectLostPackets` | `detectPersistentCongestion` and `packetDistance` in `multipath_sent_path.go` |
 | `internal/ackhandler/received_packet_handler.go` | `MultipathReceivedPacketHandler` redefines every method that needs to know about paths. Nothing fails to compile if one is missing: quic-go's method is used, and only sees path 0 |
 | the fields set by `HandleAckFrequencyFrame` in `received_packet_tracker.go` | `newTracker` copies them to new paths |
