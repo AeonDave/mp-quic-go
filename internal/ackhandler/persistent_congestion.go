@@ -44,6 +44,14 @@ type persistentCongestionDetector struct {
 
 // packetAcked is called for every newly acknowledged packet.
 func (d *persistentCongestionDetector) packetAcked(pn protocol.PacketNumber) {
+	// Packets are usually acknowledged in the order in which they were sent.
+	if n := len(d.acked); n == 0 || pn > d.acked[n-1].Largest+1 {
+		d.acked = append(d.acked, wire.AckRange{Smallest: pn, Largest: pn})
+		return
+	} else if pn == d.acked[n-1].Largest+1 {
+		d.acked[n-1].Largest = pn
+		return
+	}
 	// idx is the first range that starts after pn
 	idx, _ := slices.BinarySearchFunc(d.acked, pn, func(r wire.AckRange, pn protocol.PacketNumber) int {
 		if r.Smallest <= pn {

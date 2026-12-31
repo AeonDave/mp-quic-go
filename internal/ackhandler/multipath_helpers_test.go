@@ -82,7 +82,13 @@ func handshakeLossTime(sph *testSentPacketHandler) monotime.Time {
 }
 
 // additionalPathIDs returns the IDs of the paths other than path 0, as the handler lists them.
-func additionalPathIDs(sph *testSentPacketHandler) []protocol.PathID { return sph.pathIDs }
+func additionalPathIDs(sph *testSentPacketHandler) []protocol.PathID {
+	var ids []protocol.PathID
+	for _, r := range sph.sortedPaths {
+		ids = append(ids, r.id)
+	}
+	return ids
+}
 
 // statePathIDs returns the IDs of the paths other than path 0 that the handler keeps state for.
 func statePathIDs(sph *testSentPacketHandler) []protocol.PathID {
@@ -200,7 +206,8 @@ func scaledPathPTO(sph *testSentPacketHandler, id protocol.PathID) time.Duration
 
 // pathTimerAt updates the alarm of a path, and returns it.
 func pathTimerAt(sph *testSentPacketHandler, id protocol.PathID, now monotime.Time) alarmTimer {
-	sph.path(id).updateTimer(now)
+	sph.path(id).setLossDetectionTimer(now)
+	sph.path(id).setPathProbeAlarm()
 	return sph.path(id).alarm
 }
 

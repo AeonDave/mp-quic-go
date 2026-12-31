@@ -432,11 +432,11 @@ The `multipathSentPacketHandler` is responsible for the state that quic-go keeps
 | `handshakeConfirmed` | set on path 0 by `DropPackets`, and copied to all paths then, and to every path created later |
 | `peerCompletedAddressValidation` | belongs to path 0. On a client, a 1-RTT ACK for any path sets it |
 | `peerAddressValidated`, `bytesReceived`, `bytesSent` | the anti-amplification limit applies per path. On path 0, it is the limit of the handshake |
-| `alarm` | every path has its own. `updateAlarm` recomputes all of them and selects the earliest; `OnLossDetectionTimeout` handles the path it belongs to |
+| `alarm` | every path has its own. `updateAlarm` recomputes all of them and selects the earliest; `OnLossDetectionTimeout` handles the path it belongs to. After a packet was sent or acknowledged on a path, `updateAlarmAfter` uses the alarm that the path's `sentPacketHandler` just set |
 | max_ack_delay in `rttStats` | copied from path 0 when a path is created |
 | `connStats` | shared. `CongestionWindow` is written by every path; `reportCongestionWindow` restores the window of the primary path (`SetPrimaryPath`) afterwards |
 | `ackFrequency` | of path 0, with the smallest threshold of all paths |
-| `qlogger` | the `pathRecorder` adds the path ID to `packet_lost` events, and drops the events of other paths that don't name a path. Timer events are logged by `updateAlarm` |
+| `qlogger` | the `pathRecorder` adds the path ID to `packet_lost` events, and drops the events of other paths that don't name a path. Timer events are logged by `updateAlarm`. `SentPacketForPath` calls quic-go's `SentPacket` without a `qlogger`, since the metrics and the timer are all that it logs, and logs the metrics itself. If quic-go logs anything else there, it has to be logged there as well |
 
 #### Received packets
 

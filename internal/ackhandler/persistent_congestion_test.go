@@ -54,6 +54,14 @@ func TestPersistentCongestionDetectorAckedPackets(t *testing.T) {
 	require.Empty(t, d.acked)
 }
 
+func TestPersistentCongestionDetectorAckedPacketsInOrder(t *testing.T) {
+	var d persistentCongestionDetector
+	for _, pn := range []protocol.PacketNumber{3, 4, 5, 7, 8, 10} {
+		d.packetAcked(pn)
+	}
+	require.Equal(t, []wire.AckRange{{Smallest: 3, Largest: 5}, {Smallest: 7, Largest: 8}, {Smallest: 10, Largest: 10}}, d.acked)
+}
+
 func TestPersistentCongestionDetectorAckedPacketsRandomized(t *testing.T) {
 	const num = 50
 	r := rand.New(rand.NewPCG(1, 2))

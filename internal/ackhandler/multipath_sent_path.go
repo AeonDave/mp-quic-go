@@ -125,9 +125,8 @@ func (r *sentPath) validateAddress() (wasLimited bool) {
 	return wasLimited
 }
 
-// updateTimer sets the alarm of the path.
-func (r *sentPath) updateTimer(now monotime.Time) {
-	r.setLossDetectionTimer(now)
+// setPathProbeAlarm sets the alarm for the path probe packets, if the sentPacketHandler didn't set an alarm.
+func (r *sentPath) setPathProbeAlarm() {
 	// The sentPacketHandler doesn't set an alarm if the path is blocked by the anti-amplification limit.
 	// However, a server probes a new path (PATH_CHALLENGE) before the client's address is validated,
 	// so the packet that reaches the limit can be a path probe packet.

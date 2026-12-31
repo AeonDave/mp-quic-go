@@ -1,9 +1,11 @@
 package ackhandler
 
 import (
+	"cmp"
 	"fmt"
 	"iter"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/congestion"
@@ -33,9 +35,9 @@ type congestionControlFactory = func(pathID protocol.PathID, rttStats *utils.RTT
 // The recoveryHooks are how a sentPacketHandler reports to this type while it processes an ACK or a timeout.
 type multipathSentPacketHandler struct {
 	path0 *sentPath
-	// All other paths (IETF Multipath QUIC), and their path IDs in ascending order.
-	paths   map[protocol.PathID]*sentPath
-	pathIDs []protocol.PathID
+	// All other paths (IETF Multipath QUIC), and the same paths in ascending order of their path IDs.
+	paths       map[protocol.PathID]*sentPath
+	sortedPaths []*sentPath
 	// Paths that were removed. Path IDs are never reused.
 	removedPaths utils.PathIDSet
 	// Is IETF Multipath QUIC used?
@@ -162,8 +164,8 @@ func (m *multipathSentPacketHandler) getOrCreatePath(pathID protocol.PathID) *se
 		m.paths = make(map[protocol.PathID]*sentPath)
 	}
 	m.paths[pathID] = r
-	idx, _ := slices.BinarySearch(m.pathIDs, pathID)
-	m.pathIDs = slices.Insert(m.pathIDs, idx, pathID)
+	idx, _ := slices.BinarySearchFunc(m.sortedPaths, pathID, func(r *sentPath, id protocol.PathID) int { return cmp.Compare(r.id, id) })
+	m.sortedPaths = slices.Insert(m.sortedPaths, idx, r)
 	m.reportCongestionWindow()
 	return r
 }
@@ -171,7 +173,7 @@ func (m *multipathSentPacketHandler) getOrCreatePath(pathID protocol.PathID) *se
 // pathForPacketNumberSpace returns the path that packets of a packet number space are sent on.
 // Initial and Handshake packets are always sent on path 0.
 func (m *multipathSentPacketHandler) pathForPacketNumberSpace(pathID protocol.PathID, space protocol.PacketNumberSpace) *sentPath {
-	if space != protocol.PacketNumberSpaceAppData {
+	if space != protocol.PacketNumberSpaceAppData || pathID == 0 {
 		return m.path0
 	}
 	return m.getOrCreatePath(pathID)
@@ -183,8 +185,8 @@ func (m *multipathSentPacketHandler) allPaths() iter.Seq[*sentPath] {
 		if !yield(m.path0) {
 			return
 		}
-		for _, pathID := range m.pathIDs {
-			if !yield(m.paths[pathID]) {
+		for _, r := range m.sortedPaths {
+			if !yield(r) {
 				return
 			}
 		}
@@ -242,9 +244,7 @@ func (m *multipathSentPacketHandler) RemovePath(pathID protocol.PathID, now mono
 	if r, ok := m.paths[pathID]; ok {
 		r.abandon()
 		delete(m.paths, pathID)
-		if idx, found := slices.BinarySearch(m.pathIDs, pathID); found {
-			m.pathIDs = slices.Delete(m.pathIDs, idx, idx+1)
-		}
+		m.sortedPaths = slices.DeleteFunc(m.sortedPaths, func(other *sentPath) bool { return other == r })
 	}
 	m.removedPaths.Add(pathID)
 	m.updateAlarm(now)
@@ -265,20 +265,35 @@ func (m *multipathSentPacketHandler) reportCongestionWindow() {
 	}
 	if r := m.path(m.primaryPathID); r != nil {
 		m.reportedWindow = uint64(r.congestionWindow())
-		m.connStats.PrimaryPathCongestionWindow.Store(m.reportedWindow)
+		storeIfChanged(&m.connStats.PrimaryPathCongestionWindow, m.reportedWindow)
 	}
-	m.connStats.CongestionWindow.Store(m.reportedWindow)
+	storeIfChanged(&m.connStats.CongestionWindow, m.reportedWindow)
+}
+
+// storeIfChanged avoids atomic writes, which are a lot more expensive than reads.
+// It must only be used for values that are not written concurrently.
+func storeIfChanged(v *atomic.Uint64, n uint64) {
+	if v.Load() != n {
+		v.Store(n)
+	}
 }
 
 // updateAlarm updates the alarms of all paths, and sets the alarm of the connection for the earliest of them.
 // If alarms are equal, the path with the lowest path ID is selected.
 // It is called whenever packets were sent, acknowledged or declared lost with IETF Multipath QUIC.
-func (m *multipathSentPacketHandler) updateAlarm(now monotime.Time) {
+func (m *multipathSentPacketHandler) updateAlarm(now monotime.Time) { m.updateAlarmAfter(nil, now) }
+
+// updateAlarmAfter is updateAlarm after a packet was sent or acknowledged on a path.
+// The path's sentPacketHandler already updated the path's alarm, unless nothing changed that the alarm depends on.
+func (m *multipathSentPacketHandler) updateAlarmAfter(updated *sentPath, now monotime.Time) {
 	m.reportCongestionWindow()
 	oldAlarm := m.alarm
 	m.alarm, m.alarmPathID = alarmTimer{}, 0
 	for r := range m.allPaths() {
-		r.updateTimer(now)
+		if r != updated {
+			r.setLossDetectionTimer(now)
+		}
+		r.setPathProbeAlarm()
 		if t := r.alarm.Time; !t.IsZero() && (m.alarm.Time.IsZero() || t.Before(m.alarm.Time)) {
 			m.alarm, m.alarmPathID = r.alarm, r.id
 		}
@@ -408,19 +423,25 @@ func (m *multipathSentPacketHandler) SentPacketForPath(
 			StreamFrames:         streamFrames,
 		})
 	}
+	qlogger := r.qlogger
+	if m.multipath {
+		// The sentPacketHandler only logs the metrics and the alarm here. This is done below.
+		r.qlogger = nil
+	}
 	r.SentPacket(t, pn, largestAcked, streamFrames, frames, encLevel, ecn, size, isPathMTUProbePacket, isPathProbePacket)
+	r.qlogger = qlogger
 	if len(pathAcks) > 0 {
 		r.addPathAcks(pathAcks, isPathProbePacket)
 	}
 	if !m.multipath {
 		return
 	}
-	if isAckEliciting && !isPathProbePacket && r != m.path0 {
+	if isAckEliciting && !isPathProbePacket {
 		m.path0.logMetrics()
 	}
 	// like the sentPacketHandler, which doesn't update its alarm for other packets
 	if isAckEliciting || isPathProbePacket || !m.path0.peerCompletedAddressValidation {
-		m.updateAlarm(t)
+		m.updateAlarmAfter(r, t)
 	}
 }
 
@@ -457,8 +478,8 @@ func (m *multipathSentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel pr
 	packetsLost := m.connStats.PacketsLost.Load()
 	m.detectedLosses = false
 	acked1RTTPacket, err := r.ReceivedAck(ack, encLevel, rcvTime)
-	m.reportCongestionWindow()
 	if err != nil {
+		m.reportCongestionWindow()
 		return false, err
 	}
 	// The server completes the address validation when it receives a protected packet, no matter on which path.
@@ -470,7 +491,9 @@ func (m *multipathSentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel pr
 		m.path0.logMetrics()
 	}
 	if m.detectedLosses || m.path0.peerCompletedAddressValidation != addressValidationCompleted {
-		m.updateAlarm(rcvTime)
+		m.updateAlarmAfter(r, rcvTime)
+	} else {
+		m.reportCongestionWindow()
 	}
 	return acked1RTTPacket, nil
 }
