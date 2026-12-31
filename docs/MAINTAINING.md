@@ -330,10 +330,10 @@ Other files:
 
 The tests of quic-go keep their calls and mock expectations. `sent_packet_handler_test.go` and
 `sent_packet_history_test.go` use quic-go's `NewSentPacketHandler`, without the hooks. Tests added by this module are in
-`*_multipath_test.go`, `multipath_*_test.go` and `*_fork_test.go`, except for a few cases next to quic-go's in
-`ack_eliciting_test.go` and `received_packet_history_test.go`. `multipath_single_path_test.go` tests the additions
-for connections with a single path. The multipath tests access the state of the handler through
-`multipath_helpers_test.go`.
+`*_multipath_test.go`, `multipath_*_test.go`, `*_fork_test.go` and `*persistent_congestion_test.go`, except for a few
+cases next to quic-go's in `ack_eliciting_test.go` and `received_packet_history_test.go`.
+`multipath_single_path_test.go` tests the additions for connections with a single path. The multipath tests access the
+state of the handler through `multipath_helpers_test.go`.
 
 When the per-path instances of the `sentPacketHandler` replaced this module's own handler, a differential test
 compared both with random operations. It was removed afterwards. Commit 8c75708c is the last one that has it:

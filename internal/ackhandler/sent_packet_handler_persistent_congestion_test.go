@@ -742,11 +742,14 @@ func TestSentPacketHandlerPersistentCongestionProbedPacketsRetry(t *testing.T) {
 	}
 	now := monotime.Now()
 	send(now)
+	// The PTO expires, so the Retry doesn't provide an RTT estimate. The packets are lost at the same time.
+	require.NoError(t, sph.OnLossDetectionTimeout(sph.GetLossDetectionTimeout()))
 	now = now.Add(5 * time.Second)
 	send(now)
 	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceInitial))
 	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceInitial))
 	sph.ResetForRetry(now)
+	require.False(t, pathRTTStats(sph, 0).HasMeasurement())
 	for range 2 {
 		now = now.Add(time.Second)
 		pn := send(now)
