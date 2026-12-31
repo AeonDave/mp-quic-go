@@ -335,6 +335,11 @@ The tests of quic-go keep their calls and mock expectations. `sent_packet_handle
 for connections with a single path. The multipath tests access the state of the handler through
 `multipath_helpers_test.go`.
 
+When the per-path instances of the `sentPacketHandler` replaced this module's own handler, a differential test
+compared both with random operations. It was removed afterwards. Commit 8c75708c is the last one that has it:
+`internal/ackdiff` (the test), `internal/ackold` (the previous handler) and `internal/ackhandler/harness_skip.go`. For
+another large change to loss recovery, restore the test from there, and freeze the current handler as the reference.
+
 ### Packer and unpacker
 
 The methods of quic-go's `packer` and `unpacker` interfaces keep quic-go's signature, and work on path 0. The methods
