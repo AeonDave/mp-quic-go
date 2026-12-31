@@ -167,12 +167,13 @@ main() {
 
 The merge of quic-go $name is in the index and the work tree. Remaining steps:
   1. Resolve the conflicts, and "git add" the files ("git merge --abort" gives up).
-  2. Run the checks listed in docs/MAINTAINING.md.
-  3. Look for module paths that the rules don't rewrite, e.g. in workflows:
+  2. Look for module paths that the rules don't rewrite, e.g. in workflows:
        git diff --cached -U0 | grep -E '^\+.*github\.com/quic-go/quic-go'
-  4. git commit (describe how the conflicts were resolved).
-  5. scripts/footprint.sh --check, then --update once the differences are reviewed, and commit the baseline.
-  6. Update the upstream base in README.md and CHANGELOG.md, and the table in docs/MAINTAINING.md.
+  3. Run the checks listed in docs/MAINTAINING.md.
+  4. scripts/footprint.sh --check, then --update once the differences are reviewed.
+  5. Update the upstream base in README.md and CHANGELOG.md, and the table in docs/MAINTAINING.md. The mechanical
+     commit is $(g rev-parse --short=8 "$theirs").
+  6. "git add" these files, and "git commit" (describe how the conflicts were resolved).
 EOF
 }
 
