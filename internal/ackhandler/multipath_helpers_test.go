@@ -100,6 +100,11 @@ func statePathIDs(sph *testSentPacketHandler) []protocol.PathID {
 	return ids
 }
 
+// ackedPacketsBufferSize returns the number of acknowledged packets that a path has a buffer for.
+func ackedPacketsBufferSize(sph *testSentPacketHandler, id protocol.PathID) int {
+	return cap(sph.path(id).ackedPackets)
+}
+
 // Path state.
 
 func pathHistory(sph *testSentPacketHandler, id protocol.PathID) *sentPacketHistory {

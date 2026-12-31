@@ -382,6 +382,27 @@ func TestSentPacketHandlerMultipathAckValidation(t *testing.T) {
 	})
 }
 
+// An ACK can acknowledge thousands of packets. The buffer used for them must not be kept for every path.
+func TestSentPacketHandlerMultipathAckedPacketsBuffer(t *testing.T) {
+	const numPackets = 1000
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	tracker := newPathPacketTracker()
+	now := monotime.Now()
+	pathIDs := []protocol.PathID{0, 1, 2}
+	for _, pathID := range pathIDs {
+		var pns []protocol.PacketNumber
+		for range numPackets {
+			pns = append(pns, sendPathPacket(sph, tracker, pathID, now, 1000))
+		}
+		_, err := sph.ReceivedAck(pathAck(pathID, pns...), protocol.Encryption1RTT, now.Add(time.Millisecond))
+		require.NoError(t, err)
+		require.Equal(t, pns, tracker.Acked(pathID))
+	}
+	for _, pathID := range pathIDs {
+		require.Zero(t, ackedPacketsBufferSize(sph, pathID))
+	}
+}
+
 func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)

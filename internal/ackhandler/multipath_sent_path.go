@@ -10,6 +10,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
+	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
 )
@@ -123,6 +124,20 @@ func (r *sentPath) validateAddress() (wasLimited bool) {
 	wasLimited = r.isAmplificationLimited()
 	r.peerAddressValidated = true
 	return wasLimited
+}
+
+// receivedAckWithBuffer is ReceivedAck. The sentPacketHandler keeps the buffer that it collects the acknowledged packets
+// in. An ACK can acknowledge a lot of packets, so all paths share a single buffer.
+func (r *sentPath) receivedAckWithBuffer(
+	ack *wire.AckFrame,
+	encLevel protocol.EncryptionLevel,
+	now monotime.Time,
+	buf *[]packetWithPacketNumber,
+) (bool, error) {
+	r.ackedPackets = *buf
+	acked1RTTPacket, err := r.ReceivedAck(ack, encLevel, now)
+	*buf, r.ackedPackets = r.ackedPackets, nil
+	return acked1RTTPacket, err
 }
 
 // setPathProbeAlarm sets the alarm for the path probe packets, if the sentPacketHandler didn't set an alarm.

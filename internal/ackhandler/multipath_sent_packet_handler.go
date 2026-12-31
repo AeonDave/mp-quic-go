@@ -49,6 +49,9 @@ type multipathSentPacketHandler struct {
 	// Set by the recoveryHooks if losses were detected while processing an ACK: the alarm needs to be updated.
 	detectedLosses bool
 
+	// The buffer for the packets acknowledged by an ACK, see sentPath.receivedAckWithBuffer.
+	ackedPackets []packetWithPacketNumber
+
 	ignorePacketsBelow        func(protocol.PacketNumber)
 	ignorePacketsBelowForPath func(protocol.PathID, protocol.PacketNumber)
 	packetObserver            PacketObserver
@@ -477,7 +480,7 @@ func (m *multipathSentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel pr
 	addressValidationCompleted := m.path0.peerCompletedAddressValidation
 	packetsLost := m.connStats.PacketsLost.Load()
 	m.detectedLosses = false
-	acked1RTTPacket, err := r.ReceivedAck(ack, encLevel, rcvTime)
+	acked1RTTPacket, err := r.receivedAckWithBuffer(ack, encLevel, rcvTime, &m.ackedPackets)
 	if err != nil {
 		m.reportCongestionWindow()
 		return false, err
