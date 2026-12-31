@@ -1,0 +1,24 @@
+on:
+  push:
+    branches: [ master, "release-*" ]
+  pull_request:
+
+permissions: read-all
+
+# On PRs, a new push cancels outdated runs.
+# Other runs use the run ID as the group, so they never wait for or cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Fails if the fork changes more of the upstream files than scripts/footprint.baseline records.
+  footprint:
+    name: Footprint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the base commit is in the history
+      - run: scripts/footprint.sh --check
