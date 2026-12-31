@@ -1,6 +1,8 @@
 package quic
 
 import (
+	"context"
+	"net"
 	"slices"
 	"testing"
 
@@ -8,7 +10,9 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/mocks"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/udp"
+	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
@@ -398,4 +402,118 @@ func TestConnectionClientTokenStoreKeys(t *testing.T) {
 	require.True(t, wasProcessed)
 	require.NoError(t, tc.conn.handleNewTokenFrame(&wire.NewTokenFrame{Token: []byte("bar")}))
 	require.Equal(t, []string{"quic-go.net", "quic-go.net|quic-version=0x6b3343cf"}, store.puts)
+}
+
+// The client validates the server's Version Information (section 4 of RFC 9368).
+// The checks depend on its own versions, and on whether it reacted to a Version Negotiation packet.
+func TestConnectionClientValidatesVersionInformation(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		version              protocol.Version
+		hasNegotiatedVersion bool
+		serverVI             *wire.VersionInformation
+		expectedErr          string
+	}{
+		{
+			name:    "server without Version Information",
+			version: protocol.Version2,
+		},
+		{
+			name:                 "server without Version Information, after Version Negotiation",
+			version:              protocol.Version2,
+			hasNegotiatedVersion: true,
+			expectedErr:          "missing version_information after Version Negotiation",
+		},
+		{
+			name:                 "server doesn't support the preferred version, after Version Negotiation",
+			version:              protocol.Version1,
+			hasNegotiatedVersion: true,
+			serverVI:             &wire.VersionInformation{ChosenVersion: protocol.Version1, AvailableVersions: []protocol.Version{protocol.Version1}},
+		},
+		{
+			name:                 "server supports the preferred version, after Version Negotiation",
+			version:              protocol.Version1,
+			hasNegotiatedVersion: true,
+			serverVI:             &wire.VersionInformation{ChosenVersion: protocol.Version1, AvailableVersions: []protocol.Version{protocol.Version2, protocol.Version1}},
+			expectedErr:          "version downgrade detected",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sendConn := NewMockSendConn(gomock.NewController(t))
+			sendConn.EXPECT().capabilities().Return(udp.Capabilities{}).AnyTimes()
+			sendConn.EXPECT().RemoteAddr().Return(&net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}).AnyTimes()
+			sendConn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}).AnyTimes()
+			destConnID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+			client := newClientConnection(
+				context.Background(),
+				sendConn,
+				NewMockConnRunner(gomock.NewController(t)),
+				destConnID,
+				protocol.ParseConnectionID([]byte{8, 7, 6, 5}),
+				&protocol.DefaultConnectionIDGenerator{ConnLen: 4},
+				newStatelessResetter(nil),
+				populateConfig(&Config{Versions: []Version{Version2, Version1}}),
+				generateTLSConfigWithServerName("localhost"),
+				0,
+				false,
+				tc.hasNegotiatedVersion,
+				nil,
+				utils.DefaultLogger,
+				tc.version,
+			).cryptoStreamHandler
+			defer client.Close()
+			server := handshake.NewCryptoSetupServer(
+				destConnID,
+				&net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321},
+				&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234},
+				&wire.TransportParameters{ActiveConnectionIDLimit: 2, StatelessResetToken: &protocol.StatelessResetToken{}, VersionInformation: tc.serverVI},
+				generateTLSConfig(),
+				false,
+				nil,
+				utils.NewRTTStats(),
+				nil,
+				utils.DefaultLogger,
+				tc.version,
+				nil,
+			)
+			defer server.Close()
+
+			// forward passes the CRYPTO data to the peer, and says if the handshake completed
+			forward := func(from, to cryptoStreamHandler) (bool, error) {
+				var complete bool
+				for {
+					switch ev := from.NextEvent(); ev.Kind {
+					case handshake.EventNoEvent:
+						return complete, nil
+					case handshake.EventHandshakeComplete:
+						complete = true
+					case handshake.EventWriteInitialData:
+						if err := to.HandleMessage(ev.Data, protocol.EncryptionInitial); err != nil {
+							return false, err
+						}
+					case handshake.EventWriteHandshakeData:
+						if err := to.HandleMessage(ev.Data, protocol.EncryptionHandshake); err != nil {
+							return false, err
+						}
+					}
+				}
+			}
+			require.NoError(t, client.StartHandshake(t.Context()))
+			require.NoError(t, server.StartHandshake(t.Context()))
+			_, err := forward(client, server)
+			require.NoError(t, err)
+			_, err = forward(server, client)
+			if tc.expectedErr != "" {
+				var transportErr *TransportError
+				require.ErrorAs(t, err, &transportErr)
+				require.Equal(t, qerr.VersionNegotiationErrorCode, transportErr.ErrorCode)
+				require.ErrorContains(t, err, tc.expectedErr)
+				return
+			}
+			require.NoError(t, err)
+			complete, err := forward(client, server)
+			require.NoError(t, err)
+			require.True(t, complete)
+		})
+	}
 }

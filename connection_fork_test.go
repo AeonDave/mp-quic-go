@@ -2954,3 +2954,22 @@ func TestConnectionPathSwitchSendsObservedAddress(t *testing.T) {
 	defer c.sendQueue.Close()
 	require.True(t, c.addrDisc.HasObservedAddress(0))
 }
+
+// The buffer of a datagram is released if the datagram was a stateless reset.
+func TestConnectionStatelessResetReleasesBuffer(t *testing.T) {
+	tc := newClientTestConnectionWithSrcConnID(t, nil, nil, false, protocol.ConnectionID{}, connectionOptHandshakeConfirmed())
+	token := protocol.StatelessResetToken{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	tc.connRunner.EXPECT().AddResetToken(token, gomock.Any())
+	tc.conn.connIDManager.SetStatelessResetToken(token)
+
+	// The datagram looks like a 0-RTT packet, which the client drops.
+	data := []byte{0xd0, 0, 0, 0, 1 /* version */, 0, 0 /* connection ID lengths */, 40 /* length */}
+	data = append(data, make([]byte, 24)...)
+	data = append(data, token[:]...)
+	// Putting back a buffer that doesn't have the size of the buffers in the pool panics.
+	buffer := udp.GetPacketBuffer()
+	buffer.Data = make([]byte, 0, 1)
+	require.PanicsWithValue(t, "putPacketBuffer called with packet of wrong size!", func() {
+		tc.conn.handleOnePacket(receivedPacket{remoteAddr: tc.remoteAddr, data: data, buffer: buffer, rcvTime: monotime.Now()}, 0, activePathID)
+	})
+}
