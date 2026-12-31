@@ -253,6 +253,33 @@ func TestConnIDManagerMultipathAddAndGet(t *testing.T) {
 	require.Equal(t, []wire.Frame{&wire.PathRetireConnectionIDFrame{PathID: 0, SequenceNumber: 0}}, tr.sentFrames())
 }
 
+// The frames are sent in ascending order of the path IDs.
+func TestConnIDManagerMultipathRetireFrames(t *testing.T) {
+	var tr connIDManagerTracker
+	m := tr.newPathConnIDManagers(tr.newConnIDManager(protocol.ParseConnectionID([]byte{1, 2, 3, 4})))
+	m.EnableMultipath()
+	const numPaths = 10
+	for id := protocol.PathID(1); id < numPaths; id++ {
+		require.NoError(t, m.Add(newTestPathNewConnectionIDFrame(id, 0)))
+	}
+	getFrame := func() (ackhandler.Frame, bool) {
+		return m.GetRetireConnectionIDFrame(protocol.MaxByteCount, protocol.Version1)
+	}
+	// This is called for every packet that is sent.
+	require.Zero(t, testing.AllocsPerRun(100, func() { getFrame() }))
+
+	var expected []wire.Frame
+	for id := protocol.PathID(1); id < numPaths; id++ {
+		f := newTestPathNewConnectionIDFrame(id, 1)
+		f.RetirePriorTo = 1
+		require.NoError(t, m.Add(f))
+		expected = append(expected, &wire.PathRetireConnectionIDFrame{PathID: id, SequenceNumber: 0})
+	}
+	require.Equal(t, expected, tr.sentFrames())
+	_, ok := getFrame()
+	require.False(t, ok)
+}
+
 // HasConnID and NextSequenceNumber are used to decide if a path can be opened,
 // and for the PATH_CIDS_BLOCKED frame (section 4.7 of draft-ietf-quic-multipath-21).
 func TestConnIDManagerMultipathAvailableConnIDs(t *testing.T) {

@@ -1,8 +1,6 @@
 package quic
 
 import (
-	"maps"
-	"slices"
 	"sync"
 
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
@@ -393,15 +391,17 @@ func (m *pathConnIDManagers) GetRetireConnectionIDFrame(maxLen protocol.ByteCoun
 	if m.path0.HasRetireConnectionIDFrame() {
 		return m.path0.GetRetireConnectionIDFrame(maxLen, v)
 	}
-	if len(m.paths) == 0 {
-		return ackhandler.Frame{}, false
-	}
-	for _, id := range slices.Sorted(maps.Keys(m.paths)) {
-		if h := m.paths[id]; h.HasRetireConnectionIDFrame() {
-			return h.GetRetireConnectionIDFrame(maxLen, v)
+	// This is called for every packet, so it must not allocate.
+	var next *connIDManager
+	for _, h := range m.paths {
+		if h.HasRetireConnectionIDFrame() && (next == nil || h.pathID < next.pathID) {
+			next = h
 		}
 	}
-	return ackhandler.Frame{}, false
+	if next == nil {
+		return ackhandler.Frame{}, false
+	}
+	return next.GetRetireConnectionIDFrame(maxLen, v)
 }
 
 // retiredSequenceNumber returns the sequence number of a RETIRE_CONNECTION_ID or PATH_RETIRE_CONNECTION_ID frame.
