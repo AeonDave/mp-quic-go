@@ -40,19 +40,28 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # One line per .go file that differs from the base: kind, hunks, added lines, deleted lines, path.
+# The path comes last, since it can contain spaces.
 # The diff options are fixed, so that the user's configuration can't change the numbers.
 # shellcheck disable=SC2086 # an empty $rev must not become an argument
 git -c core.quotePath=false diff -U0 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic \
 	--no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ \
 	"$base" ${rev:+"$rev"} -- '*.go' >"$tmp/diff"
 awk '
+	# The rest of the "diff --git" line is "a/<path> b/<path>", and without renames the paths are the same.
+	# git quotes a path that contains special characters.
+	function name(s) {
+		s = substr(s, 1, (length(s) - 1) / 2)
+		sub(/^"?a\//, "", s)
+		sub(/"$/, "", s)
+		return s
+	}
 	function flush(kind) {
 		if (path == "" || path ~ /^internal\/mocks\// || path ~ /(^|\/)mock_[^\/]*_test\.go$/) return
 		kind = path ~ /_test\.go$/ ? "test" : "code"
 		if (new) kind = "new" kind
 		print kind, hunks + 0, added + 0, deleted + 0, path
 	}
-	/^diff --git / { flush(); path = substr($4, 3); hunks = added = deleted = new = body = 0; next }
+	/^diff --git / { flush(); path = name(substr($0, 12)); hunks = added = deleted = new = body = 0; next }
 	!body && /^new file mode / { new = 1 }
 	/^@@/ { hunks++; body = 1; next }
 	body && /^\+/ { added++ }
@@ -64,8 +73,8 @@ awk '
 table() {
 	echo "$2"
 	printf '%6s %7s %7s  %s\n' hunks added deleted file
-	awk -v kind="$1" '$1 == kind' "$tmp/files" | sort -k2,2nr -k5,5 |
-		awk '{ printf "%6d %7d %7d  %s\n", $2, $3, $4, $5; h += $2; a += $3; d += $4 }
+	awk -v kind="$1" '$1 == kind' "$tmp/files" | sort -k2,2nr -k5 |
+		awk '{ h += $2; a += $3; d += $4; printf "%6d %7d %7d  ", $2, $3, $4; sub(/^[^ ]+ [^ ]+ [^ ]+ [^ ]+ /, ""); print }
 			END { printf "%6d %7d %7d  total, %d files\n", h, a, d, NR }'
 	echo
 }
@@ -74,7 +83,7 @@ table code "Changed upstream files"
 table test "Changed upstream test files (not enforced)"
 awk '$1 == "newcode" { n++; lines += $3 } END { printf "Fork-only non-test Go files: %d, %d lines\n", n, lines }' "$tmp/files"
 
-awk '$1 == "code" { print $2, $3, $4, $5 }' "$tmp/files" | sort -k4,4 >"$tmp/current"
+awk 'sub(/^code /, "")' "$tmp/files" | sort -k4 >"$tmp/current"
 
 case $mode in
 update)
@@ -89,12 +98,14 @@ check)
 	tr -d '\r' <"$baseline" >"$tmp/baseline"
 	echo
 	awk '
-		FILENAME == ARGV[1] { if (!/^#/) { hunks[$4] = $1; deleted[$4] = $3 }; next }
-		{ seen[$4] = 1 }
-		!($4 in hunks) { printf "FAIL %s: changed upstream file is not in the baseline (%d hunks, %d deleted lines)\n", $4, $1, $3; failed = 1; next }
-		$1 > hunks[$4] { printf "FAIL %s: %d hunks, baseline %d\n", $4, $1, hunks[$4]; failed = 1 }
-		$3 > deleted[$4] { printf "FAIL %s: %d deleted lines, baseline %d\n", $4, $3, deleted[$4]; failed = 1 }
-		$1 < hunks[$4] || $3 < deleted[$4] { lower = 1 }
+		/^#/ { next }
+		{ path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", path) }
+		FILENAME == ARGV[1] { hunks[path] = $1; deleted[path] = $3; next }
+		{ seen[path] = 1 }
+		!(path in hunks) { printf "FAIL %s: changed upstream file is not in the baseline (%d hunks, %d deleted lines)\n", path, $1, $3; failed = 1; next }
+		$1 > hunks[path] { printf "FAIL %s: %d hunks, baseline %d\n", path, $1, hunks[path]; failed = 1 }
+		$3 > deleted[path] { printf "FAIL %s: %d deleted lines, baseline %d\n", path, $3, deleted[path]; failed = 1 }
+		$1 < hunks[path] || $3 < deleted[path] { lower = 1 }
 		END {
 			for (f in hunks) if (!(f in seen)) lower = 1
 			if (failed) exit 1
