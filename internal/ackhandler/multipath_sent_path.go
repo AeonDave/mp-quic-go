@@ -259,7 +259,6 @@ func (r *sentPath) abandon() {
 			}
 		}
 	}
-	r.persistentCongestion.dropAppData()
 	r.appDataPackets.lossTime = 0
 	r.numProbesToSend = 0
 	r.ptoCount = 0

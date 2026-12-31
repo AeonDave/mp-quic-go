@@ -167,21 +167,6 @@ func (d *persistentCongestionDetector) dropPackets(encLevel protocol.EncryptionL
 	d.probed = slices.DeleteFunc(d.probed, func(p sentPacketTime) bool { return p.encLevel == encLevel })
 }
 
-// dropAppData forgets the probed application data packets.
-// Path 0 can be abandoned before the handshake is confirmed: Initial and Handshake packets are kept.
-func (d *persistentCongestionDetector) dropAppData() {
-	d.probed = slices.DeleteFunc(d.probed, func(p sentPacketTime) bool {
-		return p.encLevel.PacketNumberSpace() == protocol.PacketNumberSpaceAppData
-	})
-}
-
-// resetForRetry forgets all packets.
-func (d *persistentCongestionDetector) resetForRetry() {
-	d.acked, d.lost, d.probed = d.acked[:0], d.lost[:0], d.probed[:0]
-}
-
 // migrated is called when the path migrated: the RTT estimate was reset.
-func (d *persistentCongestionDetector) migrated() {
-	d.dropAppData()
-	d.firstRTTSampleTime = 0
-}
+// Packets sent before the migration were sent before the next RTT sample, so they don't count anymore.
+func (d *persistentCongestionDetector) migrated() { d.firstRTTSampleTime = 0 }

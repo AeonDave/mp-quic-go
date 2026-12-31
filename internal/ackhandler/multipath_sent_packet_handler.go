@@ -525,7 +525,8 @@ func (m *multipathSentPacketHandler) DropPackets(encLevel protocol.EncryptionLev
 // ResetForRetry is called when the client receives a Retry packet.
 // IETF Multipath QUIC is only used once the handshake completes, so all packets were sent on path 0.
 func (m *multipathSentPacketHandler) ResetForRetry(now monotime.Time) {
-	m.path0.persistentCongestion.resetForRetry()
+	// The persistentCongestionDetector doesn't need to forget the packets sent before the Retry:
+	// none of them was acknowledged, so they were sent before the first RTT sample.
 	m.path0.ResetForRetry(now)
 }
 

@@ -99,14 +99,6 @@ func TestPersistentCongestionDetectorProbedPackets(t *testing.T) {
 	// 0-RTT is rejected
 	d.dropPackets(protocol.Encryption0RTT)
 	require.Equal(t, []sentPacketTime{p1, p5}, d.probed)
-	d.dropAppData()
-	require.Equal(t, []sentPacketTime{p1}, d.probed)
-
-	d.firstRTTSampleTime = now
-	d.resetForRetry()
-	require.Empty(t, d.probed)
-	require.Empty(t, d.acked)
-	require.Equal(t, now, d.firstRTTSampleTime)
 }
 
 func TestPersistentCongestionDetectorLostPackets(t *testing.T) {
