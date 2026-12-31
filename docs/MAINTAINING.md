@@ -446,6 +446,7 @@ go fix -diff -slicesbackward=false ./internal/ackhandler
 .github/workflows/go-generate.sh
 go tool gcassert ./...
 scripts/footprint.sh --check
+scripts/test.sh
 ```
 
 `TestFrameParserAllocs` is skipped under the race detector, since the race instrumentation allocates.

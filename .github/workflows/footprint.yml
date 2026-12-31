@@ -22,3 +22,8 @@ jobs:
         with:
           fetch-depth: 0 # the base commit is in the history
       - run: scripts/footprint.sh --check
+      - uses: actions/setup-go@v7 # for gofmt
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - run: scripts/test.sh
