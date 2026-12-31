@@ -404,7 +404,9 @@ this repository (which has its own), and never pushes. `git merge --abort` undoe
 For a release, check that the commit in `scripts/upstream-commit` is the one that
 `git ls-remote upstream 'refs/tags/vX.Y.Z^{}'` prints. Then:
 
-1. Resolve the conflicts. Files that this module removed (see [Files](#files)) stay removed when quic-go changes them,
+1. Resolve the conflicts. Read the messages of git that the script prints as well: some conflicts leave no unmerged
+   file, for example when quic-go splits a directory to which this module added files, and `git commit` doesn't stop
+   for them. Files that this module removed (see [Files](#files)) stay removed when quic-go changes them,
    and files that quic-go deleted are deleted unless this module's changes to them are still needed. For code:
    - Keep the multipath behavior, and adapt it to the upstream changes. Upstream changes that don't conflict can
      still break the multipath code, so read the quic-go release notes and the diff of the core files

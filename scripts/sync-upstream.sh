@@ -130,7 +130,9 @@ main() {
 	fi
 
 	# The conflicted files, as "<mode> <object> <stage><TAB><path>", end at the first empty line.
+	# The messages of git follow. The ones about merged files and conflicts inside a file only repeat the list.
 	awk 'NR > 1 { if ($0 == "") exit; print }' "$tmp/merge" >"$tmp/stages"
+	awk 'messages && !/^Auto-merging / && !/: Merge conflict in /; $0 == "" { messages = 1 }' "$tmp/merge" >"$tmp/messages"
 	cut -f2 "$tmp/stages" | sort -u >"$tmp/conflicts"
 
 	git read-tree -m -u HEAD "$tree"
@@ -154,8 +156,12 @@ main() {
 	if [ -s "$tmp/conflicts" ]; then
 		echo "Conflicted files:"
 		sed 's/^/  /' "$tmp/conflicts"
-	else
+	fi
+	if [ "$status" -eq 0 ]; then
 		echo "No conflicts."
+	elif [ -s "$tmp/messages" ]; then
+		echo "Messages of git. \"git commit\" doesn't stop for a conflict that is only listed here:"
+		sed 's/^/  /' "$tmp/messages"
 	fi
 	cat <<EOF
 
