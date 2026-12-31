@@ -62,13 +62,13 @@ rewrite() (
 	cd "$dir"
 	w() { g --git-dir="$gitdir" --work-tree=. "$@"; }
 	paths=('*.go' go.mod .golangci.yml ':(exclude)integrationtests/upstream')
-	w grep -l -I -F "$upstream_module" -- "${paths[@]}" >"$dir.files" || [ $? -eq 1 ]
-	xargs -r perl -pi -e 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/AeonDave/mp-quic-go}g' <"$dir.files"
+	w grep -z -l -I -F "$upstream_module" -- "${paths[@]}" >"$dir.files" || [ $? -eq 1 ]
+	xargs -0 -r perl -pi -e 's{(?<!://)github\.com/quic-go/quic-go(?![\w-])}{github.com/AeonDave/mp-quic-go}g' <"$dir.files"
 	# The name of the root package (quic) differs from the last element of the new import path.
-	w grep -l -E "^[[:space:]]*(import[[:space:]]+)?\"$fork_module\"\r?$" -- '*.go' >"$dir.root" || [ $? -eq 1 ]
-	xargs -r perl -pi -e 's{^(\s*(?:import\s+)?)"github\.com/AeonDave/mp-quic-go"(\r?)$}{$1quic "github.com/AeonDave/mp-quic-go"$2}' <"$dir.root"
+	w grep -z -l -E "^[[:space:]]*(import[[:space:]]+)?\"$fork_module\"\r?$" -- '*.go' >"$dir.root" || [ $? -eq 1 ]
+	xargs -0 -r perl -pi -e 's{^(\s*(?:import\s+)?)"github\.com/AeonDave/mp-quic-go"(\r?)$}{$1quic "github.com/AeonDave/mp-quic-go"$2}' <"$dir.root"
 	# The new import paths sort differently.
-	{ grep '\.go$' "$dir.files" || [ $? -eq 1 ]; } | xargs -r gofmt -w
+	perl -0 -ne 'print if /\.go\0$/' "$dir.files" | xargs -0 -r gofmt -w
 	w add -u
 	w write-tree
 )
