@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/handshake"
 	"github.com/AeonDave/mp-quic-go/internal/mocks"
+	mockackhandler "github.com/AeonDave/mp-quic-go/internal/mocks/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
@@ -2188,4 +2190,201 @@ func dialLocalhost(t *testing.T, clientConf, serverConf *Config) (client, server
 	require.NoError(t, err)
 	t.Cleanup(func() { server.CloseWithError(0, "") })
 	return client, server
+}
+
+// With IETF Multipath QUIC, every datagram counts once for the connection statistics.
+func TestMultipathReceivedBytesCountedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
+		c := tc.conn.Conn
+		received := func() uint64 { return c.connStats.BytesReceived.Load() }
+		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
+		addr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
+
+		// path 0
+		before := received()
+		_, err := tc.receivePacket(t, 0, tc.remoteAddr, udp.PacketInfo{}, 100, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, before+100, received())
+
+		// a packet that opens a new path
+		pathConn := newMockPathConn(tc.mockCtrl, addr, udp.Capabilities{})
+		tc.sendConn.EXPECT().newPathConn(addr, udp.PacketInfo{}).Return(pathConn)
+		before = received()
+		_, err = tc.receivePacket(t, 1, addr, udp.PacketInfo{}, 200, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, before+200, received())
+
+		// a packet for an unknown connection ID
+		before = received()
+		p := getShortHeaderPacket(t, addr, protocol.ParseConnectionID(make([]byte, c.srcConnIDLen)), 0, make([]byte, 50))
+		size := uint64(p.Size())
+		_, err = c.handleOnePacket(p, 0, activePathID)
+		require.NoError(t, err)
+		require.Equal(t, before+size, received())
+
+		// a packet that is too short for a connection ID
+		before = received()
+		p = getShortHeaderPacket(t, tc.remoteAddr, protocol.ConnectionID{}, 0, nil)
+		p.data = p.data[:1]
+		_, err = c.handleOnePacket(p, 0, activePathID)
+		require.NoError(t, err)
+		require.Equal(t, before+1, received())
+
+		// The bytes of a coalesced packet were counted when the first packet of the datagram was handled.
+		before = received()
+		p = getShortHeaderPacket(t, tc.remoteAddr, tc.connIDForPath(t, 0), 0, make([]byte, 50))
+		tc.unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(10), protocol.PacketNumberLen2, protocol.KeyPhaseZero, []byte{0x1}, nil)
+		processed, err := c.handleShortHeaderPacket(p, true, 0, activePathID)
+		require.NoError(t, err)
+		require.True(t, processed)
+		require.Equal(t, before, received())
+	})
+}
+
+// The packet numbers of the other paths don't affect RFC 9000 connection migration, which only applies to path 0.
+func TestMultipathLargestReceivedPacketNumber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
+		c := tc.conn.Conn
+		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
+		addr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 5678}
+		tc.sendConn.EXPECT().newPathConn(addr, udp.PacketInfo{}).Return(newMockPathConn(tc.mockCtrl, addr, udp.Capabilities{}))
+		tc.nextPN = map[protocol.PathID]protocol.PacketNumber{0: 5, 1: 100}
+		_, err := tc.receivePacket(t, 0, tc.remoteAddr, udp.PacketInfo{}, 100, &wire.PingFrame{})
+		require.NoError(t, err)
+		_, err = tc.receivePacket(t, 1, addr, udp.PacketInfo{}, 100, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, protocol.PacketNumber(5), c.largestRcvdAppData)
+		require.Equal(t, protocol.PacketNumber(5), c.mp.paths[0].largestRcvdPN)
+		require.Equal(t, protocol.PacketNumber(100), c.mp.paths[1].largestRcvdPN)
+	})
+}
+
+// Registering a 1-RTT packet does the same with and without IETF Multipath QUIC, except that the connection ID used on
+// the packet's path is changed from time to time, and that packets are passed to the path failure detector.
+func TestConnectionRegisterSentShortHeaderPacket(t *testing.T) {
+	ping := []ackhandler.Frame{{Frame: &wire.PingFrame{}, Handler: emptyHandler{}}}
+	stream := []ackhandler.StreamFrame{{Frame: &wire.StreamFrame{Data: []byte("foobar")}}}
+	for _, tc := range []struct {
+		name      string
+		packet    shortHeaderPacket
+		coalesced bool
+		// is the packet the first ack-eliciting packet sent after idle?
+		firstAckEliciting bool
+		usesConnID        bool
+		detectFailure     bool
+	}{
+		{name: "PING", packet: shortHeaderPacket{Frames: ping}, firstAckEliciting: true, usesConnID: true, detectFailure: true},
+		{name: "STREAM", packet: shortHeaderPacket{StreamFrames: stream}, firstAckEliciting: true, usesConnID: true, detectFailure: true},
+		{name: "not ack-eliciting", usesConnID: true},
+		{name: "MTU probe", packet: shortHeaderPacket{Frames: ping, IsPathMTUProbePacket: true}, firstAckEliciting: true, usesConnID: true},
+		{name: "path probe", packet: shortHeaderPacket{Frames: ping, IsPathProbePacket: true}},
+		{name: "coalesced, PING", packet: shortHeaderPacket{Frames: ping}, coalesced: true, firstAckEliciting: true, usesConnID: true},
+		// as in quic-go, only the control frames are considered
+		{name: "coalesced, STREAM", packet: shortHeaderPacket{StreamFrames: stream}, coalesced: true, usesConnID: true},
+	} {
+		for _, multipath := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, multipath: %t", tc.name, multipath), func(t *testing.T) {
+				var conn *testConnection
+				var pathID protocol.PathID
+				if multipath {
+					pathID = 1
+					conn = newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 3, 3, true)
+					require.NoError(t, conn.conn.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
+					conn.conn.mp.addPath(1, conn.sendConn).state = mpPathActive
+				} else {
+					conn = newServerTestConnection(t, nil, nil, false)
+				}
+				c := conn.conn.Conn
+				sph := mockackhandler.NewMockMultipathSentPacketHandler(gomock.NewController(t))
+				c.sentPacketHandler = sph
+				c.firstAckElicitingPacketAfterIdleSentTime = 0
+				pathConnIDs, ok := c.peerConnIDs.get(pathID)
+				require.True(t, ok)
+				pathSent, path0Sent := pathConnIDs.packetsSinceLastChange, c.connIDManager.packetsSinceLastChange
+
+				p := tc.packet
+				p.PathID = uint64(pathID)
+				p.PacketNumber = 5
+				p.Length = 100
+				now := monotime.Now()
+				if multipath {
+					sph.EXPECT().SentPacketForPath(now, p.PacketNumber, protocol.InvalidPacketNumber, p.StreamFrames, p.Frames, protocol.Encryption1RTT, protocol.ECT0, p.Length, p.IsPathMTUProbePacket, p.IsPathProbePacket, pathID)
+				} else {
+					sph.EXPECT().SentPacketForPath(now, p.PacketNumber, protocol.InvalidPacketNumber, p.StreamFrames, p.Frames, protocol.Encryption1RTT, protocol.ECT0, p.Length, p.IsPathMTUProbePacket, p.IsPathProbePacket, protocol.PathID(0))
+				}
+				if tc.coalesced {
+					conn.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), protocol.ECT0)
+					require.NoError(t, c.sendPackedCoalescedPacket(&coalescedPacket{buffer: getTestPacketBuffer(100), shortHdrPacket: &p}, protocol.ECT0, now))
+				} else {
+					c.registerPackedShortHeaderPacket(p, protocol.ECT0, now)
+				}
+
+				require.Equal(t, tc.firstAckEliciting, !c.firstAckElicitingPacketAfterIdleSentTime.IsZero())
+				if tc.usesConnID {
+					pathSent++
+					if !multipath {
+						path0Sent++
+					}
+				}
+				require.Equal(t, pathSent, pathConnIDs.packetsSinceLastChange)
+				require.Equal(t, path0Sent, c.connIDManager.packetsSinceLastChange)
+				if multipath {
+					require.Equal(t, tc.detectFailure, !c.mp.failures.deadline(pathID).IsZero())
+				}
+			})
+		}
+	}
+
+	// Long header packets belong to path 0.
+	t.Run("long header packet", func(t *testing.T) {
+		conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 3, 3, true)
+		c := conn.conn.Conn
+		sent := c.connIDManager.packetsSinceLastChange
+		conn.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), protocol.ECNNon)
+		require.NoError(t, c.sendPackedCoalescedPacket(&coalescedPacket{buffer: getTestPacketBuffer(100)}, protocol.ECNNon, monotime.Now()))
+		require.Equal(t, sent+1, c.connIDManager.packetsSinceLastChange)
+	})
+}
+
+// The CONNECTION_CLOSE sent on a path is limited to the maximum packet size of that path.
+func TestMultipathConnectionClosePacketSize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code qerr.TransportErrorCode // for errors sent as a QUIC transport error
+	}{
+		{name: "transport error", err: &qerr.TransportError{ErrorCode: qerr.FlowControlError}, code: qerr.FlowControlError},
+		{name: "application error", err: &qerr.ApplicationError{ErrorCode: 42}},
+		{name: "unspecified error", err: errors.New("test"), code: qerr.InternalError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 3, 3, true, connectionOptHandshakeConfirmed())
+			c := conn.conn.Conn
+			pathConn := newMockPathConn(gomock.NewController(t), conn.remoteAddr, udp.Capabilities{})
+			path := c.mp.addPath(1, pathConn)
+			path.state = mpPathActive
+			c.mp.lastRcvdPathID = 1
+			c.sentPacketHandler.AddPath(1, true)
+			require.NotEqual(t, c.maxPacketSize(), c.pathMaxPacketSize(path))
+
+			buf := getTestPacketBuffer(10)
+			packet := &coalescedPacket{buffer: buf, shortHdrPacket: &shortHeaderPacket{PathID: 1}}
+			if tc.code != 0 {
+				conn.packer.EXPECT().PackConnectionCloseForPath(protocol.PathID(1), gomock.Any(), c.pathMaxPacketSize(path), protocol.Version1).DoAndReturn(
+					func(_ protocol.PathID, e *qerr.TransportError, _ protocol.ByteCount, _ protocol.Version) (*coalescedPacket, error) {
+						require.Equal(t, tc.code, e.ErrorCode)
+						return packet, nil
+					},
+				)
+			} else {
+				conn.packer.EXPECT().PackApplicationCloseForPath(protocol.PathID(1), tc.err, c.pathMaxPacketSize(path), protocol.Version1).Return(packet, nil)
+			}
+			pathConn.EXPECT().Write(buf.Data, uint16(0), gomock.Any())
+			data, err := c.sendConnectionClose(tc.err)
+			require.NoError(t, err)
+			require.Equal(t, buf.Data, data)
+		})
+	}
 }
