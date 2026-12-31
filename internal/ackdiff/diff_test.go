@@ -45,6 +45,11 @@ type key struct {
 	lvl  protocol.EncryptionLevel
 }
 
+// packetName identifies a packet: all packet number spaces of a path share its packet numbers.
+func packetName(id protocol.PathID, pn protocol.PacketNumber) string {
+	return fmt.Sprintf("path %d packet %d", id, pn)
+}
+
 // rec records what one handler reports.
 type rec struct {
 	ev, ql, obs []string
@@ -118,6 +123,8 @@ type generator struct {
 // stats counts what the runs of one combination covered.
 type stats struct {
 	runs, fails, minWindow, skips, skippedAcked, abandoned, retries, ecnCapable int
+
+	zeroRTTAccepted, zeroRTTRejected int
 }
 
 func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handshake bool, st *stats) {
@@ -240,8 +247,8 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		// Invariant of the new handler on its own: ack-eliciting packets in flight arm the loss detection timer,
 		// unless their path is abandoned or blocked by the anti-amplification limit.
 		for s, k := range b.outstanding {
-			// The PTO of 1-RTT packets is only armed once the handshake is confirmed (section 6.2.1 of RFC 9002).
-			if k.lvl == protocol.Encryption1RTT && !confirmed {
+			// The PTO of application data packets is only armed once the handshake is confirmed (section 6.2.1 of RFC 9002).
+			if k.lvl.PacketNumberSpace() == protocol.PacketNumberSpaceAppData && !confirmed {
 				continue
 			}
 			if abandoned[k.path] || n.AmplificationBudgetForPath(k.path) == 0 {
@@ -298,7 +305,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		// Only application data packet numbers are skipped.
 		require.Equal(t, advance(id, sp == protocol.PacketNumberSpaceAppData), p1)
 
-		s := fmt.Sprint(id, lvl, p1)
+		s := packetName(id, p1)
 		var f1 []oldh.Frame
 		var f2 []newh.Frame
 		var sf1 []oldh.StreamFrame
@@ -330,7 +337,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		la := protocol.InvalidPacketNumber
 		var a1 []oldh.PathAck
 		var a2 []newh.PathAck
-		if r.IntN(3) == 0 {
+		if r.IntN(3) == 0 && lvl != protocol.Encryption0RTT { // 0-RTT packets can't contain ACK frames
 			if multipath && lvl == protocol.Encryption1RTT {
 				for range 1 + r.IntN(2) {
 					q := paths[r.IntN(len(paths))]
@@ -379,7 +386,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			sel = sel[len(sel)/2:]
 		}
 		if os.Getenv("SPURIOUS") == "" {
-			sel = slices.DeleteFunc(sel, func(pn protocol.PacketNumber) bool { return lost[fmt.Sprint(k.path, k.lvl, pn)] })
+			sel = slices.DeleteFunc(sel, func(pn protocol.PacketNumber) bool { return lost[packetName(k.path, pn)] })
 			if len(sel) == 0 {
 				return false
 			}
@@ -484,8 +491,32 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 	if handshake && pers == protocol.PerspectiveClient && r.IntN(4) == 0 {
 		retryAt = 1 + r.IntN(20)
 	}
+	// A client that resumes a session sends 0-RTT instead of 1-RTT packets, until it learns if the server accepts them.
+	zeroRTT := handshake && pers == protocol.PerspectiveClient && extra.IntN(2) == 0
+	zeroRTTDecidedAt := 1 + extra.IntN(100)
+	if zeroRTT {
+		send(0, protocol.EncryptionInitial, true, false, false)
+		for range 1 + extra.IntN(10) {
+			send(0, protocol.Encryption0RTT, true, false, false)
+		}
+		cmp("0-RTT")
+	}
 	var acked bool
 	for i := range steps {
+		if zeroRTT && i == zeroRTTDecidedAt {
+			zeroRTT = false
+			early, oneRTT := key{0, protocol.Encryption0RTT}, key{0, protocol.Encryption1RTT}
+			if extra.IntN(2) == 0 {
+				// The server acknowledges 0-RTT packets in 1-RTT packets.
+				sent[oneRTT] = append(sent[oneRTT], sent[early]...)
+				ackable[oneRTT] = append(ackable[oneRTT], ackable[early]...)
+				st.zeroRTTAccepted++
+			} else {
+				drop(protocol.Encryption0RTT)
+				st.zeroRTTRejected++
+				cmp("0-RTT rejected")
+			}
+		}
 		if r.IntN(3) > 0 {
 			now = now.Add(time.Duration(r.IntN(30)) * time.Millisecond)
 		} else if r.IntN(20) == 0 {
@@ -542,6 +573,8 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			} else if hs && r.IntN(3) > 0 {
 				lvl = protocol.EncryptionHandshake
 				id = 0
+			} else if zeroRTT {
+				lvl = protocol.Encryption0RTT
 			}
 			// no packets are sent on abandoned paths
 			if abandoned[id] {
@@ -555,7 +588,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			oneRTT := lvl == protocol.Encryption1RTT && !hs
 			probe := oneRTT && r.IntN(30) == 0
 			mtu := oneRTT && !probe && r.IntN(30) == 0
-			send(id, lvl, r.IntN(5) > 0, probe, mtu)
+			send(id, lvl, lvl == protocol.Encryption0RTT || r.IntN(5) > 0, probe, mtu)
 		case op < 85:
 			ks := []key{{id, protocol.Encryption1RTT}}
 			if initial {
@@ -635,10 +668,15 @@ func TestDiff(t *testing.T) {
 						}
 					}
 					t.Logf("limit=%q spurious=%q: %d of %d runs equal; path steps at the minimum window %d, with ECN marking %d; "+
-						"skipped packet numbers %d, ACKs of them %d; abandoned paths %d, retries %d",
+						"skipped packet numbers %d, ACKs of them %d; abandoned paths %d, retries %d; 0-RTT accepted %d, rejected %d",
 						os.Getenv("LIMIT"), os.Getenv("SPURIOUS"), st.runs-st.fails, st.runs,
-						st.minWindow, st.ecnCapable, st.skips, st.skippedAcked, st.abandoned, st.retries)
+						st.minWindow, st.ecnCapable, st.skips, st.skippedAcked, st.abandoned, st.retries,
+						st.zeroRTTAccepted, st.zeroRTTRejected)
 					require.NotZero(t, st.skips, "packet number skipping was not exercised")
+					if hs && pers == protocol.PerspectiveClient {
+						require.NotZero(t, st.zeroRTTAccepted, "accepted 0-RTT was not exercised")
+						require.NotZero(t, st.zeroRTTRejected, "rejected 0-RTT was not exercised")
+					}
 				})
 			}
 		}
