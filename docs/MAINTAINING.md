@@ -117,64 +117,65 @@ embeds `SentPacketHandler` and adds the methods of this module; its mock is gene
 `internal/mocks/mockgen_multipath.go`. The packer's `packetNumberManager` and `ackFrameSource` work the same way:
 each embeds one interface declared in `packet_packer_fork.go`.
 
-The state that quic-go keeps for the application data packet number space moved into a `pathRecovery`, which exists
-once per path. Path 0 is the inline field `appData` of the `sentPacketHandler`; other paths are in `paths` (with
-their IDs in ascending order in `pathIDs`). An upstream change to the following fields applies to `appData`, and,
-if it concerns 1-RTT packets, to the `pathRecovery` `r` of the path it is about:
+Loss recovery runs one instance of quic-go's `sentPacketHandler` per path, with quic-go's sent packet history and
+packet number generator. The `multipathSentPacketHandler` (`multipath_sent_packet_handler.go`) owns these instances
+and is what the connection uses, with and without IETF Multipath QUIC (`NewMultipathSentPacketHandler`). Path 0 also
+handles the Initial, Handshake and 0-RTT packets. The instances of all other paths have no Initial and Handshake packet
+number space (`initialPackets`, `handshakePackets` and `handshakePNs` are nil), and start with
+`peerCompletedAddressValidation` set. `ReceivedAck` passes an ACK to the path in the frame's `PathID` (0 for ACK
+frames).
 
-| quic-go (`sentPacketHandler`) | mp-quic-go |
+A change of quic-go to loss recovery is merged into `sent_packet_handler.go` and applies to every path. The file only
+differs from quic-go's in the field `hooks` and these calls, which do nothing if `hooks` is nil:
+
+| Call | Where | Used for |
+|---|---|---|
+| `hooks.packetNewlyAcked` | `detectAndRemoveAckedPackets`, after the `ignorePacketsBelow` callback | the callback for the PATH_ACK frames in the packet, and the persistent congestion detector, which must know the acknowledged packets before losses are detected |
+| `hooks.packetAcked` | `receivedAck`, first call in the loop over the acknowledged packets | the packet observer |
+| `hooks.packetLost` | `detectLostPathProbes`, before the frames are declared lost | the packet observer |
+| `hooks.packetLost` | `detectLostPackets`, after `hist.DeclareLost` | the packet observer and the persistent congestion detector |
+| `hooks.lossDetectionDone` | last statement of `detectLostPackets` | detecting persistent congestion, and the expired path probe packets of all paths |
+
+`packet.go` has the field `pathAcks` (the PATH_ACK frames in the packet), which `getPacket` resets.
+
+After merging a change of `sent_packet_handler.go`, check:
+
+- `multipath_sent_path.go`, which contains the code that depends on how the `sentPacketHandler` works internally
+  (`multipath_sent_packet_handler.go` only reads and sets some of its fields).
+  `abandon` and `declareOutstandingLost` declare packets lost, `packetDistance` computes the packet threshold like
+  `detectLostPackets`, and `newAdditionalSentPath` creates the state of a path that never had a handshake.
+- the rules for state that quic-go keeps once per connection, and that the paths share. The
+  `multipathSentPacketHandler` is responsible for them:
+
+| State | Rule |
 |---|---|
-| `appDataPackets` | `appData.space`, `r.space` |
-| `pns`, `hist` | `appData.pns`, `appData.hist` (shared by Initial, Handshake and path 0, as in quic-go); `r.pns`, `r.hist` for the other paths, which only contain 1-RTT packets |
-| `handshakePNs` | `h.handshakePNs`: it only affects the packet threshold of path 0 |
-| `lostPackets` | `appData.lostPackets`, `r.lostPackets` |
-| `packetThresholdDisabled`, `timeThresholdEighths`, `minPNToRelaxReordering` | `appData.packetThresholdDisabled`, ..., `r.packetThresholdDisabled`, ... (reset by `resetReordering` when the path migrates) |
-| `congestion` | `appData.congestion`, `r.congestion` |
-| `ecnTracker` | `appData.ecnTracker`, `r.ecnTracker` (nil without ECN) |
-| `ptoCount`, `ptoMode`, `numProbesToSend` | `appData.ptoCount`, ... (also used for Initial and Handshake), `r.ptoCount`, ... |
-| `rttStats` | `h.rttStats`, which is `appData.rttStats`; `r.rttStats` |
-| `largestAckedTime` | `h.largestAckedTime` for Initial, Handshake and path 0; `r.largestAckedTime` for other paths |
-| `bytesInFlight` | `h.bytesInFlight` is the total of all paths. Congestion controllers get `r.bytesInFlight` (for path 0, this includes Initial and Handshake packets) |
-| `bytesSent`, `bytesReceived` | the anti-amplification limit of the handshake; `r.bytesSent` and `r.bytesReceived` for the other paths of a server |
+| `handshakeConfirmed` | set on path 0 by `DropPackets`, and copied to all paths then, and to every path created later |
+| `peerCompletedAddressValidation` | belongs to path 0. On a client, a 1-RTT ACK for any path sets it |
+| `peerAddressValidated`, `bytesReceived`, `bytesSent` | the anti-amplification limit applies per path. On path 0, it is the limit of the handshake |
+| `alarm` | every path has its own. `updateAlarm` recomputes all of them and selects the earliest; `OnLossDetectionTimeout` handles the path it belongs to |
+| max_ack_delay in `rttStats` | copied from path 0 when a path is created |
+| `connStats` | shared. `CongestionWindow` is written by every path; `reportCongestionWindow` restores the window of the primary path (`SetPrimaryPath`) afterwards |
+| `ackFrequency` | of path 0, with the smallest threshold of all paths |
+| `qlogger` | the `pathRecorder` adds the path ID to `packet_lost` events, and drops the events of other paths that don't name a path. Timer events are logged by `updateAlarm` |
 
-Functions that work on one packet number space take the path:
+If quic-go adds a field that is not about a single packet number space, decide which of these rules it needs. The
+history of path 0 also contains the Initial and Handshake packets: code for the packets of a path uses
+`appDataHistory`.
 
-| quic-go | mp-quic-go |
-|---|---|
-| `getPacketNumberSpace(space)` | `getPacketNumberSpace(space, pathID)` |
-| `detectLostPackets(now, encLevel)` | `detectLostPackets(now, encLevel, pathID)` |
-| `detectAndRemoveAckedPackets(ack, encLevel)` | `detectAndRemoveAckedPackets(ack, encLevel, pnSpace)` |
-| `detectSpuriousLosses(ack, ackTime)` | `detectSpuriousLosses(ack, ackTime, r)` |
-| `getLossTimeAndSpace()` | `getLossTimeAndSpace(r)`, which also returns the path ID |
-| `getPTOTimeAndSpace(now)` | `getPTOTimeAndSpace(now, r)`, which also returns the path ID |
-| `SentPacket(...)` | `SentPacketForPath(..., pathID, pathAcks...)`: the path, and the PATH_ACK frames contained in the packet |
-| `PeekPacketNumber(space)`, `PopPacketNumber(space)` | `PeekPacketNumberForPath(pathID, space)`, `PopPacketNumberForPath(pathID, space)` |
-| `IsPotentiallyDuplicate(pn, space)` | `IsPotentiallyDuplicateForPath(pathID, pn)` |
+Methods of the `multipathSentPacketHandler` that quic-go doesn't have:
 
-`ReceivedAck` has the signature of quic-go: the acknowledged path is the frame's `PathID` (0 for ACK frames).
-Long header packets and single-path connections use path 0.
-
-The history of path 0 also contains the Initial and Handshake packets. Code that handles the packets of a path must
-skip them (`appDataPackets`). `DropPackets` uses `DeclareLost` to remove them from the history, since removing them
-like acknowledged packets would affect the detection of persistent congestion (see below).
-
-Additions that only run with IETF Multipath QUIC (`h.multipath`, set by `EnableMultipath`):
-
-- the loss detection timer and send mode of all paths (`multipathLossDetectionTime`, `pathLossDetectionTime`,
-  `multipathSendMode`, `pathSendMode`). `lossDetectionTime` and the rest of `SendMode` are quic-go's code for
-  single-path connections, with the field mapping above.
 - the methods for paths: `AddPath`, `AbandonPath`, `RemovePath`, `SetPathAddressValidated`, the `...ForPath`
   variants of existing methods, `NextProbePath`, `MaxPTO`, `AmplificationBudgetForPath`, `OutstandingPackets`,
-  `DeclareOutstandingLost`, `PathCongestionState`, `GetPathRTTStats` and `ECNModeForPath`.
-- the congestion window of the primary path (`SetPrimaryPath`, `publishCongestionWindow`), which
-  `Conn.ConnectionStats` returns. `ConnectionStats.CongestionWindow` of quic-go is written for all paths.
+  `DeclareOutstandingLost`, `PathCongestionState`, `GetPathRTTStats`, `CanSendPathProbe` and `ECNModeForPath`.
+  `SentPacketForPath` also takes the PATH_ACK frames contained in the packet.
+- the congestion window of the primary path (`SetPrimaryPath`), which `Conn.ConnectionStats` returns.
 - the packet observer (`PacketObserver`, `PacketEvent`) and the congestion control factory, used by the multipath
-  controllers and the OLIA congestion controller.
+  controllers and the OLIA congestion controller. Without IETF Multipath QUIC, the calls go to path 0.
 
 Other files:
 
-- `packet.go`: `PathID`, the PATH_ACK frames contained in a packet (`AckPathID`, `extraAcks`), `PathAck`,
-  `PacketEvent` and `PacketObserver`.
+- `multipath_packet.go`: `PathAck`, `PacketEvent` and `PacketObserver`.
+- `persistent_congestion.go`: see [below](#persistent-congestion).
 - `received_packet_handler.go`: `appDataPackets` is path 0, `paths` and `pathIDs` hold the trackers of the other
   paths, `closedPaths` the removed paths. `ReceivedPacket`, `GetAckFrame`, `IsPotentiallyDuplicate` and
   `HandleImmediateAckFrame` pass 1-RTT packets to their `ForPath` variant with path 0.
@@ -190,13 +191,15 @@ Other files:
   migrated, once the old network path drained.
 - `ack_eliciting.go`: PATH_ACK frames are not ack-eliciting, and frames that implement `AckEliciting() bool` (the raw
   frames of `Conn.QueueRawFrame`) decide themselves.
-- The other files (`received_packet_history.go`, `lost_packet_tracker.go`, `packet_number_generator.go`, ...) are
-  those of quic-go, except for the changes for persistent congestion (see below).
+- The other files (`received_packet_history.go`, `sent_packet_history.go`, `lost_packet_tracker.go`,
+  `packet_number_generator.go`, ...) are those of quic-go.
 
 The tests of quic-go keep their calls. Where the packer now calls a `ForPath` method, the mock expectation names it,
 with path 0. Most tests added by this module are in
-`*_multipath_test.go`; the tests of the additions to `ack_eliciting.go`, and of the path probes in
-`MigratedPath`, are next to the tests of quic-go.
+`*_multipath_test.go`; the tests of the additions to `ack_eliciting.go` are next to the tests of quic-go.
+`sent_packet_handler_test.go` and `sent_packet_history_test.go` are those of quic-go. They use quic-go's
+`NewSentPacketHandler`, without the hooks; `multipath_single_path_test.go` tests the additions for connections with a
+single path.
 
 ### Connection migration
 
@@ -298,7 +301,7 @@ queued, and queued again when it is lost, by the type that owns its state. This 
 `Config.CongestionControl` (NewReno or Prague) applies to every path, unless `Config.MultipathCongestionControl`
 selects a coupled controller. The `ecnTracker` of a path only uses ECT(1) if the controller of the path is Prague. When
 a coupled controller replaces the controller of path 0 after the handshake, its `ecnTracker` is replaced as well
-(`replacePath0CongestionController`).
+(`replaceController`).
 
 ## Persistent congestion
 
@@ -307,17 +310,18 @@ Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY
 - `internal/congestion`: `SendAlgorithm.OnPersistentCongestion`, implemented by the `renoSender` (and by
   `OLIACongestionControl`). It resets quic-go's state for undoing window reductions after a spurious loss.
   `OnSpuriousLoss` doesn't do anything in `OLIACongestionControl`.
-- `sent_packet_history.go`: every packet records the largest acknowledged packet sent between the preceding packet
-  in the history and itself (`packet.precedingAcked`), maintained by `Remove`, `DeclareLost` and `SentPacket`.
-  `DeclareProbed` keeps a packet whose frames were retransmitted in a PTO probe packet in the history (`probed`),
-  where quic-go declared it lost.
-- `sent_packet_handler.go`: `pathRecovery.firstRTTSampleTime`, set in `ReceivedAck` and reset on migration;
-  `detectLostPackets` establishes persistent congestion (`updatePersistentCongestion`); `queueProbePacket` calls
-  `DeclareProbed`; `detectAndRemoveAckedPackets` removes acknowledged probed packets without processing them.
+- `internal/ackhandler/persistent_congestion.go`: the `persistentCongestionDetector` of a path. It keeps the packet
+  numbers acknowledged since the first packet in the history, the packets declared lost since the last detection, and
+  the packets whose frames were retransmitted in a PTO probe packet (`packetProbed`). quic-go removes the latter from
+  its history, but their loss can still establish persistent congestion.
+- `internal/ackhandler/multipath_sent_path.go`: `detectPersistentCongestion` runs after every loss detection
+  (`hooks.lossDetectionDone`). It declares probed packets lost with the thresholds of `detectLostPackets`, and takes
+  the time of the first RTT sample.
 
-When quic-go changes the sent packet history, check that the `precedingAcked` value still reaches the next packet
-whenever a packet leaves the history (acknowledged, declared lost or removed). If quic-go implements persistent
-congestion, replace this code with quic-go's, and keep the per-path state.
+An ACK for a packet that was already declared lost doesn't prevent persistent congestion.
+
+When quic-go changes the thresholds in `detectLostPackets`, change `detectPersistentCongestion` and
+`packetDistance` as well. If quic-go implements persistent congestion, use quic-go's code and remove the detector.
 
 ## Changes for standards compliance
 

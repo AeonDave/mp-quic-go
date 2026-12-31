@@ -29,8 +29,8 @@ Details:
 - Packets that probe a new path (PATH_CHALLENGE) are sent to another address. They are ignored: they neither count
   as lost packets nor as acknowledged packets.
 - When a PTO expires, quic-go retransmits the frames of the oldest outstanding packet in the probe packet, and removes
-  that packet from the bytes in flight. mp-quic-go keeps the packet in the sent packet history until it is
-  acknowledged or declared lost, so that it counts for persistent congestion. The frames are not declared lost again,
+  that packet from the bytes in flight. mp-quic-go keeps track of the packet until it is acknowledged or would be
+  declared lost, so that it counts for persistent congestion. The frames are not declared lost again,
   and the loss doesn't change the congestion window by itself.
 - The first RTT sample is the first RTT measurement after the handshake started, or after a migration reset the RTT
   estimate. An RTT estimate derived from a Retry packet is not an RTT sample.

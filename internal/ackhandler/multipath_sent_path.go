@@ -1,7 +1,7 @@
 package ackhandler
 
-// This file contains all code of the multipathSentPacketHandler that uses unexported fields and methods of
-// quic-go's sentPacketHandler. When quic-go changes them, this is the file to update.
+// This file contains the code of the multipathSentPacketHandler that depends on how quic-go's sentPacketHandler works
+// internally. When quic-go changes loss recovery, check this file.
 
 import (
 	"iter"
