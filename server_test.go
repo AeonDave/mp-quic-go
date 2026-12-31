@@ -14,6 +14,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
@@ -60,7 +61,7 @@ type serverOpts struct {
 
 func newTestServer(t *testing.T, serverOpts *serverOpts) *testServer {
 	t.Helper()
-	c, err := wrapConn(newUDPConnLocalhost(t))
+	c, err := udp.Wrap(newUDPConnLocalhost(t))
 	require.NoError(t, err)
 	verifySourceAddress := func(net.Addr) bool { return serverOpts.useRetry }
 	config := populateConfig(serverOpts.config)
@@ -327,7 +328,7 @@ func TestServerPacketDropping(t *testing.T) {
 			receivedPacket{
 				remoteAddr: conn.LocalAddr(),
 				data:       data,
-				buffer:     getPacketBuffer(),
+				buffer:     udp.GetPacketBuffer(),
 			},
 			0, // version negotiation packets don't have a version
 			qlog.PacketTypeVersionNegotiation,
@@ -607,6 +608,21 @@ func TestServerTokenValidation(t *testing.T) {
 		token, err := tg.NewToken(conn.LocalAddr(), 100*time.Millisecond, protocol.Version1)
 		require.NoError(t, err)
 		time.Sleep(3 * time.Millisecond) // make sure the token is expired
+		testServerTokenValidation(t, server, &eventRecorder, conn, token, false, false, true)
+	})
+
+	t.Run("non-retry token from a different QUIC version", func(t *testing.T) {
+		var eventRecorder events.Recorder
+		server := newTestServer(t, &serverOpts{
+			tokenGeneratorKey: tokenGeneratorKey,
+			useRetry:          true,
+			eventRecorder:     &eventRecorder,
+			maxTokenAge:       time.Hour,
+		})
+
+		conn := newUDPConnLocalhost(t)
+		token, err := tg.NewToken(conn.LocalAddr(), 100*time.Millisecond, protocol.Version2)
+		require.NoError(t, err)
 		testServerTokenValidation(t, server, &eventRecorder, conn, token, false, false, true)
 	})
 }

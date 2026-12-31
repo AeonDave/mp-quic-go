@@ -129,8 +129,8 @@ instead.
 
 - Each path migrates on its own (RFC 9000, section 9, applied per path). When the server receives a non-probing
   packet from a new 4-tuple on a path, it validates that 4-tuple with a connection ID of the same path, and then
-  moves the path to it. The congestion controller, RTT estimate, MTU discovery and ECN validation of that path start
-  again. The server validates the previous 4-tuple as well (RFC 9000, section 9.3.3).
+  moves the path to it. The congestion controller, RTT estimate and MTU discovery of that path start
+  again, and so does ECN validation once the packets sent to the old 4-tuple had time to arrive or get lost. The server validates the previous 4-tuple as well (RFC 9000, section 9.3.3).
 - The client doesn't migrate individual paths: it opens a new path and abandons the old one (section 5.1 of the
   draft). It discards packets on a path that come from another server address than the path's.
 - The exception is the server's preferred address (section 2.2 of the draft): the connection ID of the
@@ -248,7 +248,7 @@ address uses `preferred` until it migrates to it, and `original` for packets tha
   abandoning path 0; NAT rebinding of one path. `TestMultipathSinglePathInterop` checks that an endpoint with a
   multipath controller and one without use standard QUIC (transfer, key updates, connection migration, 0-RTT).
 - `integrationtests/upstream` (a separate module) runs endpoints with a multipath controller against upstream
-  quic-go v0.65.0 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
+  quic-go v0.66.0 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
 - `integrationtests/fips` transfers data over two paths with and without FIPS 140-3 mode.
 - `interop/multipath` runs against picoquic in Docker (build tag `picoquic`), in both roles, with and without
   multipath. Its [README](../interop/multipath/README.md) lists the results and the picoquic issues found.

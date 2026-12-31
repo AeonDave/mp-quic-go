@@ -1210,7 +1210,7 @@ func (c *MockSentPacketHandlerSentPacketCall) DoAndReturn(f func(monotime.Time, 
 }
 
 // SetCongestionControlFactory mocks base method.
-func (m *MockSentPacketHandler) SetCongestionControlFactory(arg0 func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos) {
+func (m *MockSentPacketHandler) SetCongestionControlFactory(arg0 func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetCongestionControlFactory", arg0)
 }
@@ -1234,13 +1234,13 @@ func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) Return() *MockSen
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) Do(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
+func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) Do(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) DoAndReturn(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
+func (c *MockSentPacketHandlerSetCongestionControlFactoryCall) DoAndReturn(f func(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm)) *MockSentPacketHandlerSetCongestionControlFactoryCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

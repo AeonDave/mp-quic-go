@@ -2,13 +2,14 @@ package handshake
 
 import (
 	"bytes"
-	"encoding/asn1"
+	"encoding/binary"
 	"fmt"
-	"math"
+	"io"
 	"net"
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/quicvarint"
 )
 
 const (
@@ -23,8 +24,11 @@ const MaxTokenAddrs = 4
 
 // A Token is derived from the client address and can be used to verify the ownership of this address.
 type Token struct {
-	IsRetryToken      bool
-	SentTime          time.Time
+	IsRetryToken bool
+	SentTime     time.Time
+	// The QUIC version of the connection that the token was issued on.
+	// Tokens are specific to a QUIC version (section 5 of RFC 9369).
+	Version           protocol.Version
 	encodedRemoteAddr []byte
 	// other addresses that the token is valid for, only used for tokens sent in NEW_TOKEN frames
 	encodedAdditionalAddrs [][]byte
@@ -33,9 +37,6 @@ type Token struct {
 	// only set for retry tokens
 	OriginalDestConnectionID protocol.ConnectionID
 	RetrySrcConnectionID     protocol.ConnectionID
-	// The QUIC version of the connection that the token was issued on.
-	// Tokens are specific to a QUIC version (section 5 of RFC 9369).
-	Version protocol.Version
 }
 
 // ValidateRemoteAddr validates the address, but does not check expiration.
@@ -53,36 +54,16 @@ func (t *Token) ValidateRemoteAddr(addr net.Addr) bool {
 	return false
 }
 
-// token is the struct that is used for ASN1 serialization and deserialization
-type token struct {
-	IsRetryToken             bool
-	RemoteAddr               []byte
-	Timestamp                int64
-	RTT                      int64 // in mus
-	OriginalDestConnectionID []byte
-	RetrySrcConnectionID     []byte
-	// Additional addresses that a token sent in a NEW_TOKEN frame is valid for.
-	// The field is omitted if there are no additional addresses,
-	// so that tokens valid for a single address are encoded as before this field was added.
-	AdditionalRemoteAddrs [][]byte `asn1:"optional,explicit,tag:0"`
-	// The QUIC version. The field is omitted for QUIC version 1,
-	// so that tokens for version 1 are encoded as before this field was added.
-	Version int64 `asn1:"optional,explicit,tag:1"`
-}
-
-func encodeTokenVersion(v protocol.Version) int64 {
-	if v == protocol.Version1 {
-		return 0
-	}
-	return int64(v)
-}
-
-func decodeTokenVersion(v int64) protocol.Version {
-	if v == 0 {
-		return protocol.Version1
-	}
-	return protocol.Version(v)
-}
+// The first byte of the token plaintext.
+// Use new values when changing the plaintext format.
+// The encoding of the first two types is the same as in quic-go.
+const (
+	tokenTypeRetry    byte = 1
+	tokenTypeNewToken byte = 2
+	// A token sent in a NEW_TOKEN frame that is valid for multiple addresses.
+	// It is encoded like tokenTypeNewToken, followed by the number of additional addresses and these addresses.
+	tokenTypeNewTokenMultipleAddrs byte = 3
+)
 
 // A TokenGenerator generates tokens
 type TokenGenerator struct {
@@ -102,18 +83,12 @@ func (g *TokenGenerator) NewRetryToken(
 	retrySrcConnID protocol.ConnectionID,
 	v protocol.Version,
 ) ([]byte, error) {
-	data, err := asn1.Marshal(token{
-		IsRetryToken:             true,
-		RemoteAddr:               encodeRemoteAddr(raddr),
-		OriginalDestConnectionID: origDestConnID.Bytes(),
-		RetrySrcConnectionID:     retrySrcConnID.Bytes(),
-		Timestamp:                time.Now().UnixNano(),
-		Version:                  encodeTokenVersion(v),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return g.tokenProtector.NewToken(data)
+	odcid := origDestConnID.Bytes()
+	rscid := retrySrcConnID.Bytes()
+	b := newTokenPlaintext(tokenTypeRetry, raddr, v, 2+len(odcid)+len(rscid))
+	b = appendLengthPrefixed(b, odcid)
+	b = appendLengthPrefixed(b, rscid)
+	return g.tokenProtector.NewToken(b)
 }
 
 // NewToken generates a new token to be sent in a NEW_TOKEN frame on a connection using the QUIC version v.
@@ -122,21 +97,20 @@ func (g *TokenGenerator) NewToken(raddr net.Addr, rtt time.Duration, v protocol.
 	if len(additionalAddrs) >= MaxTokenAddrs {
 		return nil, fmt.Errorf("too many addresses for a token: %d", len(additionalAddrs)+1)
 	}
-	var additional [][]byte
-	for _, addr := range additionalAddrs {
-		additional = append(additional, encodeRemoteAddr(addr))
+	typ := tokenTypeNewToken
+	if len(additionalAddrs) > 0 {
+		typ = tokenTypeNewTokenMultipleAddrs
 	}
-	data, err := asn1.Marshal(token{
-		RemoteAddr:            encodeRemoteAddr(raddr),
-		Timestamp:             time.Now().UnixNano(),
-		RTT:                   rtt.Microseconds(),
-		AdditionalRemoteAddrs: additional,
-		Version:               encodeTokenVersion(v),
-	})
-	if err != nil {
-		return nil, err
+	rttMicros := uint64(rtt.Microseconds())
+	b := newTokenPlaintext(typ, raddr, v, quicvarint.Len(rttMicros))
+	b = quicvarint.Append(b, rttMicros)
+	if len(additionalAddrs) > 0 {
+		b = quicvarint.Append(b, uint64(len(additionalAddrs)))
+		for _, addr := range additionalAddrs {
+			b = appendLengthPrefixed(b, encodeRemoteAddr(addr))
+		}
 	}
-	return g.tokenProtector.NewToken(data)
+	return g.tokenProtector.NewToken(b)
 }
 
 // DecodeToken decodes a token
@@ -150,32 +124,48 @@ func (g *TokenGenerator) DecodeToken(encrypted []byte) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &token{}
-	rest, err := asn1.Unmarshal(data, t)
+	if len(data) < tokenHeaderLen {
+		return nil, fmt.Errorf("token too short: %d", len(data))
+	}
+	typ := data[0]
+	if typ != tokenTypeRetry && typ != tokenTypeNewToken && typ != tokenTypeNewTokenMultipleAddrs {
+		return nil, fmt.Errorf("unknown token type: %d", typ)
+	}
+	token := &Token{
+		IsRetryToken: typ == tokenTypeRetry,
+		Version:      protocol.Version(binary.BigEndian.Uint32(data[1:5])),
+		SentTime:     time.Unix(0, int64(binary.BigEndian.Uint64(data[5:tokenHeaderLen]))),
+	}
+	addr, b, err := parseLengthPrefixed(data[tokenHeaderLen:])
 	if err != nil {
 		return nil, err
 	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("rest when unpacking token: %d", len(rest))
-	}
-	if t.Version < 0 || t.Version > math.MaxUint32 {
-		return nil, fmt.Errorf("invalid QUIC version in token: %d", t.Version)
-	}
-	token := &Token{
-		IsRetryToken:      t.IsRetryToken,
-		SentTime:          time.Unix(0, t.Timestamp),
-		encodedRemoteAddr: t.RemoteAddr,
-		Version:           decodeTokenVersion(t.Version),
-	}
-	if t.IsRetryToken {
-		token.OriginalDestConnectionID = protocol.ParseConnectionID(t.OriginalDestConnectionID)
-		token.RetrySrcConnectionID = protocol.ParseConnectionID(t.RetrySrcConnectionID)
-	} else {
-		token.RTT = time.Duration(t.RTT) * time.Microsecond
-		if len(t.AdditionalRemoteAddrs) >= MaxTokenAddrs {
-			return nil, fmt.Errorf("token valid for too many addresses: %d", len(t.AdditionalRemoteAddrs)+1)
+	token.encodedRemoteAddr = addr
+	if token.IsRetryToken {
+		token.OriginalDestConnectionID, b, err = parseTokenConnID(b)
+		if err != nil {
+			return nil, err
 		}
-		token.encodedAdditionalAddrs = t.AdditionalRemoteAddrs
+		token.RetrySrcConnectionID, b, err = parseTokenConnID(b)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		rtt, l, err := quicvarint.Parse(b)
+		if err != nil {
+			return nil, err
+		}
+		token.RTT = time.Duration(rtt) * time.Microsecond
+		b = b[l:]
+		if typ == tokenTypeNewTokenMultipleAddrs {
+			token.encodedAdditionalAddrs, b, err = parseAdditionalTokenAddrs(b)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(b) != 0 {
+		return nil, fmt.Errorf("rest when unpacking token: %d", len(b))
 	}
 	return token, nil
 }
@@ -183,6 +173,68 @@ func (g *TokenGenerator) DecodeToken(encrypted []byte) (*Token, error) {
 // SameTokenAddr says if a token valid for one of the addresses is also valid for the other one.
 func SameTokenAddr(a, b net.Addr) bool {
 	return bytes.Equal(encodeRemoteAddr(a), encodeRemoteAddr(b))
+}
+
+// tokenHeaderLen is the length of the type, version and timestamp.
+const tokenHeaderLen = 1 + 4 + 8
+
+// newTokenPlaintext allocates the plaintext with room for n more bytes,
+// and writes the token type, version, timestamp and remote address.
+func newTokenPlaintext(typ byte, raddr net.Addr, v protocol.Version, n int) []byte {
+	addr := encodeRemoteAddr(raddr)
+	b := make([]byte, 0, tokenHeaderLen+quicvarint.Len(uint64(len(addr)))+len(addr)+n)
+	b = append(b, typ)
+	b = binary.BigEndian.AppendUint32(b, uint32(v))
+	b = binary.BigEndian.AppendUint64(b, uint64(time.Now().UnixNano()))
+	return appendLengthPrefixed(b, addr)
+}
+
+func appendLengthPrefixed(b, data []byte) []byte {
+	b = quicvarint.Append(b, uint64(len(data)))
+	return append(b, data...)
+}
+
+func parseLengthPrefixed(b []byte) (data, rest []byte, _ error) {
+	l, n, err := quicvarint.Parse(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	b = b[n:]
+	if uint64(len(b)) < l {
+		return nil, nil, io.EOF
+	}
+	return b[:l], b[l:], nil
+}
+
+// parseAdditionalTokenAddrs parses the additional addresses of a token of type tokenTypeNewTokenMultipleAddrs.
+func parseAdditionalTokenAddrs(b []byte) (addrs [][]byte, rest []byte, _ error) {
+	n, l, err := quicvarint.Parse(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n >= MaxTokenAddrs {
+		return nil, nil, fmt.Errorf("token valid for too many addresses: %d", n+1)
+	}
+	b = b[l:]
+	addrs = make([][]byte, n)
+	for i := range addrs {
+		addrs[i], b, err = parseLengthPrefixed(b)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return addrs, b, nil
+}
+
+func parseTokenConnID(b []byte) (protocol.ConnectionID, []byte, error) {
+	data, rest, err := parseLengthPrefixed(b)
+	if err != nil {
+		return protocol.ConnectionID{}, nil, err
+	}
+	if len(data) > protocol.MaxConnIDLen {
+		return protocol.ConnectionID{}, nil, fmt.Errorf("invalid connection ID length: %d", len(data))
+	}
+	return protocol.ParseConnectionID(data), rest, nil
 }
 
 // encodeRemoteAddr encodes a remote address such that it can be saved in the token

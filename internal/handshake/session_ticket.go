@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
@@ -14,7 +14,8 @@ import (
 	"github.com/AeonDave/mp-quic-go/quicvarint"
 )
 
-const sessionTicketRevision = 7
+// Revision 6 is used by quic-go. Revision 7 is the previous format, which started with the revision.
+const sessionTicketRevision = 8
 
 // A SessionTicketID identifies a session ticket issued by a server.
 // It is used to accept 0-RTT only once per session ticket (see section 8.1 of RFC 8446).
@@ -38,8 +39,8 @@ func newSessionTicket(v protocol.Version, params *wire.TransportParameters, now 
 
 func (t *sessionTicket) Marshal() []byte {
 	b := make([]byte, 0, 256)
+	b = binary.BigEndian.AppendUint32(b, uint32(t.Version))
 	b = quicvarint.Append(b, sessionTicketRevision)
-	b = quicvarint.Append(b, uint64(t.Version))
 	b = append(b, t.ID[:]...)
 	b = quicvarint.Append(b, uint64(max(t.Issued.UnixMicro(), 0)))
 	return t.Parameters.MarshalForSessionTicket(b)
@@ -86,21 +87,21 @@ func findSessionStateExtraData(extras [][]byte) []byte {
 	return nil
 }
 
-// parseSessionTicketHeader parses the revision and the QUIC version of a session ticket.
+// parseSessionTicketHeader parses the QUIC version and the revision of a session ticket.
 // It returns the number of bytes consumed.
 func parseSessionTicketHeader(b []byte) (protocol.Version, int, error) {
-	rev, l, err := quicvarint.Parse(b)
+	if len(b) < 4 {
+		return 0, 0, errors.New("failed to read session ticket version")
+	}
+	v := protocol.Version(binary.BigEndian.Uint32(b))
+	rev, l, err := quicvarint.Parse(b[4:])
 	if err != nil {
 		return 0, 0, errors.New("failed to read session ticket revision")
 	}
 	if rev != sessionTicketRevision {
 		return 0, 0, fmt.Errorf("unknown session ticket revision: %d", rev)
 	}
-	v, l2, err := quicvarint.Parse(b[l:])
-	if err != nil || v > math.MaxUint32 {
-		return 0, 0, errors.New("failed to read the QUIC version of the session ticket")
-	}
-	return protocol.Version(v), l + l2, nil
+	return v, 4 + l, nil
 }
 
 // restrictSessionTicketsToVersion makes the server only resume sessions whose session ticket was issued on a

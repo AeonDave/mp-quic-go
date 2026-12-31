@@ -222,7 +222,6 @@ func (m *connIDGenerator) EnableMultipath(localMaxPathID, peerMaxPathID protocol
 	m.multipath = true
 	m.localMaxPathID = localMaxPathID
 	m.peerMaxPathID = peerMaxPathID
-	// If the peer already retired the initial connection ID, no replacement was issued for it.
 	if err := m.TopUpPath(0); err != nil {
 		return err
 	}
@@ -304,7 +303,6 @@ func (m *connIDGenerator) Retire(seq uint64, sentWithDestConnID protocol.Connect
 
 // RetireForPath handles a PATH_RETIRE_CONNECTION_ID frame.
 // Unless the path was abandoned, a new connection ID is issued for the path.
-// Without the multipath extension, the initial connection ID is not replaced.
 func (m *connIDGenerator) RetireForPath(id protocol.PathID, seq uint64, sentWithDestConnID protocol.ConnectionID, expiry monotime.Time) error {
 	p := m.path(id)
 	if p == nil || seq >= p.nextSeq {
@@ -336,12 +334,6 @@ func (m *connIDGenerator) RetireForPath(id protocol.PathID, seq uint64, sentWith
 	m.queueConnIDForRetiring(connID, expiry)
 
 	delete(p.active, seq)
-	// Don't issue a replacement for the initial connection ID.
-	// With the multipath extension, path 0 is treated like every other path:
-	// its connection IDs are replaced while it is open (see section 3.2.2 of draft-ietf-quic-multipath-21).
-	if id == 0 && seq == 0 && !m.multipath {
-		return nil
-	}
 	// Don't issue a replacement for an abandoned path,
 	// see section 4.5 of draft-ietf-quic-multipath-21.
 	if p.abandoned {

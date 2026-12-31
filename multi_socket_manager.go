@@ -8,23 +8,24 @@ import (
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 )
 
 // MultiSocketManager manages multiple UDP sockets for multipath and hot-plug scenarios.
-// It implements both net.PacketConn and rawConn, and can be used as Transport.Conn.
+// It implements both net.PacketConn and udp.Conn, and can be used as Transport.Conn.
 type MultiSocketManager struct {
 	mu sync.RWMutex
 
 	baseConn    net.PacketConn
-	baseRawConn rawConn
+	baseRawConn udp.Conn
 	createdBase bool
 
 	listenPort int
 
 	conns map[string]*managedSocket
 
-	recvPackets chan receivedPacket
+	recvPackets chan udp.Packet
 	readErrs    chan error
 
 	closeOnce sync.Once
@@ -40,7 +41,7 @@ type MultiSocketManager struct {
 
 type managedSocket struct {
 	conn      net.PacketConn
-	rawConn   rawConn
+	rawConn   udp.Conn
 	localIP   netip.Addr
 	localAddr *net.UDPAddr
 }
@@ -73,15 +74,15 @@ func NewMultiSocketManager(cfg MultiSocketManagerConfig) (*MultiSocketManager, e
 	base := cfg.BaseConn
 	created := false
 	if base == nil {
-		udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+		udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 		if err != nil {
 			return nil, err
 		}
-		base = udp
+		base = udpConn
 		created = true
 	}
 
-	raw, err := wrapConn(base)
+	raw, err := udp.Wrap(base)
 	if err != nil {
 		if created {
 			_ = base.Close()
@@ -95,7 +96,7 @@ func NewMultiSocketManager(cfg MultiSocketManagerConfig) (*MultiSocketManager, e
 		createdBase:     created,
 		listenPort:      cfg.ListenPort,
 		conns:           make(map[string]*managedSocket),
-		recvPackets:     make(chan receivedPacket, 32),
+		recvPackets:     make(chan udp.Packet, 32),
 		readErrs:        make(chan error, 4),
 		closeCh:         make(chan struct{}),
 		closedCh:        make(chan struct{}),
@@ -142,7 +143,7 @@ func (m *MultiSocketManager) AddLocalAddr(ip net.IP) (*net.UDPAddr, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := wrapConn(conn)
+	raw, err := udp.Wrap(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -274,13 +275,13 @@ func (m *MultiSocketManager) refreshLoop(interval time.Duration) {
 // Only errors on the base socket are returned from ReadPacket.
 // Errors on additional sockets (e.g. because the socket was removed) only stop reading from that socket:
 // returning them would close the Transport.
-func (m *MultiSocketManager) startReader(conn rawConn, local net.Addr, isBase bool) {
+func (m *MultiSocketManager) startReader(conn udp.Conn, local net.Addr, isBase bool) {
 	go func() {
 		for {
 			p, err := conn.ReadPacket()
 			if err != nil {
 				// Windows returns an error when receiving a UDP datagram that doesn't fit into the provided buffer.
-				if isRecvMsgSizeErr(err) {
+				if udp.IsRecvMsgSizeErr(err) {
 					continue
 				}
 				nerr, ok := err.(net.Error)
@@ -299,18 +300,18 @@ func (m *MultiSocketManager) startReader(conn rawConn, local net.Addr, isBase bo
 				}
 				return
 			}
-			if !p.info.addr.IsValid() {
-				if udp, ok := local.(*net.UDPAddr); ok {
-					if addr, ok := netip.AddrFromSlice(udp.IP); ok {
-						p.info.addr = addr
+			if !p.Info.Addr.IsValid() {
+				if udpAddr, ok := local.(*net.UDPAddr); ok {
+					if addr, ok := netip.AddrFromSlice(udpAddr.IP); ok {
+						p.Info.Addr = addr
 					}
 				}
 			}
 			select {
 			case m.recvPackets <- p:
 			case <-m.closeCh:
-				if p.buffer != nil {
-					p.buffer.MaybeRelease()
+				if p.Buffer != nil {
+					p.Buffer.MaybeRelease()
 				}
 				return
 			}
@@ -318,14 +319,14 @@ func (m *MultiSocketManager) startReader(conn rawConn, local net.Addr, isBase bo
 	}()
 }
 
-func (m *MultiSocketManager) ReadPacket() (receivedPacket, error) {
+func (m *MultiSocketManager) ReadPacket() (udp.Packet, error) {
 	select {
 	case p := <-m.recvPackets:
 		return p, nil
 	case err := <-m.readErrs:
-		return receivedPacket{}, err
+		return udp.Packet{}, err
 	case <-m.closedCh:
-		return receivedPacket{}, net.ErrClosed
+		return udp.Packet{}, net.ErrClosed
 	}
 }
 
@@ -336,9 +337,9 @@ func (m *MultiSocketManager) WritePacket(b []byte, addr net.Addr, packetInfoOOB 
 	return m.baseRawConn.WritePacket(b, addr, packetInfoOOB, gsoSize, ecn)
 }
 
-func (m *MultiSocketManager) WritePacketWithInfo(b []byte, addr net.Addr, info packetInfo, gsoSize uint16, ecn protocol.ECN) (int, error) {
-	if info.addr.IsValid() {
-		key := info.addr.String()
+func (m *MultiSocketManager) WritePacketWithInfo(b []byte, addr net.Addr, info udp.PacketInfo, gsoSize uint16, ecn protocol.ECN) (int, error) {
+	if info.Addr.IsValid() {
+		key := info.Addr.String()
 		m.mu.RLock()
 		socket := m.conns[key]
 		m.mu.RUnlock()
@@ -380,8 +381,8 @@ func (m *MultiSocketManager) Close() error {
 	return err
 }
 
-func (m *MultiSocketManager) capabilities() connCapabilities {
-	return m.baseRawConn.capabilities()
+func (m *MultiSocketManager) Capabilities() udp.Capabilities {
+	return m.baseRawConn.Capabilities()
 }
 
 // net.PacketConn compatibility.
@@ -390,10 +391,10 @@ func (m *MultiSocketManager) ReadFrom(b []byte) (n int, addr net.Addr, err error
 	if err != nil {
 		return 0, nil, err
 	}
-	n = copy(b, p.data)
-	addr = p.remoteAddr
-	if p.buffer != nil {
-		p.buffer.Release()
+	n = copy(b, p.Data)
+	addr = p.RemoteAddr
+	if p.Buffer != nil {
+		p.Buffer.Release()
 	}
 	return n, addr, nil
 }

@@ -222,36 +222,23 @@ func TestUpdatableAEADEncryptDecryptMessage(t *testing.T) {
 }
 
 func TestUpdatableAEADPacketNumbers(t *testing.T) {
-	client, server, _ := setupEndpoints(t, utils.NewRTTStats())
+	_, server, _ := setupEndpoints(t, utils.NewRTTStats())
 	msg := []byte("Lorem ipsum")
 	ad := []byte("Donec in velit neque.")
 
-	encrypted := server.Seal(nil, msg, 0x1337, ad)
+	_ = server.Seal(nil, msg, 0x1337, ad)
 	require.Equal(t, protocol.PacketNumber(0x1337), server.FirstPacketNumber()) // make sure we save the first packet number
 	_ = server.Seal(nil, msg, 0x1338, ad)
 	require.Equal(t, protocol.PacketNumber(0x1337), server.FirstPacketNumber()) // make sure we save the first packet number
-
-	// check that decoding the packet number works as expected
-	_, err := client.Open(nil, encrypted[:len(encrypted)-1], monotime.Now(), 0x1337, protocol.KeyPhaseZero, ad)
-	require.Error(t, err)
-	require.Equal(t, protocol.PacketNumber(0x38), client.DecodePacketNumber(0x38, protocol.PacketNumberLen1))
-
-	_, err = client.Open(nil, encrypted, monotime.Now(), 0x1337, protocol.KeyPhaseZero, ad)
-	require.NoError(t, err)
-	require.Equal(t, protocol.PacketNumber(0x1338), client.DecodePacketNumber(0x38, protocol.PacketNumberLen1))
 }
 
 func TestAEADLimitReached(t *testing.T) {
 	client, _, _ := setupEndpoints(t, utils.NewRTTStats())
-	client.invalidPacketLimit = 10
-	for i := range 9 {
-		_, err := client.Open(nil, []byte("foobar"), monotime.Now(), protocol.PacketNumber(i), protocol.KeyPhaseZero, []byte("ad"))
-		require.ErrorIs(t, err, ErrDecryptionFailed)
-	}
-	_, err := client.Open(nil, []byte("foobar"), monotime.Now(), 10, protocol.KeyPhaseZero, []byte("ad"))
-	var transportErr *qerr.TransportError
-	require.ErrorAs(t, err, &transportErr)
-	require.Equal(t, qerr.AEADLimitReached, transportErr.ErrorCode)
+	client.invalidPacketCount = client.suite.IntegrityLimit() - 4*protocol.InvalidPacketLimitLongHeader - 2
+	_, err := client.Open(nil, []byte("foobar"), monotime.Now(), 1, protocol.KeyPhaseZero, []byte("ad"))
+	require.ErrorIs(t, err, ErrDecryptionFailed)
+	_, err = client.Open(nil, []byte("foobar"), monotime.Now(), 2, protocol.KeyPhaseZero, []byte("ad"))
+	require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.AEADLimitReached})
 }
 
 func TestKeyUpdates(t *testing.T) {
@@ -335,6 +322,31 @@ func TestReorderedPacketAfterKeyUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, msg, string(decrypted))
 	require.Equal(t, protocol.KeyPhaseOne, server.KeyPhase())
+}
+
+func TestKeyUpdateOldKeysOnlyBelowLowestNewKeyPacket(t *testing.T) {
+	client, server, _ := setupEndpoints(t, utils.NewRTTStats())
+	now := monotime.Now()
+
+	old14 := client.Seal(nil, []byte(msg), 14, []byte(ad))
+	old17 := client.Seal(nil, []byte(msg), 17, []byte(ad))
+	client.rollKeys()
+	new15 := client.Seal(nil, []byte(msg), 15, []byte(ad))
+	new20 := client.Seal(nil, []byte(msg), 20, []byte(ad))
+
+	_, err := server.Open(nil, new20, now, 20, protocol.KeyPhaseOne, []byte(ad))
+	require.NoError(t, err)
+	// reordered: 17 is below every packet received with the new keys
+	_, err = server.Open(nil, old17, now, 17, protocol.KeyPhaseZero, []byte(ad))
+	require.NoError(t, err)
+
+	_, err = server.Open(nil, new15, now, 15, protocol.KeyPhaseOne, []byte(ad))
+	require.NoError(t, err)
+	// 15 used the new keys, so 17 can't use the old keys anymore
+	_, err = server.Open(nil, old17, now, 17, protocol.KeyPhaseZero, []byte(ad))
+	require.ErrorIs(t, err, ErrDecryptionFailed)
+	_, err = server.Open(nil, old14, now, 14, protocol.KeyPhaseZero, []byte(ad))
+	require.NoError(t, err)
 }
 
 func TestDropsKeys3PTOsAfterKeyUpdate(t *testing.T) {
@@ -802,6 +814,18 @@ func pathPPNNonce(iv []byte, pathID protocol.PathID, pn protocol.PacketNumber) [
 	return nonce
 }
 
+// newGCMForTest creates an AES-GCM AEAD that accepts arbitrary nonces, which FIPS 140-3 mode doesn't allow.
+func newGCMForTest(t *testing.T, key []byte) (aead cipher.AEAD) {
+	t.Helper()
+	fips140.WithoutEnforcement(func() {
+		block, err := aes.NewCipher(key)
+		require.NoError(t, err)
+		aead, err = cipher.NewGCM(block)
+		require.NoError(t, err)
+	})
+	return aead
+}
+
 func TestMultipathNonceTestVector(t *testing.T) {
 	// draft-ietf-quic-multipath, Section 2.4, Figure 3
 	iv := splitHexString(t, "6b26114b9cba2b63a9e8dd4f")
@@ -819,10 +843,7 @@ func TestMultipathNonceTestVector(t *testing.T) {
 	a.sendKeys.iv = iv
 	a.path0.sendAEAD = nil
 
-	block, err := aes.NewCipher(a.sendKeys.key)
-	require.NoError(t, err)
-	gcm, err := cipher.NewGCM(block)
-	require.NoError(t, err)
+	gcm := newGCMForTest(t, a.sendKeys.key)
 	require.Equal(t,
 		gcm.Seal(nil, expectedNonce, []byte(msg), []byte(ad)),
 		a.SealForPath(nil, []byte(msg), pathID, pn, []byte(ad)),
@@ -860,10 +881,7 @@ func TestMultipathNonce(t *testing.T) {
 					aead, err = chacha20poly1305.New(key)
 					require.NoError(t, err)
 				default:
-					block, err := aes.NewCipher(key)
-					require.NoError(t, err)
-					aead, err = cipher.NewGCM(block)
-					require.NoError(t, err)
+					aead = newGCMForTest(t, key)
 				}
 
 				for _, pathID := range []protocol.PathID{0, 1, 3, 0xdeadbeef, protocol.MaxPathID} {
@@ -905,12 +923,12 @@ func TestSealOpenForPathZero(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, opened, opened0)
 					require.Equal(t,
-						opener.DecodePacketNumber(0x42, protocol.PacketNumberLen1),
+						opener.DecodePacketNumberForPath(0, 0x42, protocol.PacketNumberLen1),
 						opener0.DecodePacketNumberForPath(0, 0x42, protocol.PacketNumberLen1),
 					)
 				}
 				// the path ID 0 methods and the methods without path ID share the state
-				require.Equal(t, protocol.PacketNumber(0x10042), opener0.DecodePacketNumber(0x42, protocol.PacketNumberLen1))
+				require.Equal(t, protocol.PacketNumber(0x10042), opener0.DecodePacketNumberForPath(0, 0x42, protocol.PacketNumberLen1))
 				require.Equal(t, protocol.PacketNumber(0x10042), opener.DecodePacketNumberForPath(0, 0x42, protocol.PacketNumberLen1))
 			})
 		}
@@ -972,7 +990,6 @@ func TestDecodePacketNumberForPath(t *testing.T) {
 	// the packet number spaces of the other paths are not affected
 	require.Equal(t, protocol.PacketNumber(0x38), server.DecodePacketNumberForPath(2, 0x38, protocol.PacketNumberLen1))
 	require.Equal(t, protocol.PacketNumber(0x38), server.DecodePacketNumberForPath(0, 0x38, protocol.PacketNumberLen1))
-	require.Equal(t, protocol.PacketNumber(0x38), server.DecodePacketNumber(0x38, protocol.PacketNumberLen1))
 	require.NotContains(t, server.paths, protocol.PathID(2))
 
 	sealed = client.SealForPath(nil, []byte(msg), 2, 0x137, []byte(ad))
@@ -1200,7 +1217,8 @@ func TestMultipathKeyUpdateErrorForOldKeysAfterNewKeys(t *testing.T) {
 		testMultipathKeyUpdateErrorForOldKeysAfterNewKeys(t, true)
 	})
 	// RFC 9001, Section 6.4 requires a KEY_UPDATE_ERROR without the multipath extension as well.
-	// Single-path connections don't detect it yet, these subtests document this known gap.
+	// Single-path connections only detect it if the packet protected with the new keys is received first.
+	// The other subtest documents this known gap.
 	t.Run("without multipath", func(t *testing.T) {
 		testMultipathKeyUpdateErrorForOldKeysAfterNewKeys(t, false)
 	})
@@ -1241,11 +1259,6 @@ func testMultipathKeyUpdateErrorForOldKeysAfterNewKeys(t *testing.T, multipath b
 		client, p55, p58, _ := setup(t)
 		require.NoError(t, openForPath(t, client, p55, monotime.Now()))
 		err := openForPath(t, client, p58, monotime.Now())
-		if !multipath {
-			// known gap: RFC 9001, Section 6.4 requires a KEY_UPDATE_ERROR
-			require.NoError(t, err)
-			return
-		}
 		// Packet 58 has a higher packet number than packet 55, which was protected with the current keys.
 		// It is therefore decrypted with the next keys, never with the previous keys.
 		require.ErrorIs(t, err, ErrDecryptionFailed)
@@ -1506,7 +1519,7 @@ func TestMultipathKeyUpdateErrorForPacketsReceivedBeforeKeyUpdate(t *testing.T) 
 
 func TestMultipathAEADLimitReached(t *testing.T) {
 	client, _, _ := setupMultipathEndpoints(t, utils.NewRTTStats(), time.Second)
-	client.invalidPacketLimit = 10
+	client.invalidPacketCount = client.suite.IntegrityLimit() - 4*protocol.InvalidPacketLimitLongHeader - 10
 	for i := range 9 {
 		pathID := protocol.PathID(i % 4)
 		_, err := client.OpenForPath(nil, []byte("foobar"), monotime.Now(), pathID, protocol.PacketNumber(i), protocol.KeyPhaseZero, []byte("ad"))

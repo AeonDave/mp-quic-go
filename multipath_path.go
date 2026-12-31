@@ -17,6 +17,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
@@ -100,7 +101,7 @@ type mpPath struct {
 	migration *tupleManager
 	// The packet info of the last packet received on the path's 4-tuple (server only).
 	// It is used to validate this 4-tuple after the path migrated to another one (section 9.3.3 of RFC 9000).
-	info packetInfo
+	info udp.PacketInfo
 	// Other server addresses that the client accepts packets from on this path (client only), see allowServerAddr.
 	otherServerAddrs []net.Addr
 
@@ -434,10 +435,10 @@ func (c *Conn) addPathFromAddr(local, remote net.Addr) (*Path, error) {
 		// This is the server's handshake address, unless path 0 migrated to the server's preferred address.
 		remote = c.conn.RemoteAddr()
 	}
-	if c.peerParams.DisableActiveMigration && peerAddrsEqual(remote, c.peerHandshakeAddr) {
+	if c.peerParams.Load().DisableActiveMigration && peerAddrsEqual(remote, c.peerHandshakeAddr) {
 		return nil, errors.New("server disabled active migration to its handshake address")
 	}
-	var info packetInfo
+	var info udp.PacketInfo
 	if local != nil {
 		info = packetInfoFromPathInfo(PathInfo{LocalAddr: local})
 	}
@@ -1356,7 +1357,7 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 	if c.perspective == protocol.PerspectiveClient {
 		return nil
 	}
-	localAddr := p.info.addr.Unmap()
+	localAddr := p.info.Addr.Unmap()
 	pm := c.pathMigrationManager(path)
 	// The anti-amplification limit applies until the client's address is validated.
 	// The packets sent in response to this datagram share 3 times its size.
@@ -1413,13 +1414,14 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 	if ok {
 		c.peerConnIDs.UseConnIDForTuple(path.id, slot, prevSlot)
 	}
+	// Section 9.3 of RFC 9000: the server SHOULD send a new address validation token.
+	// It uses the RTT measured before the RTT stats of the path are reset.
+	c.addValidatedClientAddr(p.remoteAddr)
 	c.migrateMultipathPath(path, p.remoteAddr, p.info, p.rcvTime)
 	if prevSlot != invalidPathID {
 		// The previous 4-tuple is assigned its own TupleID, which is used for validating it.
 		c.qlogTupleAssigned(multipathProbeTupleID(path.id, prevSlot), prevLocalAddr, prevAddr)
 	}
-	// Section 9.3 of RFC 9000: the server SHOULD send a new address validation token.
-	c.addValidatedClientAddr(p.remoteAddr)
 	return nil
 }
 
@@ -1432,7 +1434,7 @@ func (c *Conn) sendMultipathProbeToTuple(
 	connID protocol.ConnectionID,
 	frames []ackhandler.Frame,
 	remoteAddr net.Addr,
-	info packetInfo,
+	info udp.PacketInfo,
 	budget protocol.ByteCount,
 	now monotime.Time,
 ) (protocol.ByteCount, error) {
@@ -1470,7 +1472,7 @@ func (c *Conn) sendMultipathProbeToTuple(
 	ecn := c.sentPacketHandler.ECNMode(false)
 	var tupleID string
 	if c.qlogger != nil {
-		slot, _ := path.migration.TupleID(remoteAddr, info.addr.Unmap())
+		slot, _ := path.migration.TupleID(remoteAddr, info.Addr.Unmap())
 		tupleID = multipathProbeTupleID(path.id, slot)
 	}
 	c.logShortHeaderPacketWithDatagramPayloadChecksum(packet, ecn, buf.Len(), false, 0, tupleID)
@@ -1526,7 +1528,7 @@ func (c *Conn) pathMigrationManager(path *mpPath) *tupleManager {
 // and Path MTU Discovery and ECN validation start again (section 9.2 of RFC 9000). Other paths are not affected.
 // The server uses it when a path of the client migrated. The client can use it for path 0, when path 0 migrates
 // to the server's preferred address (section 2.2 of draft-ietf-quic-multipath-21, see allowServerAddr).
-func (c *Conn) migrateMultipathPath(path *mpPath, remoteAddr net.Addr, info packetInfo, now monotime.Time) {
+func (c *Conn) migrateMultipathPath(path *mpPath, remoteAddr net.Addr, info udp.PacketInfo, now monotime.Time) {
 	initialPacketSize := c.config.newPathPacketSize()
 	c.sentPacketHandler.MigratedPathForPath(path.id, now, initialPacketSize)
 	path.maxDatagramSize = initialPacketSize
@@ -1614,18 +1616,18 @@ func (c *Conn) pathSendConn(path *mpPath) sendConn {
 // pathUsesAddrs says if a packet received from remoteAddr, on the local address in info,
 // was received on the 4-tuple that the sendConn sends on.
 // The local addresses are only compared if both are known.
-func pathUsesAddrs(conn sendConn, remoteAddr net.Addr, info packetInfo) bool {
+func pathUsesAddrs(conn sendConn, remoteAddr net.Addr, info udp.PacketInfo) bool {
 	if !peerAddrsEqual(remoteAddr, conn.RemoteAddr()) {
 		return false
 	}
-	if !info.addr.IsValid() {
+	if !info.Addr.IsValid() {
 		return true
 	}
 	localIP, ok := netip.AddrFromSlice(ipFromAddr(conn.LocalAddr()))
 	if !ok || localIP.Unmap().IsUnspecified() {
 		return true
 	}
-	return localIP.Unmap() == info.addr.Unmap()
+	return localIP.Unmap() == info.Addr.Unmap()
 }
 
 // newPathChallenge returns a new PATH_CHALLENGE frame with unpredictable data (section 8.2.1 of RFC 9000).

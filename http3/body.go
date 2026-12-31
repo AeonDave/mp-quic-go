@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"sync"
 
 	quic "github.com/AeonDave/mp-quic-go"
@@ -27,7 +28,8 @@ var errTooLittleData = io.ErrUnexpectedEOF
 
 // The body is used in the requestBody (for a http.Request) and the responseBody (for a http.Response).
 type body struct {
-	str *Stream
+	str     *Stream
+	trailer *http.Header // the Trailer field of the http.Request or http.Response
 
 	remainingContentLength int64
 	violatedContentLength  bool
@@ -35,8 +37,8 @@ type body struct {
 	isResponse             bool
 }
 
-func newBody(str *Stream, contentLength int64) *body {
-	b := &body{str: str}
+func newBody(str *Stream, contentLength int64, trailer *http.Header) *body {
+	b := &body{str: str, trailer: trailer}
 	if contentLength >= 0 {
 		b.hasContentLength = true
 		b.remainingContentLength = contentLength
@@ -70,6 +72,12 @@ func (r *body) Read(b []byte) (int, error) {
 	}
 	n, err := r.str.Read(b)
 	r.remainingContentLength -= int64(n)
+	// Reading can also fail after the trailers were received, e.g. on a frame following the trailers.
+	if err != nil {
+		if trailer := r.str.receivedTrailer(); trailer != nil {
+			*r.trailer = trailer
+		}
+	}
 	if err := r.checkContentLengthViolation(); err != nil {
 		return n, err
 	}
@@ -101,9 +109,9 @@ type requestBody struct {
 
 var _ io.ReadCloser = &requestBody{}
 
-func newRequestBody(str *Stream, contentLength int64, connCtx context.Context, rcvdSettings <-chan struct{}, getSettings func() *Settings) *requestBody {
+func newRequestBody(str *Stream, contentLength int64, trailer *http.Header, connCtx context.Context, rcvdSettings <-chan struct{}, getSettings func() *Settings) *requestBody {
 	return &requestBody{
-		body:         *newBody(str, contentLength),
+		body:         *newBody(str, contentLength, trailer),
 		connCtx:      connCtx,
 		rcvdSettings: rcvdSettings,
 		getSettings:  getSettings,
@@ -122,8 +130,8 @@ type hijackableBody struct {
 
 var _ io.ReadCloser = &hijackableBody{}
 
-func newResponseBody(str *Stream, contentLength int64, done chan<- struct{}) *hijackableBody {
-	b := newBody(str, contentLength)
+func newResponseBody(str *Stream, contentLength int64, trailer *http.Header, done chan<- struct{}) *hijackableBody {
+	b := newBody(str, contentLength, trailer)
 	b.isResponse = true
 	return &hijackableBody{
 		body:    *b,

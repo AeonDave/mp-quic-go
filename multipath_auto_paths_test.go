@@ -9,6 +9,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -16,7 +17,7 @@ import (
 
 // newAutoPathsTestConn returns a client connection using IETF Multipath QUIC, with Config.MultipathAutoPaths set.
 // Its socket is bound to localAddr. The paths opened send from the local address in the packet info.
-func newAutoPathsTestConn(t *testing.T, localAddr net.Addr, disableActiveMigration bool) (*mpPathTestConn, *[]packetInfo) {
+func newAutoPathsTestConn(t *testing.T, localAddr net.Addr, disableActiveMigration bool) (*mpPathTestConn, *[]udp.PacketInfo) {
 	t.Helper()
 	tc := newMPPathTestConn(t, protocol.PerspectiveClient, 2, 2)
 	c := tc.conn.Conn
@@ -30,15 +31,15 @@ func newAutoPathsTestConn(t *testing.T, localAddr net.Addr, disableActiveMigrati
 	}
 	c.primaryLocalIP = net.IPv4(127, 0, 0, 1)
 	c.peerHandshakeAddr = tc.remoteAddr
-	c.peerParams.DisableActiveMigration = disableActiveMigration
-	var infos []packetInfo
+	c.peerParams.Load().DisableActiveMigration = disableActiveMigration
+	var infos []udp.PacketInfo
 	conn := NewMockSendConn(tc.mockCtrl)
 	conn.EXPECT().LocalAddr().Return(localAddr).AnyTimes()
 	conn.EXPECT().RemoteAddr().Return(tc.remoteAddr).AnyTimes()
-	conn.EXPECT().capabilities().Return(connCapabilities{}).AnyTimes()
-	conn.EXPECT().newPathConn(tc.remoteAddr, gomock.Any()).DoAndReturn(func(remote net.Addr, info packetInfo) sendConn {
+	conn.EXPECT().capabilities().Return(udp.Capabilities{}).AnyTimes()
+	conn.EXPECT().newPathConn(tc.remoteAddr, gomock.Any()).DoAndReturn(func(remote net.Addr, info udp.PacketInfo) sendConn {
 		infos = append(infos, info)
-		return newMockPathConnWithLocalAddr(tc.mockCtrl, remote, &net.UDPAddr{IP: info.addr.AsSlice(), Port: 1234})
+		return newMockPathConnWithLocalAddr(tc.mockCtrl, remote, &net.UDPAddr{IP: info.Addr.AsSlice(), Port: 1234})
 	}).AnyTimes()
 	c.conn = conn
 	tc.sendConn = conn
@@ -60,8 +61,8 @@ func TestMultipathAutoPathsIETF(t *testing.T) {
 
 		// Config.MaxPaths is 3: 2 paths are opened
 		require.Len(t, *infos, 2)
-		require.Equal(t, netip.AddrFrom4([4]byte{127, 0, 0, 2}), (*infos)[0].addr)
-		require.Equal(t, netip.AddrFrom4([4]byte{127, 0, 0, 3}), (*infos)[1].addr)
+		require.Equal(t, netip.AddrFrom4([4]byte{127, 0, 0, 2}), (*infos)[0].Addr)
+		require.Equal(t, netip.AddrFrom4([4]byte{127, 0, 0, 3}), (*infos)[1].Addr)
 		paths := c.Paths()
 		require.Len(t, paths, 3)
 		for i, path := range paths[1:] {
@@ -76,7 +77,7 @@ func TestMultipathAutoPathsIETF(t *testing.T) {
 		for _, id := range []protocol.PathID{1, 2} {
 			challenges, _ := sentProbeFrames(tc.probes[numProbes:], id)
 			require.Len(t, challenges, 1)
-			_, err := tc.receivePacket(t, id, tc.remoteAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+			_, err := tc.receivePacket(t, id, tc.remoteAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 			require.NoError(t, err)
 			require.Equal(t, mpPathActive, c.mp.paths[id].state)
 		}

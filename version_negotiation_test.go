@@ -8,6 +8,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/mocks"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
@@ -52,7 +53,7 @@ func composeInitialPacket(
 	sealer.EncryptHeader(b[n:n+16], &b[0], b[n-int(extHdr.PacketNumberLen):n])
 	return receivedPacket{
 		data:    b,
-		buffer:  getPacketBuffer(),
+		buffer:  udp.GetPacketBuffer(),
 		rcvTime: monotime.Now(),
 	}
 }
@@ -203,8 +204,8 @@ func TestConnectionClientDropsOtherVersions(t *testing.T) {
 			PacketNumberLen: protocol.PacketNumberLen2,
 		}).Append(nil, protocol.Version2)
 		require.NoError(t, err)
-		b = append(b, make([]byte, 98)...)
-		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer(), rcvTime: monotime.Now()}, 0, activePathID)
+		b = append(b, make([]byte, 1200)...)
+		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: udp.GetPacketBuffer(), rcvTime: monotime.Now()}, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.Equal(t,
@@ -227,7 +228,7 @@ func TestConnectionClientDropsOtherVersions(t *testing.T) {
 		require.NoError(t, err)
 		tag := handshake.GetRetryIntegrityTag(b, tc.destConnID, protocol.Version2)
 		b = append(b, tag[:]...)
-		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: getPacketBuffer(), rcvTime: monotime.Now()}, 0, activePathID)
+		wasProcessed, err := tc.conn.handleOnePacket(receivedPacket{data: b, buffer: udp.GetPacketBuffer(), rcvTime: monotime.Now()}, 0, activePathID)
 		require.NoError(t, err)
 		require.False(t, wasProcessed)
 		require.False(t, tc.conn.receivedRetry)
@@ -282,13 +283,13 @@ func TestConnectionServerVersionNegotiated(t *testing.T) {
 				Type:             typ,
 				SrcConnectionID:  clientConnID,
 				DestConnectionID: tc.srcConnID,
-				Length:           100,
+				Length:           1202,
 				Version:          v,
 			},
 			PacketNumberLen: protocol.PacketNumberLen2,
 		}).Append(nil, v)
 		require.NoError(t, err)
-		return receivedPacket{data: append(b, make([]byte, 98)...), buffer: getPacketBuffer(), rcvTime: monotime.Now()}
+		return receivedPacket{data: append(b, make([]byte, 1200)...), buffer: udp.GetPacketBuffer(), rcvTime: monotime.Now()}
 	}
 
 	for _, p := range []struct {

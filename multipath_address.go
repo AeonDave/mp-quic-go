@@ -11,6 +11,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
 
@@ -316,7 +317,7 @@ func (c *Conn) maybeOpenPathToAdvertisedAddr(addr netip.AddrPort) {
 	}
 	c.autoAdvertisedPaths[addr] = true
 	c.autoPathsOpened++
-	h := newMPPathHandle(c, func() sendConn { return c.conn.newPathConn(remote, packetInfo{}) })
+	h := newMPPathHandle(c, func() sendConn { return c.conn.newPathConn(remote, udp.PacketInfo{}) })
 	h.state = mpPathHandleProbing
 	if c.logger.Debug() {
 		c.logger.Debugf("Opening a path to %s.", addr)
@@ -342,7 +343,7 @@ func (c *Conn) maybeAdvertiseLocalAddrs() {
 	// if the socket is bound to an unspecified address (see newSendConn).
 	socketAddr := c.conn.LocalAddr()
 	if sc, ok := c.conn.(*sconn); ok {
-		socketAddr = sc.rawConn.LocalAddr()
+		socketAddr = sc.Conn.LocalAddr()
 	}
 	localPort, ok := udpPortFromAddr(socketAddr)
 	if !ok || normalizeAutoIP(ipFromAddr(socketAddr)) != nil || c.hasMultipleSockets() {

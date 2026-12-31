@@ -12,6 +12,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
@@ -394,10 +395,10 @@ func TestAddAddressClientOpensPaths(t *testing.T) {
 		conn := NewMockSendConn(tc.mockCtrl)
 		conn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 100), Port: 1234}).AnyTimes()
 		conn.EXPECT().RemoteAddr().Return(tc.remoteAddr).AnyTimes()
-		conn.EXPECT().capabilities().Return(connCapabilities{}).AnyTimes()
-		conn.EXPECT().newPathConn(gomock.Any(), packetInfo{}).DoAndReturn(func(remote net.Addr, _ packetInfo) sendConn {
+		conn.EXPECT().capabilities().Return(udp.Capabilities{}).AnyTimes()
+		conn.EXPECT().newPathConn(gomock.Any(), udp.PacketInfo{}).DoAndReturn(func(remote net.Addr, _ udp.PacketInfo) sendConn {
 			remotes = append(remotes, remote)
-			return newMockPathConn(tc.mockCtrl, remote, connCapabilities{})
+			return newMockPathConn(tc.mockCtrl, remote, udp.Capabilities{})
 		}).AnyTimes()
 		c.conn = conn
 		tc.sendConn = conn
@@ -436,7 +437,7 @@ func TestAddAddressClientOpensPaths(t *testing.T) {
 			id := protocol.PathID(i + 1)
 			challenges, _ := sentProbeFrames(tc.probes[numProbes:], id)
 			require.Len(t, challenges, 1)
-			_, err := tc.receivePacket(t, id, net.UDPAddrFromAddrPort(addr), packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+			_, err := tc.receivePacket(t, id, net.UDPAddrFromAddrPort(addr), udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 			require.NoError(t, err)
 			require.Equal(t, mpPathActive, c.mp.paths[id].state)
 		}
@@ -466,7 +467,7 @@ func TestAddAddressAutoAdvertise(t *testing.T) {
 		conn := NewMockSendConn(tc.mockCtrl)
 		conn.EXPECT().LocalAddr().Return(socketAddr).AnyTimes()
 		conn.EXPECT().RemoteAddr().Return(&net.UDPAddr{IP: net.IPv4(198, 51, 100, 1), Port: 1234}).AnyTimes()
-		conn.EXPECT().capabilities().Return(connCapabilities{}).AnyTimes()
+		conn.EXPECT().capabilities().Return(udp.Capabilities{}).AnyTimes()
 		c.conn = conn
 		for c.framer.HasData() {
 			c.framer.AppendControlFrames(nil, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)

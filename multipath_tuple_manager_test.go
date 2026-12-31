@@ -8,6 +8,7 @@ import (
 
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
@@ -34,23 +35,23 @@ func TestTupleManagerTuples(t *testing.T) {
 	local1 := netip.MustParseAddr("10.0.0.1")
 	local2 := netip.MustParseAddr("10.0.0.2")
 
-	connID, frames, shouldSwitch := m.HandlePacketOnTuple(remoteAddr, packetInfo{addr: local1}, now, nil, true)
+	connID, frames, shouldSwitch := m.HandlePacketOnTuple(remoteAddr, udp.PacketInfo{Addr: local1}, now, nil, true)
 	require.Equal(t, connIDs[0], connID)
 	require.Len(t, frames, 1)
 	require.False(t, shouldSwitch)
 	challenge1 := frames[0].Frame.(*wire.PathChallengeFrame)
 	// the same remote address, received on another local address
-	connID, frames, shouldSwitch = m.HandlePacketOnTuple(remoteAddr, packetInfo{addr: local2}, now, nil, true)
+	connID, frames, shouldSwitch = m.HandlePacketOnTuple(remoteAddr, udp.PacketInfo{Addr: local2}, now, nil, true)
 	require.Equal(t, connIDs[1], connID)
 	require.Len(t, frames, 1)
 	require.False(t, shouldSwitch)
 	// the first 4-tuple is known
-	connID, frames, _ = m.HandlePacketOnTuple(remoteAddr, packetInfo{addr: local1}, now, nil, true)
+	connID, frames, _ = m.HandlePacketOnTuple(remoteAddr, udp.PacketInfo{Addr: local1}, now, nil, true)
 	require.Zero(t, connID)
 	require.Empty(t, frames)
 
 	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: challenge1.Data})
-	_, _, shouldSwitch = m.HandlePacketOnTuple(remoteAddr, packetInfo{addr: local1}, now, nil, true)
+	_, _, shouldSwitch = m.HandlePacketOnTuple(remoteAddr, udp.PacketInfo{Addr: local1}, now, nil, true)
 	require.True(t, shouldSwitch)
 	id, ok := m.SwitchToTuple(remoteAddr, local1)
 	require.True(t, ok)
@@ -84,18 +85,18 @@ func TestTupleManagerTupleID(t *testing.T) {
 
 	// no state is created for the 4-tuple as long as no connection ID is available
 	check(addr1, local1, 0, true)
-	m.HandlePacketOnTuple(addr1, packetInfo{addr: local1}, monotime.Now(), nil, true)
+	m.HandlePacketOnTuple(addr1, udp.PacketInfo{Addr: local1}, monotime.Now(), nil, true)
 	check(addr1, local1, 0, false)
 	check(addr1, local2, 0, true)
 	check(addr2, local2, 0, true)
 	haveConnID = true
-	m.HandlePacketOnTuple(addr2, packetInfo{addr: local2}, monotime.Now(), nil, true)
+	m.HandlePacketOnTuple(addr2, udp.PacketInfo{Addr: local2}, monotime.Now(), nil, true)
 	check(addr2, local2, 0, false)
 	check(addr1, local1, 1, true)
 	check(addr2, local2, 0, false)
 	check(addr1, local1, 1, false)
 	// the previous 4-tuple takes the next ID
-	require.Equal(t, pathID(1), m.AddPreviousTuple(addr2, packetInfo{addr: local1}, monotime.Now()))
+	require.Equal(t, pathID(1), m.AddPreviousTuple(addr2, udp.PacketInfo{Addr: local1}, monotime.Now()))
 	check(addr2, local1, 1, false)
 	check(addr1, local1, 2, true)
 }
@@ -116,18 +117,18 @@ func TestTupleManagerChallengeNotExpanded(t *testing.T) {
 	)
 	now := monotime.Now()
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
-	info := packetInfo{addr: netip.MustParseAddr("10.0.0.1")}
+	info := udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.1")}
 	connID, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
 	require.Equal(t, connIDs[0], connID)
 	require.Len(t, frames, 1)
 	challenge := frames[0].Frame.(*wire.PathChallengeFrame)
 	m.ChallengeNotExpanded(challenge.Data)
-	require.False(t, m.AddrValidated(remoteAddr, info.addr))
+	require.False(t, m.AddrValidated(remoteAddr, info.Addr))
 	_, _, _, _, ok := m.PopDueChallenge(now)
 	require.False(t, ok)
 
 	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: challenge.Data})
-	require.True(t, m.AddrValidated(remoteAddr, info.addr))
+	require.True(t, m.AddrValidated(remoteAddr, info.Addr))
 	require.False(t, m.AddrValidated(remoteAddr, netip.MustParseAddr("10.0.0.2")))
 	_, _, shouldSwitch := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
 	require.False(t, shouldSwitch)
@@ -183,11 +184,11 @@ func TestTupleManagerPreviousTuple(t *testing.T) {
 	now := monotime.Now()
 	newAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
 	prevAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 2000}
-	prevInfo := packetInfo{addr: netip.MustParseAddr("10.0.0.1"), ifIndex: 42}
-	_, frames, _ := m.HandlePacketOnTuple(newAddr, packetInfo{}, now, nil, true)
+	prevInfo := udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.1"), IfIndex: 42}
+	_, frames, _ := m.HandlePacketOnTuple(newAddr, udp.PacketInfo{}, now, nil, true)
 	require.Len(t, frames, 1)
 	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: frames[0].Frame.(*wire.PathChallengeFrame).Data})
-	_, _, shouldSwitch := m.HandlePacketOnTuple(newAddr, packetInfo{}, now, nil, true)
+	_, _, shouldSwitch := m.HandlePacketOnTuple(newAddr, udp.PacketInfo{}, now, nil, true)
 	require.True(t, shouldSwitch)
 	id, ok := m.SwitchToTuple(newAddr, netip.Addr{})
 	require.True(t, ok)
@@ -195,7 +196,7 @@ func TestTupleManagerPreviousTuple(t *testing.T) {
 
 	prevID := m.AddPreviousTuple(prevAddr, prevInfo, now)
 	require.Equal(t, pathID(1), prevID)
-	require.True(t, m.AddrValidated(prevAddr, prevInfo.addr))
+	require.True(t, m.AddrValidated(prevAddr, prevInfo.Addr))
 	connID, addr, info, f, ok := m.PopDueChallenge(now)
 	require.True(t, ok)
 	require.Equal(t, connIDs[1], connID)
@@ -211,13 +212,13 @@ func TestTupleManagerPreviousTuple(t *testing.T) {
 	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: challenge.Data})
 	_, _, shouldSwitch = m.HandlePacketOnTuple(prevAddr, prevInfo, now, nil, true)
 	require.True(t, shouldSwitch)
-	id, ok = m.SwitchToTuple(prevAddr, prevInfo.addr)
+	id, ok = m.SwitchToTuple(prevAddr, prevInfo.Addr)
 	require.True(t, ok)
 	require.Equal(t, prevID, id)
 	require.Empty(t, retiredConnIDs)
 
 	// if the validation fails, the connection ID is retired
-	prevID = m.AddPreviousTuple(newAddr, packetInfo{}, now)
+	prevID = m.AddPreviousTuple(newAddr, udp.PacketInfo{}, now)
 	_, _, _, f, ok = m.PopDueChallenge(now)
 	require.True(t, ok)
 	f.Handler.OnLost(f.Frame)
@@ -225,7 +226,7 @@ func TestTupleManagerPreviousTuple(t *testing.T) {
 	require.False(t, m.AddrValidated(newAddr, netip.Addr{}))
 
 	// if no connection ID is available, the previous 4-tuple is not validated
-	m.AddPreviousTuple(newAddr, packetInfo{}, now)
+	m.AddPreviousTuple(newAddr, udp.PacketInfo{}, now)
 	_, _, _, _, ok = m.PopDueChallenge(now)
 	require.False(t, ok)
 	require.False(t, m.AddrValidated(newAddr, netip.Addr{}))
@@ -248,9 +249,9 @@ func TestTupleManagerChallengeOnKnownTuple(t *testing.T) {
 	now := monotime.Now()
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
 	// the 4-tuples only differ in the local address
-	var infos []packetInfo
+	var infos []udp.PacketInfo
 	for i := range maxTuplesPerPath {
-		info := packetInfo{addr: netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)})}
+		info := udp.PacketInfo{Addr: netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)})}
 		infos = append(infos, info)
 		connID, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, false)
 		require.Equal(t, connIDs[i], connID)
@@ -301,7 +302,7 @@ func TestTupleManagerPathChallengeLost(t *testing.T) {
 		utils.DefaultLogger,
 	)
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
-	info := packetInfo{addr: netip.MustParseAddr("10.0.0.1")}
+	info := udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.1")}
 	now := monotime.Now()
 
 	_, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
@@ -338,7 +339,7 @@ func TestTupleManagerChallengeNotExpandedLost(t *testing.T) {
 		utils.DefaultLogger,
 	)
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
-	info := packetInfo{addr: netip.MustParseAddr("10.0.0.1")}
+	info := udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.1")}
 	now := monotime.Now()
 
 	_, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
@@ -349,7 +350,7 @@ func TestTupleManagerChallengeNotExpandedLost(t *testing.T) {
 	_, _, _, f, ok := m.PopDueChallenge(now)
 	require.True(t, ok)
 	f.Handler.OnLost(f.Frame)
-	require.True(t, m.AddrValidated(remoteAddr, info.addr))
+	require.True(t, m.AddrValidated(remoteAddr, info.Addr))
 
 	_, frames, shouldSwitch := m.HandlePacketOnTuple(remoteAddr, info, now.Add(pto-time.Nanosecond), nil, true)
 	require.Empty(t, frames)
@@ -392,32 +393,32 @@ func TestTupleManagerEvictionWithoutConnectionID(t *testing.T) {
 	addr := func(port int) net.Addr { return &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: port} }
 	start := monotime.Now()
 	for i := range 2 {
-		_, frames, _ := m.HandlePacketOnTuple(addr(i), packetInfo{}, start, nil, true)
+		_, frames, _ := m.HandlePacketOnTuple(addr(i), udp.PacketInfo{}, start, nil, true)
 		require.Len(t, frames, 1)
 	}
 
 	// the 4-tuples are not idle for long enough
-	_, frames, _ := m.HandlePacketOnTuple(addr(2), packetInfo{}, start.Add(pathTimeout-time.Nanosecond), nil, true)
+	_, frames, _ := m.HandlePacketOnTuple(addr(2), udp.PacketInfo{}, start.Add(pathTimeout-time.Nanosecond), nil, true)
 	require.Empty(t, frames)
 	require.Empty(t, retired)
 
 	// both 4-tuples are idle, but only one of them is evicted
 	now := start.Add(pathTimeout)
 	for _, d := range []time.Duration{0, 0, pto - time.Nanosecond} {
-		_, frames, _ = m.HandlePacketOnTuple(addr(2), packetInfo{}, now.Add(d), nil, true)
+		_, frames, _ = m.HandlePacketOnTuple(addr(2), udp.PacketInfo{}, now.Add(d), nil, true)
 		require.Empty(t, frames)
 		require.Equal(t, []pathID{0}, retired)
 	}
 
 	// the client provides a new connection ID
 	numConnIDs++
-	connID, frames, _ := m.HandlePacketOnTuple(addr(2), packetInfo{}, now, nil, true)
+	connID, frames, _ := m.HandlePacketOnTuple(addr(2), udp.PacketInfo{}, now, nil, true)
 	require.Equal(t, inUse[2], connID)
 	require.Len(t, frames, 1)
 	require.Equal(t, []pathID{0}, retired)
 
 	// The connection ID is needed for yet another 4-tuple.
-	_, frames, _ = m.HandlePacketOnTuple(addr(3), packetInfo{}, now.Add(pto), nil, true)
+	_, frames, _ = m.HandlePacketOnTuple(addr(3), udp.PacketInfo{}, now.Add(pto), nil, true)
 	require.Empty(t, frames)
 	require.Equal(t, []pathID{0, 1}, retired)
 }
@@ -435,7 +436,7 @@ func TestTupleManagerRetryPathChallenge(t *testing.T) {
 		utils.DefaultLogger,
 	)
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
-	info := packetInfo{addr: netip.MustParseAddr("10.0.0.1")}
+	info := udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.1")}
 	start := monotime.Now()
 
 	_, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, start, nil, true)

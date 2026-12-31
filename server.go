@@ -13,6 +13,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
@@ -68,7 +69,7 @@ type baseServer struct {
 	tlsConf *tls.Config
 	config  *Config
 
-	conn rawConn
+	conn udp.Conn
 	// the preferred address sent to clients (section 9.6 of RFC 9000), nil if none is sent
 	preferredAddr *serverPreferredAddr
 
@@ -242,7 +243,6 @@ func listenUDP(addr string) (*net.UDPConn, error) {
 // This is a convenience function. More advanced use cases should instantiate a [Transport],
 // which offers configuration options for a more fine-grained control of the connection establishment,
 // including reusing the underlying UDP socket for outgoing QUIC connections.
-// When closing a listener created with Listen, all established QUIC connections will be closed immediately.
 func Listen(conn net.PacketConn, tlsConf *tls.Config, config *Config) (*Listener, error) {
 	tr := &Transport{Conn: conn, isSingleUse: true}
 	return tr.Listen(tlsConf, config)
@@ -255,7 +255,7 @@ func ListenEarly(conn net.PacketConn, tlsConf *tls.Config, config *Config) (*Ear
 }
 
 func newServer(
-	conn rawConn,
+	conn udp.Conn,
 	tr *packetHandlerMap,
 	connIDGenerator ConnectionIDGenerator,
 	statelessResetter *statelessResetter,
@@ -684,9 +684,9 @@ func (s *baseServer) cleanupZeroRTTQueues(now monotime.Time) {
 
 // validateToken returns false if:
 //   - address is invalid
+//   - token was issued for a different QUIC version
 //   - token is expired
 //   - token is null
-//   - token was issued for another QUIC version
 func (s *baseServer) validateToken(token *handshake.Token, addr net.Addr, v protocol.Version) bool {
 	if token == nil {
 		return false
@@ -970,7 +970,7 @@ func (s *baseServer) sendRetryPacket(p rejectedPacket) error {
 		replyHdr.Log(s.logger)
 	}
 
-	buf := getPacketBuffer()
+	buf := udp.GetPacketBuffer()
 	defer buf.Release()
 	buf.Data, err = replyHdr.Append(buf.Data, hdr.Version)
 	if err != nil {
@@ -1054,8 +1054,8 @@ func (s *baseServer) sendConnectionRefused(p rejectedPacket) {
 }
 
 // sendError sends the error as a response to the packet received with header hdr
-func (s *baseServer) sendError(remoteAddr net.Addr, hdr *wire.Header, sealer handshake.LongHeaderSealer, errorCode qerr.TransportErrorCode, info packetInfo) error {
-	b := getPacketBuffer()
+func (s *baseServer) sendError(remoteAddr net.Addr, hdr *wire.Header, sealer handshake.LongHeaderSealer, errorCode qerr.TransportErrorCode, info udp.PacketInfo) error {
+	b := udp.GetPacketBuffer()
 	defer b.Release()
 
 	ccf := &wire.ConnectionCloseFrame{ErrorCode: uint64(errorCode)}

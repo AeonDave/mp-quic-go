@@ -10,6 +10,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
@@ -91,7 +92,7 @@ type path struct {
 	// see HandlePacketOnLocalAddr.
 	local netip.Addr
 	// the packet info used to send packets on this path
-	info           packetInfo
+	info           udp.PacketInfo
 	lastPacketTime monotime.Time
 	challenges     pathChallenges
 	// The peer's address was validated. The anti-amplification limit doesn't apply anymore.
@@ -140,7 +141,7 @@ func (pm *pathManager) HandlePacket(
 	pathChallenge *wire.PathChallengeFrame, // may be nil if the packet didn't contain a PATH_CHALLENGE
 	isNonProbing bool,
 ) (_ protocol.ConnectionID, _ []ackhandler.Frame, shouldSwitch bool) {
-	return pm.HandlePacketOnLocalAddr(remoteAddr, netip.Addr{}, packetInfo{}, t, pathChallenge, isNonProbing)
+	return pm.HandlePacketOnLocalAddr(remoteAddr, netip.Addr{}, udp.PacketInfo{}, t, pathChallenge, isNonProbing)
 }
 
 // HandlePacketOnLocalAddr is HandlePacket for a server that distinguishes the local addresses that packets are
@@ -152,7 +153,7 @@ func (pm *pathManager) HandlePacket(
 func (pm *pathManager) HandlePacketOnLocalAddr(
 	remoteAddr net.Addr,
 	local netip.Addr,
-	info packetInfo,
+	info udp.PacketInfo,
 	t monotime.Time,
 	pathChallenge *wire.PathChallengeFrame, // may be nil if the packet didn't contain a PATH_CHALLENGE
 	isNonProbing bool,
@@ -218,7 +219,7 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 // GetOrCreatePath returns the ID of the path for the remote address, creating the path if necessary.
 // It returns false if the path limit is reached.
 func (pm *pathManager) GetOrCreatePath(remoteAddr net.Addr, t monotime.Time) (_ pathID, isNew, ok bool) {
-	return pm.GetOrCreatePathOnLocalAddr(remoteAddr, netip.Addr{}, packetInfo{}, t)
+	return pm.GetOrCreatePathOnLocalAddr(remoteAddr, netip.Addr{}, udp.PacketInfo{}, t)
 }
 
 // GetOrCreatePathOnLocalAddr is GetOrCreatePath for a server that distinguishes local addresses,
@@ -226,7 +227,7 @@ func (pm *pathManager) GetOrCreatePath(remoteAddr net.Addr, t monotime.Time) (_ 
 func (pm *pathManager) GetOrCreatePathOnLocalAddr(
 	remoteAddr net.Addr,
 	local netip.Addr,
-	info packetInfo,
+	info udp.PacketInfo,
 	t monotime.Time,
 ) (_ pathID, isNew, ok bool) {
 	if id, ok := pm.PathID(remoteAddr, local); ok {
@@ -322,7 +323,7 @@ func (pm *pathManager) AddrValidated(remoteAddr net.Addr, local netip.Addr) bool
 // see PopDueChallenge. If the validation succeeds, a non-probing packet received on that path makes the connection
 // switch back to it.
 // It returns the ID of the path, which identifies the connection ID used for it.
-func (pm *pathManager) AddPreviousPath(addr net.Addr, local netip.Addr, info packetInfo, t monotime.Time) pathID {
+func (pm *pathManager) AddPreviousPath(addr net.Addr, local netip.Addr, info udp.PacketInfo, t monotime.Time) pathID {
 	p := &path{
 		id:             pm.nextPathID,
 		addr:           addr,
@@ -345,7 +346,7 @@ func (pm *pathManager) AddPreviousPath(addr net.Addr, local netip.Addr, info pac
 // validates the previously active path (see AddPreviousPath).
 // The datagram containing the frame needs to be expanded to at least 1200 bytes.
 // Paths that no connection ID is available for are removed.
-func (pm *pathManager) PopDueChallenge(now monotime.Time) (_ protocol.ConnectionID, _ net.Addr, _ packetInfo, _ ackhandler.Frame, ok bool) {
+func (pm *pathManager) PopDueChallenge(now monotime.Time) (_ protocol.ConnectionID, _ net.Addr, _ udp.PacketInfo, _ ackhandler.Frame, ok bool) {
 	for i := 0; i < len(pm.paths); i++ {
 		p := pm.paths[i]
 		if !p.challengeDue {
@@ -366,7 +367,7 @@ func (pm *pathManager) PopDueChallenge(now monotime.Time) (_ protocol.Connection
 		}
 		return connID, p.addr, p.info, f, true
 	}
-	return protocol.ConnectionID{}, nil, packetInfo{}, ackhandler.Frame{}, false
+	return protocol.ConnectionID{}, nil, udp.PacketInfo{}, ackhandler.Frame{}, false
 }
 
 // SwitchToPath is called when the connection switches to a new path

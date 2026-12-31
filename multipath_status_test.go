@@ -9,6 +9,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
 	"github.com/stretchr/testify/require"
@@ -43,7 +44,7 @@ func TestMultipathPathStatusSending(t *testing.T) {
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p1 := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p1)
 		p2 := tc.newTestPath(pathConn)
@@ -95,7 +96,7 @@ func TestMultipathPathStatusBeforeValidation(t *testing.T) {
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		queuedFrames(c)
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		require.NoError(t, p.SetStatus(PathStatusBackup))
 		errChan := probeMultipathPath(t.Context(), p)
@@ -144,7 +145,7 @@ func TestMultipathPeerPathStatusForUnusedPath(t *testing.T) {
 func (tc *mpPathTestConn) sendTestDataPackets(t *testing.T, n int) (paths []protocol.PathID, pns map[protocol.PathID][]protocol.PacketNumber) {
 	t.Helper()
 	pns = make(map[protocol.PathID][]protocol.PacketNumber)
-	tc.appendPacket = func(buf *packetBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+	tc.appendPacket = func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
 		if len(paths) == n {
 			return shortHeaderPacket{}, errNothingToPack
 		}
@@ -173,7 +174,7 @@ func TestMultipathBackupPathScheduling(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p)
 
@@ -210,7 +211,7 @@ func TestMultipathPotentiallyFailedPathStatus(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p)
 		tc.setTestPathStatus(t, p, PathStatusBackup)
@@ -279,7 +280,7 @@ func TestMultipathPotentiallyFailedPathThenNewPath(t *testing.T) {
 
 		// path 1 is validated
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn))
 		require.True(t, c.mp.failures.potentiallyFailed(0))
 		paths, _ = tc.sendTestDataPackets(t, 3)
@@ -304,7 +305,7 @@ func TestMultipathPotentiallyFailedPathWithoutBackup(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn))
 		queuedFrames(c)
 

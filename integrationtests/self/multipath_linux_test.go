@@ -4,6 +4,7 @@ package self_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	quic "github.com/AeonDave/mp-quic-go"
-	quicproxy "github.com/AeonDave/mp-quic-go/integrationtests/tools/proxy"
 	"github.com/AeonDave/mp-quic-go/internal/israce"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/qlog"
@@ -244,22 +244,97 @@ func TestMultipathAbandonPath0(t *testing.T) {
 	requireNoPacketsAfterAbandon(t, c.serverEvents, 0, qerr.NoError)
 }
 
+// A udpNAT forwards the packets of clients to a server.
+// The server sees the packets of every client address coming from a different socket of the NAT.
+type udpNAT struct {
+	conn       *net.UDPConn // receives the packets of the clients
+	serverAddr *net.UDPAddr
+
+	mx       sync.Mutex
+	mappings map[netip.AddrPort]*net.UDPConn // client address to the socket the packets are forwarded from
+	wg       sync.WaitGroup
+}
+
+func newUDPNAT(t *testing.T, serverAddr *net.UDPAddr) *udpNAT {
+	n := &udpNAT{
+		conn:       newUDPConnLocalhost(t),
+		serverAddr: serverAddr,
+		mappings:   make(map[netip.AddrPort]*net.UDPConn),
+	}
+	n.wg.Go(func() {
+		b := make([]byte, 1<<16)
+		for {
+			l, client, err := n.conn.ReadFromUDPAddrPort(b)
+			if err != nil {
+				return
+			}
+			client = netip.AddrPortFrom(client.Addr().Unmap(), client.Port())
+			n.mx.Lock()
+			conn, ok := n.mappings[client]
+			if !ok {
+				conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					n.mx.Unlock()
+					return
+				}
+				n.addMapping(client, conn)
+			}
+			n.mx.Unlock()
+			conn.WriteTo(b[:l], n.serverAddr)
+		}
+	})
+	t.Cleanup(func() {
+		n.conn.Close()
+		n.mx.Lock()
+		for _, conn := range n.mappings {
+			conn.Close()
+		}
+		n.mx.Unlock()
+		n.wg.Wait()
+	})
+	return n
+}
+
+// addMapping must be called with the mutex held.
+func (n *udpNAT) addMapping(client netip.AddrPort, conn *net.UDPConn) {
+	n.mappings[client] = conn
+	n.wg.Go(func() {
+		b := make([]byte, 1<<16)
+		for {
+			l, err := conn.Read(b)
+			if err != nil {
+				return
+			}
+			n.conn.WriteToUDPAddrPort(b[:l], client)
+		}
+	})
+}
+
+// Rebind makes the server receive the packets of a client from another socket.
+// Packets sent to the old socket are dropped from now on.
+func (n *udpNAT) Rebind(client netip.AddrPort, conn *net.UDPConn) error {
+	n.mx.Lock()
+	defer n.mx.Unlock()
+	client = netip.AddrPortFrom(client.Addr().Unmap(), client.Port())
+	old, ok := n.mappings[client]
+	if !ok {
+		return fmt.Errorf("no mapping for client %s", client)
+	}
+	n.addMapping(client, conn)
+	return old.Close()
+}
+
 // Path 1 is rebound by a NAT during a transfer: the client's packets on path 1 arrive from a new address.
 // The server migrates path 1 to the new address. Path 0 is not affected (section 5.1 of
 // draft-ietf-quic-multipath-21).
 func TestMultipathNATRebinding(t *testing.T) {
 	const size = 4 << 20
 	ln, serverEvents := listenMultipath(t, newUDPConnLocalhost(t))
-	proxy := quicproxy.Proxy{
-		Conn:       newUDPConnLocalhost(t),
-		ServerAddr: ln.Addr().(*net.UDPAddr),
-	}
-	require.NoError(t, proxy.Start())
-	defer proxy.Close()
+	nat := newUDPNAT(t, ln.Addr().(*net.UDPAddr))
 
 	conn0 := newLossyConn(t, net.IPv4(127, 0, 0, 1), 0)
 	conn1 := newLossyConn(t, secondLocalIP, 0)
-	c := dialMultipath(t, ln, serverEvents, proxy.LocalAddr(), conn0, conn1)
+	c := dialMultipath(t, ln, serverEvents, nat.conn.LocalAddr(), conn0, conn1)
 	serverPaths := c.server.Paths()
 	path0, ok := findPath(serverPaths, 0)
 	require.True(t, ok)
@@ -275,7 +350,7 @@ func TestMultipathNATRebinding(t *testing.T) {
 	runBidiTransfer(t, c.client, c.server, size, scaleDuration(30*time.Second), transferHooks{
 		client: func(offset int) {
 			if offset >= size/3 {
-				once.Do(func() { require.NoError(t, proxy.SwitchConn(conn1.localUDPAddr(), newConn)) })
+				once.Do(func() { require.NoError(t, nat.Rebind(conn1.localUDPAddr().AddrPort(), newConn)) })
 			}
 		},
 	})

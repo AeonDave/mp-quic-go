@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/quicvarint"
 
 	"github.com/stretchr/testify/require"
 )
@@ -32,15 +33,27 @@ func TestTokenGeneratorValidToken(t *testing.T) {
 	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 0, 1), Port: 1337}
 	connID1 := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef})
 	connID2 := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xc0, 0xde})
-	tokenEnc, err := tokenGen.NewRetryToken(addr, connID1, connID2, protocol.Version1)
+	tokenEnc, err := tokenGen.NewRetryToken(addr, connID1, connID2, protocol.Version2)
 	require.NoError(t, err)
 	decodedToken, err := tokenGen.DecodeToken(tokenEnc)
 	require.NoError(t, err)
+	require.True(t, decodedToken.IsRetryToken)
 	require.True(t, decodedToken.ValidateRemoteAddr(addr))
 	require.False(t, decodedToken.ValidateRemoteAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 0, 2), Port: 1337}))
 	require.WithinDuration(t, time.Now(), decodedToken.SentTime, 100*time.Millisecond)
 	require.Equal(t, connID1, decodedToken.OriginalDestConnectionID)
 	require.Equal(t, connID2, decodedToken.RetrySrcConnectionID)
+	require.Equal(t, protocol.Version2, decodedToken.Version)
+
+	tokenEnc, err = tokenGen.NewToken(addr, 1337*time.Microsecond, protocol.Version1)
+	require.NoError(t, err)
+	decodedToken, err = tokenGen.DecodeToken(tokenEnc)
+	require.NoError(t, err)
+	require.False(t, decodedToken.IsRetryToken)
+	require.True(t, decodedToken.ValidateRemoteAddr(addr))
+	require.WithinDuration(t, time.Now(), decodedToken.SentTime, 100*time.Millisecond)
+	require.Equal(t, 1337*time.Microsecond, decodedToken.RTT)
+	require.Equal(t, protocol.Version1, decodedToken.Version)
 }
 
 func TestTokenGeneratorRejectsInvalidTokens(t *testing.T) {
@@ -53,33 +66,40 @@ func TestTokenGeneratorRejectsInvalidTokens(t *testing.T) {
 func TestTokenGeneratorDecodingFailed(t *testing.T) {
 	tokenGen := newTokenGenerator(t)
 
-	invalidToken, err := tokenGen.tokenProtector.NewToken([]byte("foobar"))
+	invalidToken, err := tokenGen.tokenProtector.NewToken([]byte("foobarfoobarfoobar"))
 	require.NoError(t, err)
 	_, err = tokenGen.DecodeToken(invalidToken)
-	require.ErrorContains(t, err, "asn1")
+	require.EqualError(t, err, "unknown token type: 102")
 }
 
-func TestTokenGeneratorAdditionalPayload(t *testing.T) {
+func TestTokenGeneratorMalformedTokens(t *testing.T) {
 	tokenGen := newTokenGenerator(t)
 
-	tok, err := asn1.Marshal(token{RemoteAddr: []byte("foobar")})
+	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 0, 1), Port: 1337}
+	connID := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef})
+	enc, err := tokenGen.NewRetryToken(addr, connID, connID, protocol.Version1)
 	require.NoError(t, err)
-	tok = append(tok, []byte("rest")...)
-	enc, err := tokenGen.tokenProtector.NewToken(tok)
+	data, err := tokenGen.tokenProtector.DecodeToken(enc)
+	require.NoError(t, err)
+
+	for i := range data {
+		enc, err := tokenGen.tokenProtector.NewToken(data[:i])
+		require.NoError(t, err)
+		_, err = tokenGen.DecodeToken(enc)
+		require.Error(t, err)
+	}
+
+	enc, err = tokenGen.tokenProtector.NewToken(append(data, []byte("rest")...))
 	require.NoError(t, err)
 	_, err = tokenGen.DecodeToken(enc)
 	require.EqualError(t, err, "rest when unpacking token: 4")
-}
 
-func TestTokenGeneratorEmptyTokens(t *testing.T) {
-	tokenGen := newTokenGenerator(t)
-
-	emptyTok, err := asn1.Marshal(token{RemoteAddr: []byte("")})
+	b := newTokenPlaintext(tokenTypeRetry, addr, protocol.Version1, 0)
+	b = appendLengthPrefixed(b, make([]byte, protocol.MaxConnIDLen+1))
+	enc, err = tokenGen.tokenProtector.NewToken(appendLengthPrefixed(b, nil))
 	require.NoError(t, err)
-	emptyEnc, err := tokenGen.tokenProtector.NewToken(emptyTok)
-	require.NoError(t, err)
-	_, err = tokenGen.DecodeToken(emptyEnc)
-	require.NoError(t, err)
+	_, err = tokenGen.DecodeToken(enc)
+	require.EqualError(t, err, "invalid connection ID length: 21")
 }
 
 func TestTokenGeneratorIPv6(t *testing.T) {
@@ -117,56 +137,43 @@ func TestTokenGeneratorNonUDPAddr(t *testing.T) {
 	require.WithinDuration(t, time.Now(), token.SentTime, 100*time.Millisecond)
 }
 
-// legacyToken is the encoding of tokens before tokens could be valid for multiple addresses.
-type legacyToken struct {
-	IsRetryToken             bool
-	RemoteAddr               []byte
-	Timestamp                int64
-	RTT                      int64
-	OriginalDestConnectionID []byte
-	RetrySrcConnectionID     []byte
-}
-
-// A token for a single address is encoded exactly like before tokens could be valid for multiple addresses.
+// A token for a single address is encoded exactly like quic-go does, which doesn't support multiple addresses.
 func TestTokenGeneratorSingleAddressEncoding(t *testing.T) {
-	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 0, 1), Port: 1337}
-	encoded, err := asn1.Marshal(token{RemoteAddr: encodeRemoteAddr(addr), Timestamp: 1234567890, RTT: 4242})
-	require.NoError(t, err)
-	legacy, err := asn1.Marshal(legacyToken{RemoteAddr: encodeRemoteAddr(addr), Timestamp: 1234567890, RTT: 4242})
-	require.NoError(t, err)
-	require.Equal(t, legacy, encoded)
-
-	// the same applies to tokens created by NewToken
 	tokenGen := newTokenGenerator(t)
+	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 0, 1), Port: 1337}
 	tokenEnc, err := tokenGen.NewToken(addr, 1337*time.Microsecond, protocol.Version1)
 	require.NoError(t, err)
 	data, err := tokenGen.tokenProtector.DecodeToken(tokenEnc)
 	require.NoError(t, err)
-	var lt legacyToken
-	rest, err := asn1.Unmarshal(data, &lt)
-	require.NoError(t, err)
-	require.Empty(t, rest)
-	reencoded, err := asn1.Marshal(lt)
-	require.NoError(t, err)
-	require.Equal(t, data, reencoded)
-	require.Equal(t, encodeRemoteAddr(addr), lt.RemoteAddr)
-	require.Equal(t, int64(1337), lt.RTT)
+	require.Greater(t, len(data), 13)
+
+	expected := []byte{2 /* NEW_TOKEN token */, 0, 0, 0, 1 /* QUIC version */}
+	expected = append(expected, data[5:13]...) // timestamp
+	expected = append(expected, 17 /* address length */, tokenPrefixIP)
+	expected = append(expected, addr.IP.To16()...)
+	expected = append(expected, 0x45, 0x39) // RTT in microseconds
+	require.Equal(t, expected, data)
 }
 
-// Tokens issued before tokens could be valid for multiple addresses are still accepted.
+// Until v0.65, tokens were encoded using ASN.1. These tokens are not accepted anymore.
 func TestTokenGeneratorLegacyToken(t *testing.T) {
+	type legacyToken struct {
+		IsRetryToken             bool
+		RemoteAddr               []byte
+		Timestamp                int64
+		RTT                      int64
+		OriginalDestConnectionID []byte
+		RetrySrcConnectionID     []byte
+	}
+
 	tokenGen := newTokenGenerator(t)
 	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 0, 1), Port: 1337}
 	data, err := asn1.Marshal(legacyToken{RemoteAddr: encodeRemoteAddr(addr), Timestamp: time.Now().UnixNano(), RTT: 1000})
 	require.NoError(t, err)
 	tokenEnc, err := tokenGen.tokenProtector.NewToken(data)
 	require.NoError(t, err)
-	tok, err := tokenGen.DecodeToken(tokenEnc)
-	require.NoError(t, err)
-	require.False(t, tok.IsRetryToken)
-	require.True(t, tok.ValidateRemoteAddr(addr))
-	require.False(t, tok.ValidateRemoteAddr(&net.UDPAddr{IP: net.IPv4(192, 168, 0, 2), Port: 1337}))
-	require.Equal(t, time.Millisecond, tok.RTT)
+	_, err = tokenGen.DecodeToken(tokenEnc)
+	require.EqualError(t, err, "unknown token type: 48")
 }
 
 // A server using IETF Multipath QUIC issues tokens that are valid for multiple addresses of the client
@@ -192,14 +199,19 @@ func TestTokenGeneratorMultipleAddresses(t *testing.T) {
 	require.True(t, tok.ValidateRemoteAddr(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 1}))
 	require.False(t, tok.ValidateRemoteAddr(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 3), Port: 1340}))
 
-	// A decoder that doesn't know about the additional addresses ignores them.
+	// truncated tokens and tokens with additional data are rejected
 	data, err := tokenGen.tokenProtector.DecodeToken(tokenEnc)
 	require.NoError(t, err)
-	var lt legacyToken
-	rest, err := asn1.Unmarshal(data, &lt)
+	for i := range data {
+		enc, err := tokenGen.tokenProtector.NewToken(data[:i])
+		require.NoError(t, err)
+		_, err = tokenGen.DecodeToken(enc)
+		require.Error(t, err)
+	}
+	enc, err := tokenGen.tokenProtector.NewToken(append(data, []byte("rest")...))
 	require.NoError(t, err)
-	require.Empty(t, rest)
-	require.Equal(t, encodeRemoteAddr(addrs[0]), lt.RemoteAddr)
+	_, err = tokenGen.DecodeToken(enc)
+	require.EqualError(t, err, "rest when unpacking token: 4")
 
 	// a token can't be valid for more than MaxTokenAddrs addresses
 	_, err = tokenGen.NewToken(addrs[0], 0, protocol.Version1, append(addrs[1:], &net.UDPAddr{IP: net.IPv4(10, 0, 0, 3), Port: 1})...)
@@ -208,9 +220,13 @@ func TestTokenGeneratorMultipleAddresses(t *testing.T) {
 
 func TestTokenGeneratorTooManyAddresses(t *testing.T) {
 	tokenGen := newTokenGenerator(t)
-	addr := encodeRemoteAddr(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1})
-	data, err := asn1.Marshal(token{RemoteAddr: addr, AdditionalRemoteAddrs: [][]byte{addr, addr, addr, addr}})
-	require.NoError(t, err)
+	addr := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1}
+	data := newTokenPlaintext(tokenTypeNewTokenMultipleAddrs, addr, protocol.Version1, 0)
+	data = quicvarint.Append(data, 0) // RTT
+	data = quicvarint.Append(data, MaxTokenAddrs)
+	for range MaxTokenAddrs {
+		data = appendLengthPrefixed(data, encodeRemoteAddr(addr))
+	}
 	tokenEnc, err := tokenGen.tokenProtector.NewToken(data)
 	require.NoError(t, err)
 	_, err = tokenGen.DecodeToken(tokenEnc)
@@ -246,7 +262,7 @@ func BenchmarkTokenGeneratorDecodeToken(b *testing.B) {
 func TestTokenGeneratorVersion(t *testing.T) {
 	tokenGen := newTokenGenerator(t)
 	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 0, 1), Port: 1337}
-	for _, v := range []protocol.Version{protocol.Version1, protocol.Version2} {
+	for _, v := range []protocol.Version{protocol.Version1, protocol.Version2, 0, 0xffffffff} {
 		enc, err := tokenGen.NewToken(addr, time.Millisecond, v)
 		require.NoError(t, err)
 		tok, err := tokenGen.DecodeToken(enc)
@@ -260,12 +276,4 @@ func TestTokenGeneratorVersion(t *testing.T) {
 		require.True(t, tok.IsRetryToken)
 		require.Equal(t, v, tok.Version)
 	}
-
-	// invalid versions are rejected
-	data, err := asn1.Marshal(token{RemoteAddr: encodeRemoteAddr(addr), Timestamp: time.Now().UnixNano(), Version: -1})
-	require.NoError(t, err)
-	enc, err := tokenGen.tokenProtector.NewToken(data)
-	require.NoError(t, err)
-	_, err = tokenGen.DecodeToken(enc)
-	require.EqualError(t, err, "invalid QUIC version in token: -1")
 }

@@ -36,13 +36,10 @@ func (h *receivedPacketHistory) ReceivedPacket(p protocol.PacketNumber) bool /* 
 	}
 
 	isNew := h.addToRanges(p)
-	// Delete old ranges, if we're tracking too many of them.
+	// Delete the oldest range, if we're tracking too many of them.
 	// This is a DoS defense against a peer that sends us too many gaps.
 	if len(h.ranges) > protocol.MaxNumAckRanges {
-		h.ranges = slices.Delete(h.ranges, 0, len(h.ranges)-protocol.MaxNumAckRanges)
-		// Packets below the oldest range kept are not accepted anymore: they might be duplicates of packets
-		// in the deleted ranges (sections 12.3 and 13.2.3 of RFC 9000).
-		h.deletedBelow = max(h.deletedBelow, h.ranges[0].Start)
+		h.DeleteBelow(h.ranges[0].End + 1)
 	}
 	return isNew
 }

@@ -42,38 +42,32 @@ type Stream struct {
 	conn        *rawConn
 	frameParser *frameParser
 
-	bytesRemainingInFrame uint64
-
 	// the DATA frame being written: the unwritten part of its header, and the payload bytes still to write
 	frameHeader           []byte
 	bytesUnwrittenInFrame uint64
 
 	qlogger qlogwriter.Recorder
 
-	parseTrailer  func(io.Reader, *headersFrame) error
+	trailer       http.Header // nil unless a trailer section was received
 	parsedTrailer bool
-	// Set once the CONNECT method has completed: on the server for the streams of CONNECT requests,
-	// on the client when a 2xx response was received. Only DATA frames are allowed then (section 4.4 of RFC 9114).
-	isConnect bool
+	onlyData      bool // set once only DATA frames are allowed
 	// Set when a write failed before the frame was written completely, see Close.
 	// It is reset once the rest of the frame was written.
 	incompleteFrame atomic.Bool
 
-	missingHeader bool // set if the stream was taken over before the response header was sent
+	missingHeader bool // set until the response header was written: DATA frames can't be written before it
 }
 
 func newStream(
 	str datagramStream,
 	conn *rawConn,
 	trace *httptrace.ClientTrace,
-	parseTrailer func(io.Reader, *headersFrame) error,
 	qlogger qlogwriter.Recorder,
 ) *Stream {
 	return &Stream{
 		datagramStream: str,
 		conn:           conn,
 		qlogger:        qlogger,
-		parseTrailer:   parseTrailer,
 		frameParser: &frameParser{
 			r:         &tracingReader{Reader: str, trace: trace},
 			streamID:  str.StreamID(),
@@ -82,20 +76,24 @@ func newStream(
 	}
 }
 
+// newServerStream creates a stream that only writes DATA frames once the response header was written.
+func newServerStream(str datagramStream, conn *rawConn, qlogger qlogwriter.Recorder) *Stream {
+	s := newStream(str, conn, nil, qlogger)
+	s.missingHeader = true
+	return s
+}
+
 func (s *Stream) Read(b []byte) (int, error) {
 	s.addQlogProducer()
 	defer s.removeQlogProducer()
 
-	if s.bytesRemainingInFrame == 0 {
+	if !s.frameParser.HasMoreData() {
 	parseLoop:
 		for {
 			frame, err := s.frameParser.ParseNext(s.qlogger)
 			if err != nil {
 				if errors.Is(err, errPriorityUpdateForPush) || isControlStreamFrame(err) {
 					s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "")
-				}
-				if isTruncatedFrame(err) {
-					s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameError), "truncated frame")
 				}
 				return 0, maybeReplaceError(err)
 			}
@@ -107,13 +105,17 @@ func (s *Stream) Read(b []byte) (int, error) {
 					s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "DATA frame received after trailers")
 					return 0, errors.New("DATA frame received after trailers")
 				}
-				s.bytesRemainingInFrame = f.Length
+				if f.Length == 0 { // no payload to read
+					continue
+				}
 				break parseLoop
 			case *headersFrame:
-				if s.isConnect {
+				// Once the CONNECT method has completed, only DATA frames are allowed,
+				// and a HEADERS frame is a connection error of type H3_FRAME_UNEXPECTED (RFC 9114, Section 4.4).
+				if s.onlyData {
 					maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), f.Length)
-					s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "HEADERS frame on a CONNECT stream")
-					return 0, errors.New("HEADERS frame on a CONNECT stream")
+					s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "HEADERS frame received on a CONNECT stream")
+					return 0, errors.New("HEADERS frame received on a CONNECT stream")
 				}
 				if s.parsedTrailer {
 					maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), f.Length)
@@ -121,20 +123,7 @@ func (s *Stream) Read(b []byte) (int, error) {
 					return 0, errors.New("additional HEADERS frame received after trailers")
 				}
 				s.parsedTrailer = true
-				if err := s.parseTrailer(s.datagramStream, f); err != nil {
-					if err == io.EOF || isTruncatedFrame(err) {
-						s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameError), "truncated HEADERS frame")
-						return 0, io.ErrUnexpectedEOF
-					}
-					if qpackErr, ok := errors.AsType[*qpackConnectionError](err); ok {
-						s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeQPACKDecompressionFailed), qpackErr.Error())
-					} else if trailerErr, ok := errors.AsType[*trailerError](err); ok {
-						s.CancelRead(quic.StreamErrorCode(trailerErr.code))
-						s.CancelWrite(quic.StreamErrorCode(trailerErr.code))
-					}
-					return 0, maybeReplaceError(err)
-				}
-				return 0, nil
+				return 0, maybeReplaceError(s.readTrailer(f))
 			case *pushPromiseFrame:
 				s.conn.CloseWithError(quic.ApplicationErrorCode(s.conn.pushPromiseErrorCode()), "")
 				return 0, errors.New("peer sent a PUSH_PROMISE frame")
@@ -147,24 +136,170 @@ func (s *Stream) Read(b []byte) (int, error) {
 		}
 	}
 
-	var n int
-	var err error
-	if s.bytesRemainingInFrame < uint64(len(b)) {
-		n, err = s.datagramStream.Read(b[:s.bytesRemainingInFrame])
-	} else {
-		n, err = s.datagramStream.Read(b)
-	}
-	s.bytesRemainingInFrame -= uint64(n)
-	// The stream ended in the middle of a DATA frame (section 7.1 of RFC 9114).
-	if err == io.EOF && s.bytesRemainingInFrame > 0 {
-		s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameError), "truncated DATA frame")
-		return n, io.ErrUnexpectedEOF
-	}
+	n, err := s.frameParser.Read(b)
 	return n, maybeReplaceError(err)
 }
 
+// readTrailer reads and decodes the trailer section of hf.
+func (s *Stream) readTrailer(hf *headersFrame) error {
+	var fields *[]qpack.HeaderField
+	if s.qlogger != nil {
+		f := make([]qpack.HeaderField, 0, 16)
+		fields = &f
+	}
+	trailer, err := s.conn.ReadTrailer(s.frameParser, hf, fields)
+	isTooLarge := errors.Is(err, errHeadersFrameTooLarge) || errors.Is(err, errHeaderTooLarge)
+	if _, ok := errors.AsType[*fieldSectionReadError](err); ok && !isTooLarge {
+		return err
+	}
+	if err != nil {
+		maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), hf.Length)
+		if s.closeOnQPACKConnectionError(err) {
+			return err
+		}
+		// Malformed trailers are a stream error of type H3_MESSAGE_ERROR.
+		// Trailers exceeding the size limit are not malformed.
+		code := decodeErrorCode(err)
+		if isTooLarge {
+			code = quic.StreamErrorCode(ErrCodeExcessiveLoad)
+		}
+		s.CancelRead(code)
+		s.CancelWrite(code)
+		return err
+	}
+	if s.qlogger != nil {
+		qlogParsedHeadersFrame(s.qlogger, s.StreamID(), hf, *fields, nil)
+	}
+	s.trailer = trailer
+	return nil
+}
+
+// closeOnQPACKConnectionError closes the connection if err is a QPACK error that RFC 9204 requires
+// to be treated as a connection error. It reports whether the connection was closed.
+func (s *Stream) closeOnQPACKConnectionError(err error) bool {
+	qpackErr, ok := errors.AsType[*qpackConnectionError](err)
+	if ok {
+		s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeQPACKDecompressionFailed), qpackErr.Error())
+	}
+	return ok
+}
+
+// nextHeadersFrame parses the frame that starts a request or response, which must be a HEADERS frame.
+// On error, it resets the stream with errCode or closes the connection.
+func (s *Stream) nextHeadersFrame(errCode ErrCode) (*headersFrame, error) {
+	frame, err := s.frameParser.ParseNext(s.qlogger)
+	if err != nil {
+		if errors.Is(err, errPriorityUpdateForPush) || isControlStreamFrame(err) {
+			s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "")
+			return nil, err
+		}
+		s.CancelRead(quic.StreamErrorCode(errCode))
+		s.CancelWrite(quic.StreamErrorCode(errCode))
+		return nil, fmt.Errorf("http3: parsing frame failed: %w", maybeReplaceError(err))
+	}
+	if _, ok := frame.(*pushPromiseFrame); ok {
+		s.conn.CloseWithError(quic.ApplicationErrorCode(s.conn.pushPromiseErrorCode()), "")
+		return nil, errors.New("http3: peer sent a PUSH_PROMISE frame")
+	}
+	hf, ok := frame.(*headersFrame)
+	if !ok {
+		s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "expected first frame to be a HEADERS frame")
+		return nil, errors.New("http3: expected first frame to be a HEADERS frame")
+	}
+	return hf, nil
+}
+
+// readRequestHeader reads the request header.
+// If it exceeds our SETTINGS_MAX_FIELD_SECTION_SIZE, it returns errHeaderTooLarge, and the caller sends a 431.
+// On other errors, it resets the stream or closes the connection.
+func (s *Stream) readRequestHeader() (*http.Request, error) {
+	hf, err := s.nextHeadersFrame(ErrCodeRequestIncomplete)
+	if err != nil {
+		return nil, err
+	}
+	var fields *[]qpack.HeaderField
+	if s.qlogger != nil {
+		f := make([]qpack.HeaderField, 0, 16)
+		fields = &f
+	}
+	req, err := s.conn.ReadRequestHeader(s.frameParser, hf, fields)
+	if _, ok := errors.AsType[*fieldSectionReadError](err); ok {
+		maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), hf.Length)
+		if errors.Is(err, errHeadersFrameTooLarge) {
+			return nil, errHeaderTooLarge
+		}
+		s.CancelRead(quic.StreamErrorCode(ErrCodeRequestIncomplete))
+		s.CancelWrite(quic.StreamErrorCode(ErrCodeRequestIncomplete))
+		return nil, err
+	}
+	if s.closeOnQPACKConnectionError(err) {
+		maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), hf.Length)
+		return nil, err
+	}
+	if s.qlogger != nil {
+		qlogParsedHeadersFrame(s.qlogger, s.StreamID(), hf, *fields, err)
+	}
+	if err != nil {
+		if !errors.Is(err, errHeaderTooLarge) {
+			s.CancelRead(decodeErrorCode(err))
+			s.CancelWrite(decodeErrorCode(err))
+		}
+		return nil, err
+	}
+	return req, nil
+}
+
+// readResponseHeader reads a response header, informational or final.
+// On error, it resets the stream or closes the connection.
+func (s *Stream) readResponseHeader() (*http.Response, error) {
+	hf, err := s.nextHeadersFrame(ErrCodeFrameError)
+	if err != nil {
+		return nil, err
+	}
+	var fields *[]qpack.HeaderField
+	if s.qlogger != nil {
+		f := make([]qpack.HeaderField, 0, 16)
+		fields = &f
+	}
+	rsp, err := s.conn.ReadResponseHeader(s.frameParser, hf, fields)
+	if _, ok := errors.AsType[*fieldSectionReadError](err); ok {
+		maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), hf.Length)
+		if errors.Is(err, errHeadersFrameTooLarge) {
+			s.CancelRead(quic.StreamErrorCode(ErrCodeFrameError))
+			s.CancelWrite(quic.StreamErrorCode(ErrCodeFrameError))
+			return nil, err
+		}
+		s.CancelRead(quic.StreamErrorCode(ErrCodeRequestIncomplete))
+		s.CancelWrite(quic.StreamErrorCode(ErrCodeRequestIncomplete))
+		return nil, fmt.Errorf("http3: failed to read response headers: %w", maybeReplaceError(err))
+	}
+	if s.closeOnQPACKConnectionError(err) {
+		maybeQlogInvalidHeadersFrame(s.qlogger, s.StreamID(), hf.Length)
+		return nil, fmt.Errorf("http3: invalid response: %w", err)
+	}
+	if s.qlogger != nil {
+		qlogParsedHeadersFrame(s.qlogger, s.StreamID(), hf, *fields, err)
+	}
+	if err != nil {
+		s.CancelRead(decodeErrorCode(err))
+		s.CancelWrite(decodeErrorCode(err))
+		return nil, fmt.Errorf("http3: invalid response: %w", err)
+	}
+	return rsp, nil
+}
+
+// rejectTrailer makes Read treat a HEADERS frame as a connection error of type H3_FRAME_UNEXPECTED.
+func (s *Stream) rejectTrailer() {
+	s.onlyData = true
+}
+
+// receivedTrailer returns the trailer section, or nil if none was received.
+func (s *Stream) receivedTrailer() http.Header {
+	return s.trailer
+}
+
 func (s *Stream) hasMoreData() bool {
-	return s.bytesRemainingInFrame > 0
+	return s.frameParser.HasMoreData()
 }
 
 // hasUnfinishedFrame reports whether a Write failed partway through a DATA frame.
@@ -276,6 +411,16 @@ func (s *Stream) TryWriteAll(b []byte) error {
 	return nil
 }
 
+// writeHeader writes b, the unwritten part of a HEADERS frame.
+// DATA frames can be written once the final response header was written.
+func (s *Stream) writeHeader(b []byte, final bool) (int, error) {
+	n, err := s.writeUnframed(b)
+	if final && n == len(b) {
+		s.missingHeader = false
+	}
+	return n, err
+}
+
 func (s *Stream) writeUnframed(b []byte) (int, error) {
 	n, err := s.datagramStream.Write(b)
 	if n < len(b) {
@@ -286,14 +431,14 @@ func (s *Stream) writeUnframed(b []byte) (int, error) {
 	return n, maybeReplaceError(err)
 }
 
-// Close closes the stream for sending.
+// Close closes the send-direction of the stream.
 // If a write failed (for example, because the write deadline expired) and was not completed by a later write,
-// the last frame is incomplete. A stream ending in the middle of a frame is a connection error
-// (section 7.1 of RFC 9114), so the stream is reset with H3_REQUEST_CANCELLED instead.
+// the last DATA or HEADERS frame is incomplete. A stream ending in the middle of a frame is a connection error
+// (section 7.1 of RFC 9114), so the send-direction is reset with H3_REQUEST_CANCELLED instead.
 func (s *Stream) Close() error {
 	if s.incompleteFrame.Load() {
 		s.CancelWrite(quic.StreamErrorCode(ErrCodeRequestCanceled))
-		return nil
+		return errors.New("http3: stream reset after a write failed partway through a frame")
 	}
 	return s.datagramStream.Close()
 }
@@ -348,16 +493,14 @@ func (s *Stream) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 // MASQUE proxying protocols.
 // Stream and application errors are returned as *[Error], possibly wrapped.
 type RequestStream struct {
-	str *Stream
+	str  *Stream
+	conn *rawConn
 
 	responseBody io.ReadCloser // set by ReadResponse
 
-	decoder            *qpack.Decoder
 	requestWriter      *requestWriter
-	maxHeaderBytes     int
 	reqDone            chan<- struct{}
 	disableCompression bool
-	response           *http.Response
 
 	sentRequest   bool
 	requestedGzip bool
@@ -367,21 +510,17 @@ type RequestStream struct {
 
 func newRequestStream(
 	str *Stream,
+	conn *rawConn,
 	requestWriter *requestWriter,
 	reqDone chan<- struct{},
-	decoder *qpack.Decoder,
 	disableCompression bool,
-	maxHeaderBytes int,
-	rsp *http.Response,
 ) *RequestStream {
 	return &RequestStream{
 		str:                str,
+		conn:               conn,
 		requestWriter:      requestWriter,
 		reqDone:            reqDone,
-		decoder:            decoder,
 		disableCompression: disableCompression,
-		maxHeaderBytes:     maxHeaderBytes,
-		response:           rsp,
 	}
 }
 
@@ -485,6 +624,8 @@ func (s *RequestStream) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 // SendRequestHeader sends the HTTP request.
 //
 // It can only be used for requests that don't have a request body.
+// For Extended CONNECT requests, it blocks until the server's SETTINGS were received,
+// or until [RequestStream.Context] is canceled.
 // It is invalid to call it more than once.
 func (s *RequestStream) SendRequestHeader(req *http.Request) error {
 	if !s.str.addQlogProducer() {
@@ -503,6 +644,12 @@ func (s *RequestStream) sendRequestHeader(req *http.Request) error {
 	if s.sentRequest {
 		return errors.New("http3: invalid duplicate use of RequestStream.SendRequestHeader")
 	}
+	// RFC 8441, Section 3 allows Extended CONNECT only once the server's SETTINGS enabled it.
+	if isExtendedConnectRequest(req) {
+		if err := s.conn.WaitForExtendedConnect(s.str.Context()); err != nil {
+			return maybeReplaceError(err)
+		}
+	}
 	if !s.disableCompression && req.Method != http.MethodHead &&
 		req.Header.Get("Accept-Encoding") == "" && req.Header.Get("Range") == "" {
 		s.requestedGzip = true
@@ -510,6 +657,11 @@ func (s *RequestStream) sendRequestHeader(req *http.Request) error {
 	s.isConnect = req.Method == http.MethodConnect
 	s.isHead = req.Method == http.MethodHead
 	s.sentRequest = true
+	// HTTP Datagrams received for a request without datagram semantics abort the request (RFC 9297, Section 2).
+	// Only Extended CONNECT requests can define such semantics.
+	if !isExtendedConnectRequest(req) {
+		s.conn.RejectDatagrams(s.StreamID())
+	}
 	return maybeReplaceError(s.requestWriter.WriteRequestHeader(s.str.datagramStream, req, s.requestedGzip, s.str.StreamID(), s.str.qlogger))
 }
 
@@ -537,78 +689,14 @@ func (s *RequestStream) ReadResponse() (*http.Response, error) {
 	if !s.sentRequest {
 		return nil, errors.New("http3: invalid use of RequestStream.ReadResponse before SendRequestHeader")
 	}
-	frame, err := s.str.frameParser.ParseNext(s.str.qlogger)
+	res, err := s.str.readResponseHeader()
 	if err != nil {
-		if errors.Is(err, errPriorityUpdateForPush) || isControlStreamFrame(err) {
-			s.str.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "")
-			return nil, err
-		}
-		if isTruncatedFrame(err) {
-			s.str.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameError), "truncated frame")
-			return nil, err
-		}
-		s.str.CancelRead(quic.StreamErrorCode(ErrCodeFrameError))
-		s.str.CancelWrite(quic.StreamErrorCode(ErrCodeFrameError))
-		return nil, fmt.Errorf("http3: parsing frame failed: %w", maybeReplaceError(err))
-	}
-	if _, ok := frame.(*pushPromiseFrame); ok {
-		s.str.conn.CloseWithError(quic.ApplicationErrorCode(s.str.conn.pushPromiseErrorCode()), "")
-		return nil, errors.New("http3: peer sent a PUSH_PROMISE frame")
-	}
-	hf, ok := frame.(*headersFrame)
-	if !ok {
-		s.str.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameUnexpected), "expected first frame to be a HEADERS frame")
-		return nil, errors.New("http3: expected first frame to be a HEADERS frame")
-	}
-	if hf.Length > uint64(s.maxHeaderBytes) {
-		maybeQlogInvalidHeadersFrame(s.str.qlogger, s.str.StreamID(), hf.Length)
-		s.str.CancelRead(quic.StreamErrorCode(ErrCodeFrameError))
-		s.str.CancelWrite(quic.StreamErrorCode(ErrCodeFrameError))
-		return nil, fmt.Errorf("http3: HEADERS frame too large: %d bytes (max: %d)", hf.Length, s.maxHeaderBytes)
-	}
-	headerBlock, err := readHeaderBlock(s.str.datagramStream, hf.Length)
-	if err != nil {
-		maybeQlogInvalidHeadersFrame(s.str.qlogger, s.str.StreamID(), hf.Length)
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			s.str.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameError), "truncated HEADERS frame")
-			return nil, fmt.Errorf("http3: failed to read response headers: %w", io.ErrUnexpectedEOF)
-		}
-		s.str.CancelRead(quic.StreamErrorCode(ErrCodeRequestIncomplete))
-		s.str.CancelWrite(quic.StreamErrorCode(ErrCodeRequestIncomplete))
-		return nil, fmt.Errorf("http3: failed to read response headers: %w", maybeReplaceError(err))
-	}
-	headerBlock, err = checkFieldSection(headerBlock)
-	if err != nil {
-		maybeQlogInvalidHeadersFrame(s.str.qlogger, s.str.StreamID(), hf.Length)
-		s.str.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeQPACKDecompressionFailed), err.Error())
-		return nil, fmt.Errorf("http3: invalid response: %w", err)
-	}
-	decodeFn := s.decoder.Decode(headerBlock)
-	var hfs []qpack.HeaderField
-	if s.str.qlogger != nil {
-		hfs = make([]qpack.HeaderField, 0, 16)
-	}
-	res := s.response
-	err = updateResponseFromHeaders(res, decodeFn, s.maxHeaderBytes, &hfs)
-	if s.str.qlogger != nil {
-		qlogParsedHeadersFrame(s.str.qlogger, s.str.StreamID(), hf, hfs, err)
-	}
-	if err != nil {
-		errCode := ErrCodeMessageError
-		if _, ok := errors.AsType[*qpackError](err); ok {
-			errCode = ErrCodeQPACKDecompressionFailed
-		}
-		s.str.CancelRead(quic.StreamErrorCode(errCode))
-		s.str.CancelWrite(quic.StreamErrorCode(errCode))
-		return nil, fmt.Errorf("http3: invalid response: %w", err)
+		return nil, err
 	}
 
 	isInformational := res.StatusCode >= 100 && res.StatusCode < 200
 	isNoContent := res.StatusCode == http.StatusNoContent
 	isSuccessfulConnect := s.isConnect && res.StatusCode >= 200 && res.StatusCode < 300
-	// Once the CONNECT method has completed, only DATA frames are allowed on the stream (section 4.4 of RFC 9114).
-	// The response to a CONNECT request that failed can have trailers.
-	s.str.isConnect = isSuccessfulConnect
 
 	// Enforce the Content-Length (section 4.1.2 of RFC 9114).
 	contentLength := res.ContentLength
@@ -617,10 +705,14 @@ func (s *RequestStream) ReadResponse() (*http.Response, error) {
 		contentLength = 0
 	}
 	// A successful CONNECT response starts a tunnel, even if it's a 204.
+	// Its Content-Length must be ignored, see section 9.3.6 of RFC 9110.
 	if isSuccessfulConnect {
-		contentLength = res.ContentLength
+		contentLength = -1
+		// Once the CONNECT method has completed, only DATA frames are allowed on the stream (section 4.4 of RFC 9114).
+		// The response to a CONNECT request that failed can have trailers.
+		s.str.rejectTrailer()
 	}
-	respBody := newResponseBody(s.str, contentLength, s.reqDone)
+	respBody := newResponseBody(s.str, contentLength, &res.Trailer, s.reqDone)
 
 	// Rules for when to set Content-Length are defined in https://tools.ietf.org/html/rfc7230#section-3.3.2.
 	if (isInformational || isNoContent || isSuccessfulConnect) && res.ContentLength == -1 {

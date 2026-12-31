@@ -33,7 +33,7 @@ func (c *Conn) maybeOpenAutoPaths() {
 	c.autoPathsStarted = true
 
 	remoteAddr := c.conn.RemoteAddr()
-	if c.peerParams.DisableActiveMigration && peerAddrsEqual(remoteAddr, c.peerHandshakeAddr) {
+	if c.peerParams.Load().DisableActiveMigration && peerAddrsEqual(remoteAddr, c.peerHandshakeAddr) {
 		c.logger.Debugf("Not opening paths: the server disabled active migration to its handshake address.")
 		return
 	}
@@ -87,7 +87,7 @@ func (c *Conn) maybeOpenAutoPaths() {
 // hasMultipleSockets says if the connection sends from multiple sockets, i.e. if it uses a MultiSocketManager.
 func (c *Conn) hasMultipleSockets() bool {
 	if sc, ok := c.conn.(*sconn); ok {
-		_, ok := sc.rawConn.(interface{ LocalAddrs() []net.IP })
+		_, ok := sc.Conn.(interface{ LocalAddrs() []net.IP })
 		return ok
 	}
 	return false
@@ -98,7 +98,7 @@ func (c *Conn) autoPathAddrs() []net.IP {
 		return append([]net.IP(nil), c.config.MultipathAutoAddrs...)
 	}
 	if sc, ok := c.conn.(*sconn); ok {
-		if provider, ok := sc.rawConn.(interface {
+		if provider, ok := sc.Conn.(interface {
 			LocalAddrs() []net.IP
 		}); ok {
 			return provider.LocalAddrs()

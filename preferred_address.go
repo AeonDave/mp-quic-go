@@ -11,6 +11,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
@@ -71,7 +72,7 @@ type preferredAddrTransport struct {
 // setup validates the preferred address of the listener's Transport t.
 // It initializes the other Transports used for the preferred address,
 // and returns the connection that the listener's connections send on.
-func (pa *PreferredAddress) setup(t *Transport) (*serverPreferredAddr, rawConn, error) {
+func (pa *PreferredAddress) setup(t *Transport) (*serverPreferredAddr, udp.Conn, error) {
 	if !pa.IPv4.IsValid() && !pa.IPv6.IsValid() {
 		return nil, nil, errors.New("quic: preferred address without an IPv4 and an IPv6 address")
 	}
@@ -97,7 +98,7 @@ func (pa *PreferredAddress) setup(t *Transport) (*serverPreferredAddr, rawConn, 
 		ipv4: netip.AddrPortFrom(pa.IPv4.Addr().Unmap(), pa.IPv4.Port()),
 		ipv6: pa.IPv6,
 	}
-	conns := make(map[netip.Addr]rawConn, 2)
+	conns := make(map[netip.Addr]udp.Conn, 2)
 	for _, a := range []struct {
 		addr netip.AddrPort
 		tr   *Transport
@@ -143,12 +144,12 @@ func (pa *PreferredAddress) setup(t *Transport) (*serverPreferredAddr, rawConn, 
 	if len(conns) == 0 {
 		return spa, t.conn, nil
 	}
-	return spa, &preferredAddrConn{rawConn: t.conn, conns: conns}, nil
+	return spa, &preferredAddrConn{Conn: t.conn, conns: conns}, nil
 }
 
 // checkListenerReceives checks that the listener's connection can receive the packets sent to the preferred address:
 // a socket bound to the unspecified address and the port of the preferred address, or a MultiSocketManager.
-func checkListenerReceives(conn rawConn, addr netip.AddrPort) error {
+func checkListenerReceives(conn udp.Conn, addr netip.AddrPort) error {
 	if _, ok := conn.(*MultiSocketManager); ok {
 		return nil
 	}
@@ -184,9 +185,9 @@ func validatePreferredAddr(addr netip.AddrPort, ipv4 bool) error {
 // Packets sent from the preferred address, i.e. with the preferred address in the packet info,
 // are sent on that Transport's connection.
 type preferredAddrConn struct {
-	rawConn // the connection of the listener's Transport
+	udp.Conn // the connection of the listener's Transport
 
-	conns map[netip.Addr]rawConn
+	conns map[netip.Addr]udp.Conn
 }
 
 var (
@@ -194,14 +195,14 @@ var (
 	_ localAddrSelector = &preferredAddrConn{}
 )
 
-func (c *preferredAddrConn) connFor(info packetInfo) rawConn {
-	if conn, ok := c.conns[info.addr.Unmap()]; ok && info.addr.IsValid() {
+func (c *preferredAddrConn) connFor(info udp.PacketInfo) udp.Conn {
+	if conn, ok := c.conns[info.Addr.Unmap()]; ok && info.Addr.IsValid() {
 		return conn
 	}
-	return c.rawConn
+	return c.Conn
 }
 
-func (c *preferredAddrConn) WritePacketWithInfo(b []byte, addr net.Addr, info packetInfo, gsoSize uint16, ecn protocol.ECN) (int, error) {
+func (c *preferredAddrConn) WritePacketWithInfo(b []byte, addr net.Addr, info udp.PacketInfo, gsoSize uint16, ecn protocol.ECN) (int, error) {
 	conn := c.connFor(info)
 	if w, ok := conn.(packetInfoWriter); ok {
 		return w.WritePacketWithInfo(b, addr, info, gsoSize, ecn)
@@ -209,15 +210,15 @@ func (c *preferredAddrConn) WritePacketWithInfo(b []byte, addr net.Addr, info pa
 	return conn.WritePacket(b, addr, info.OOB(), gsoSize, ecn)
 }
 
-func (c *preferredAddrConn) localAddrFor(info packetInfo) net.Addr {
+func (c *preferredAddrConn) localAddrFor(info udp.PacketInfo) net.Addr {
 	return sendLocalAddr(c.connFor(info), info)
 }
 
-// capabilities returns the capabilities that all connections have.
-func (c *preferredAddrConn) capabilities() connCapabilities {
-	capabilities := c.rawConn.capabilities()
+// Capabilities returns the capabilities that all connections have.
+func (c *preferredAddrConn) Capabilities() udp.Capabilities {
+	capabilities := c.Conn.Capabilities()
 	for _, conn := range c.conns {
-		cc := conn.capabilities()
+		cc := conn.Capabilities()
 		capabilities.DF = capabilities.DF && cc.DF
 		capabilities.GSO = capabilities.GSO && cc.GSO
 		capabilities.ECN = capabilities.ECN && cc.ECN
@@ -240,7 +241,7 @@ func (h *preferredAddrPacketHandler) handlePacket(p receivedPacket) {
 	if a, ok := netAddrToAddrPort(p.remoteAddr); !ip.IsValid() || (ok && !a.Addr().Is4() && h.ipv6.IsValid()) {
 		ip = h.ipv6
 	}
-	p.info.addr = ip
+	p.info.Addr = ip
 	h.pathReceiver.handlePacket(p)
 }
 
@@ -255,11 +256,11 @@ type preferredAddrServer struct {
 
 // localAddr returns the preferred address that a packet was received on,
 // or the invalid address if it was received on another address.
-func (s *preferredAddrServer) localAddr(info packetInfo) netip.Addr {
-	if s == nil || !info.addr.IsValid() {
+func (s *preferredAddrServer) localAddr(info udp.PacketInfo) netip.Addr {
+	if s == nil || !info.Addr.IsValid() {
 		return netip.Addr{}
 	}
-	addr := info.addr.Unmap()
+	addr := info.Addr.Unmap()
 	if addr == s.ipv4 || addr == s.ipv6 {
 		return addr
 	}
@@ -275,7 +276,7 @@ func (s *preferredAddrServer) currentLocalAddr() netip.Addr {
 }
 
 // isMigration says if a packet received on path id would make the path migrate to a preferred address.
-func (s *preferredAddrServer) isMigration(id protocol.PathID, info packetInfo) bool {
+func (s *preferredAddrServer) isMigration(id protocol.PathID, info udp.PacketInfo) bool {
 	if s == nil || id != 0 {
 		return false
 	}
@@ -292,7 +293,7 @@ func (s *preferredAddrServer) migrated(local netip.Addr) {
 // packets received on the original address are dropped (section 9.6.2 of RFC 9000).
 // Newer packets SHOULD be dropped. Delayed packets are dropped as well: processing them would require responding
 // to PATH_CHALLENGE frames on the original address.
-func (s *preferredAddrServer) dropsPacket(id protocol.PathID, info packetInfo) bool {
+func (s *preferredAddrServer) dropsPacket(id protocol.PathID, info udp.PacketInfo) bool {
 	return s != nil && id == 0 && s.current.IsValid() && !s.localAddr(info).IsValid()
 }
 
@@ -523,7 +524,7 @@ func (c *Conn) handlePreferredAddrTimers(now monotime.Time) error {
 func (c *Conn) sendPreferredAddrProbe(connID protocol.ConnectionID, frames []ackhandler.Frame, now monotime.Time) error {
 	m := c.prefAddrMigration
 	conn := c.conn
-	var info packetInfo
+	var info udp.PacketInfo
 	if c.mp != nil && c.mp.active {
 		if !c.preferredAddrPathUsable() {
 			return nil
@@ -631,7 +632,7 @@ func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 	} else {
 		m.state = preferredAddrMigrated
 		c.connIDManager.UseConnIDForPath(preferredAddrPathID, invalidPathID)
-		c.conn.ChangeRemoteAddr(m.addr, packetInfo{})
+		c.conn.ChangeRemoteAddr(m.addr, udp.PacketInfo{})
 		if c.qlogger != nil {
 			c.qlogTupleAssigned("", c.conn.LocalAddr(), m.addr)
 		}

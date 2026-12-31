@@ -20,6 +20,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
@@ -782,8 +783,8 @@ func TestMultipathPath0Transfer(t *testing.T) {
 		}
 
 		// The closing and draining periods last 3 times the largest PTO among all paths.
-		clientDeadline := clientClosed.Add(3 * p.client.sentPacketHandler.MaxPTO(false))
-		serverDeadline := serverClosed.Add(3 * p.server.sentPacketHandler.MaxPTO(false))
+		clientDeadline := clientClosed.Add(3 * p.client.sentPacketHandler.MaxPTO(true))
+		serverDeadline := serverClosed.Add(3 * p.server.sentPacketHandler.MaxPTO(true))
 		var clientConnID, serverConnID protocol.ConnectionID
 		for _, connID := range p.client.connIDGenerator.paths[1].active {
 			clientConnID = connID
@@ -829,7 +830,7 @@ func newIETFMultipathTestConnection(
 	c.connIDGenerator.generator = &protocol.DefaultConnectionIDGenerator{ConnLen: c.srcConnIDLen}
 	c.advertisedMultipath = true
 	c.frameParser.EnableMultipath()
-	c.peerParams = &wire.TransportParameters{HasInitialMaxPathID: true, InitialMaxPathID: peerMaxPathID, ActiveConnectionIDLimit: 4}
+	c.peerParams.Store(&wire.TransportParameters{HasInitialMaxPathID: true, InitialMaxPathID: peerMaxPathID, ActiveConnectionIDLimit: 4})
 	c.mp = newMultipathState(localMaxPathID, peerMaxPathID)
 	require.NoError(t, c.connIDGenerator.SetMaxActiveConnIDs(4))
 	if activate {
@@ -1380,7 +1381,7 @@ func TestMultipathPathAbandonOnlyPathClosesConnection(t *testing.T) {
 		tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
 			func(e *qerr.TransportError, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (*coalescedPacket, error) {
 				closeErr = e
-				b := getPacketBuffer()
+				b := udp.GetPacketBuffer()
 				b.Data = append(b.Data, []byte("connection close")...)
 				return &coalescedPacket{buffer: b}, nil
 			},

@@ -9,6 +9,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/quicvarint"
 	"github.com/stretchr/testify/require"
@@ -201,14 +202,14 @@ func TestIETFMultipathFramesAdvertised(t *testing.T) {
 					tc = newServerTestConnection(t, nil, config, false)
 				}
 				tc.conn.frameParser.EnableMultipath()
-				require.Nil(t, tc.conn.peerParams)
+				require.Nil(t, tc.conn.peerParams.Load())
 
 				for _, encLevel := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake, protocol.Encryption0RTT} {
 					_, _, _, err := tc.conn.handleFrames(data, protocol.ConnectionID{}, encLevel, nil, monotime.Now())
 					require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: frameType}, "encryption level %s", encLevel)
 				}
 
-				tc.conn.peerParams = &wire.TransportParameters{}
+				tc.conn.peerParams.Store(&wire.TransportParameters{})
 				_, _, _, err := tc.conn.handleFrames(data, protocol.ConnectionID{}, protocol.Encryption1RTT, nil, monotime.Now())
 				require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: frameType})
 				require.Empty(t, handler.frameTypes)
@@ -219,12 +220,12 @@ func TestIETFMultipathFramesAdvertised(t *testing.T) {
 
 func TestPacketInfoFromPathInfo(t *testing.T) {
 	// For sockets bound to an unspecified address, the kernel selects the source address.
-	require.Equal(t, packetInfo{}, packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{IP: net.IPv6unspecified, Port: 1234}}))
-	require.Equal(t, packetInfo{}, packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{IP: net.IPv4zero, Port: 1234}}))
-	require.Equal(t, packetInfo{}, packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{Port: 1234}}))
+	require.Equal(t, udp.PacketInfo{}, packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{IP: net.IPv6unspecified, Port: 1234}}))
+	require.Equal(t, udp.PacketInfo{}, packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{IP: net.IPv4zero, Port: 1234}}))
+	require.Equal(t, udp.PacketInfo{}, packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{Port: 1234}}))
 
 	info := packetInfoFromPathInfo(PathInfo{LocalAddr: &net.UDPAddr{IP: net.IPv4(192, 168, 1, 2), Port: 1234}, IfIndex: 3})
-	require.True(t, info.addr.Is4())
-	require.Equal(t, "192.168.1.2", info.addr.String())
-	require.Equal(t, uint32(3), info.ifIndex)
+	require.True(t, info.Addr.Is4())
+	require.Equal(t, "192.168.1.2", info.Addr.String())
+	require.Equal(t, uint32(3), info.IfIndex)
 }

@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-This version is based on [quic-go v0.65.0](https://github.com/quic-go/quic-go/releases/tag/v0.65.0). The quic-go
-release notes for v0.64.0 to v0.65.0 list all upstream changes. How they apply to the features of this module:
+This version is based on [quic-go v0.66.0](https://github.com/quic-go/quic-go/releases/tag/v0.66.0). The quic-go
+release notes for v0.64.0 to v0.66.0 list all upstream changes. How they apply to the features of this module:
 
 - Reordering: quic-go adapts the loss detection thresholds when packets were declared lost, but are acknowledged
   later, and NewReno undoes the reduction of its congestion window. With IETF Multipath QUIC, this happens per path,
@@ -27,6 +27,23 @@ release notes for v0.64.0 to v0.65.0 list all upstream changes. How they apply t
   the stream with H3_MESSAGE_ERROR. A short request doesn't reset it anymore, so that the handler can send a response.
 - HTTP/3: a stream is only reset when it is closed after a failed write if the last frame is still incomplete. The next
   write now completes the frame. This also applies to informational (1xx) response headers.
+- ECN is only used after the handshake is confirmed. After a migration, ECN is disabled until the packets sent to the old
+  address had time to arrive or get lost, and is then validated again. With IETF Multipath QUIC, this happens per path.
+- The server sends a new address validation token after a client migrated without IETF Multipath QUIC as well. The token
+  contains the RTT measured before the migration, also when a path of IETF Multipath QUIC migrates.
+- A new connection ID is issued when the peer retires the connection ID used during the handshake.
+- The closing and draining periods include the peer's max_ack_delay. With IETF Multipath QUIC, they last 3 times the
+  largest PTO of all paths.
+- Losses that turn out to be spurious are subtracted from `ConnectionStats.PacketsLost` and `ConnectionStats.BytesLost`,
+  on every path.
+- Stream Resets with Partial Delivery: if the peer's flow control limits don't allow sending the data up to the reliable
+  size, the RESET_STREAM_AT frame is sent as soon as the limits are increased. Before, it was sent after this data.
+- The AEAD integrity limit applies to the packets of all keys, and of all paths.
+- Frame types that aren't encoded with the minimal length are rejected with a PROTOCOL_VIOLATION.
+- HTTP/3: HTTP Datagrams received for a request other than an Extended CONNECT request abort the request with
+  H3_DATAGRAM_ERROR.
+- Session tickets and address validation tokens issued by earlier versions are not accepted. Clients using them do a full
+  handshake, and their address is validated again.
 
 Incompatible changes from quic-go:
 

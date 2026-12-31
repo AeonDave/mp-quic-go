@@ -56,9 +56,9 @@ type pathKeys struct {
 	prevRcvAEAD cipher.AEAD
 	sendAEAD    cipher.AEAD
 
-	highestRcvdPN           protocol.PacketNumber // highest packet number received (which could be successfully unprotected)
-	firstRcvdWithCurrentKey protocol.PacketNumber
-	firstSentWithCurrentKey protocol.PacketNumber
+	highestRcvdPN            protocol.PacketNumber // highest packet number received (which could be successfully unprotected)
+	lowestRcvdWithCurrentKey protocol.PacketNumber
+	firstSentWithCurrentKey  protocol.PacketNumber
 	// Largest packet number acknowledged by the most recent ACK frame.
 	// It decreases if a reordered ACK frame acknowledges a lower packet number than an earlier ACK frame.
 	largestAcked protocol.PacketNumber
@@ -69,11 +69,11 @@ type pathKeys struct {
 
 func newPathKeys(id protocol.PathID) pathKeys {
 	return pathKeys{
-		id:                      id,
-		firstRcvdWithCurrentKey: protocol.InvalidPacketNumber,
-		firstSentWithCurrentKey: protocol.InvalidPacketNumber,
-		largestAcked:            protocol.InvalidPacketNumber,
-		highestRcvdWithOldKeys:  protocol.InvalidPacketNumber,
+		id:                       id,
+		lowestRcvdWithCurrentKey: protocol.InvalidPacketNumber,
+		firstSentWithCurrentKey:  protocol.InvalidPacketNumber,
+		largestAcked:             protocol.InvalidPacketNumber,
+		highestRcvdWithOldKeys:   protocol.InvalidPacketNumber,
 	}
 }
 
@@ -94,14 +94,14 @@ const (
 // Exactly one set of keys is selected, so that a packet is decrypted at most once (RFC 9001, Section 6.3).
 func selectReceiveKey(
 	kp, currentKeyPhase protocol.KeyPhaseBit,
-	pn, firstRcvdWithCurrentKey protocol.PacketNumber,
+	pn, lowestRcvdWithCurrentKey protocol.PacketNumber,
 	havePrevKeys bool,
 ) receiveKey {
 	if kp == currentKeyPhase {
 		return receiveKeyCurrent
 	}
-	if firstRcvdWithCurrentKey != protocol.InvalidPacketNumber {
-		if pn < firstRcvdWithCurrentKey {
+	if lowestRcvdWithCurrentKey != protocol.InvalidPacketNumber {
+		if pn < lowestRcvdWithCurrentKey {
 			return receiveKeyPrevious
 		}
 		return receiveKeyNext
@@ -119,7 +119,6 @@ type updatableAEAD struct {
 	firstPacketNumber  protocol.PacketNumber
 	handshakeConfirmed bool
 
-	invalidPacketLimit uint64
 	// The number of packets that can be sent with one set of keys, 0 if there's no limit (section 6.6 of RFC 9001).
 	confidentialityLimit uint64
 	invalidPacketCount   uint64
@@ -292,7 +291,7 @@ func (a *updatableAEAD) rollKeys() {
 }
 
 func (a *updatableAEAD) rollPathKeys(p *pathKeys) {
-	p.firstRcvdWithCurrentKey = protocol.InvalidPacketNumber
+	p.lowestRcvdWithCurrentKey = protocol.InvalidPacketNumber
 	p.firstSentWithCurrentKey = protocol.InvalidPacketNumber
 	// all packets received so far were protected with keys older than the new keys
 	p.highestRcvdWithOldKeys = p.highestRcvdPN
@@ -371,22 +370,18 @@ func (a *updatableAEAD) setAEADParameters(aead cipher.AEAD, suite cipherSuite) {
 	a.suite = suite
 	switch suite.ID {
 	case tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384:
-		a.invalidPacketLimit = protocol.InvalidPacketLimitAES
 		a.confidentialityLimit = protocol.ConfidentialityLimitAES
 	case tls.TLS_CHACHA20_POLY1305_SHA256:
-		a.invalidPacketLimit = protocol.InvalidPacketLimitChaCha
 		// The confidentiality limit of ChaCha20-Poly1305 is larger than the number of packet numbers.
 	default:
 		panic(fmt.Sprintf("unknown cipher suite %d", suite.ID))
 	}
 }
 
-func (a *updatableAEAD) DecodePacketNumber(wirePN protocol.PacketNumber, wirePNLen protocol.PacketNumberLen) protocol.PacketNumber {
-	return protocol.DecodePacketNumber(wirePNLen, a.path0.highestRcvdPN, wirePN)
-}
-
-// DecodePacketNumberForPath decodes the packet number of a packet received on a path.
+// DecodePacketNumberForPath decodes the packet number of a packet received on a path other than path 0.
 // With the multipath extension, every path has its own packet number space.
+// The packet number space of path 0 is shared with 0-RTT packets. The packetUnpacker keeps track of it,
+// and decodes the packet numbers of path 0.
 func (a *updatableAEAD) DecodePacketNumberForPath(pathID protocol.PathID, wirePN protocol.PacketNumber, wirePNLen protocol.PacketNumberLen) protocol.PacketNumber {
 	var largest protocol.PacketNumber
 	if p := a.lookupPath(pathID); p != nil {
@@ -419,7 +414,12 @@ func (a *updatableAEAD) openForPath(p *pathKeys, dst, src []byte, rcvTime monoti
 		// The integrity limit applies to the packets received on all paths
 		// (draft-ietf-quic-multipath, Section 7.3).
 		a.invalidPacketCount++
-		if a.invalidPacketCount >= a.invalidPacketLimit {
+		// RFC 9001, Section 6.6 counts failures across all keys.
+		// To avoid sharing a counter with the long header openers, we subtract their limits:
+		// Initial (twice, after a Retry), Handshake and 0-RTT.
+		// Closing earlier than required doesn't matter in practice:
+		// an attacker still needs more than 2^35 forged packets.
+		if a.invalidPacketCount >= a.suite.IntegrityLimit()-4*protocol.InvalidPacketLimitLongHeader {
 			return nil, &qerr.TransportError{ErrorCode: qerr.AEADLimitReached}
 		}
 	}
@@ -446,7 +446,7 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 	}
 	a.initRcvAEADs(p)
 	binary.BigEndian.PutUint64(a.nonceBuf[:], uint64(pn))
-	key := selectReceiveKey(kp, a.keyPhase.Bit(), pn, p.firstRcvdWithCurrentKey, p.prevRcvAEAD != nil)
+	key := selectReceiveKey(kp, a.keyPhase.Bit(), pn, p.lowestRcvdWithCurrentKey, p.prevRcvAEAD != nil)
 	if key == receiveKeyPrevious {
 		if p.prevRcvAEAD == nil {
 			return nil, ErrKeysDropped
@@ -493,7 +493,7 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 				KeyPhase: a.keyPhase,
 			})
 		}
-		p.firstRcvdWithCurrentKey = pn
+		p.lowestRcvdWithCurrentKey = pn
 		a.rcvdWithCurrentKey = true
 		return dec, err
 	}
@@ -516,11 +516,11 @@ func (a *updatableAEAD) open(p *pathKeys, dst, src []byte, rcvTime monotime.Time
 		}
 		a.rcvdWithCurrentKey = true
 	}
-	// With the multipath extension, track the lowest packet number received with the current keys:
+	// Track the lowest packet number received with the current keys on every path:
 	// only packets with a lower packet number are opened with the previous keys (RFC 9001, Section 6.5),
 	// so the previous keys are never used for a higher packet number than the current keys (RFC 9001, Section 6.4).
-	if p.firstRcvdWithCurrentKey == protocol.InvalidPacketNumber || (a.multipath && pn < p.firstRcvdWithCurrentKey) {
-		p.firstRcvdWithCurrentKey = pn
+	if p.lowestRcvdWithCurrentKey == protocol.InvalidPacketNumber || pn < p.lowestRcvdWithCurrentKey {
+		p.lowestRcvdWithCurrentKey = pn
 	}
 	return dec, err
 }
@@ -621,6 +621,8 @@ func (a *updatableAEAD) updateAllowed() bool {
 		// An ACK frame that was delayed doesn't withdraw the permission given by an earlier ACK frame.
 		return a.currentKeyAcked
 	}
+	// We don't wait 3 PTOs as recommended by RFC 9001, Section 6.5,
+	// since that only matters at very high packet rates.
 	return a.path0.firstSentWithCurrentKey != protocol.InvalidPacketNumber &&
 		a.path0.largestAcked != protocol.InvalidPacketNumber &&
 		a.path0.largestAcked >= a.path0.firstSentWithCurrentKey

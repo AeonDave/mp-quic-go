@@ -42,7 +42,6 @@ type headerDecryptor interface {
 // LongHeaderOpener opens a long header packet
 type LongHeaderOpener interface {
 	headerDecryptor
-	DecodePacketNumber(wirePN protocol.PacketNumber, wirePNLen protocol.PacketNumberLen) protocol.PacketNumber
 	Open(dst, src []byte, pn protocol.PacketNumber, associatedData []byte) ([]byte, error)
 }
 
@@ -50,7 +49,9 @@ type LongHeaderOpener interface {
 // The methods without a path ID operate on path 0.
 type ShortHeaderOpener interface {
 	headerDecryptor
-	DecodePacketNumber(wirePN protocol.PacketNumber, wirePNLen protocol.PacketNumberLen) protocol.PacketNumber
+	// DecodePacketNumberForPath decodes a packet number in the packet number space of a path other than path 0.
+	// The packet number space of path 0 is shared with 0-RTT packets, which this opener doesn't see.
+	// The packetUnpacker therefore decodes the packet numbers of path 0.
 	DecodePacketNumberForPath(pathID protocol.PathID, wirePN protocol.PacketNumber, wirePNLen protocol.PacketNumberLen) protocol.PacketNumber
 	Open(dst, src []byte, rcvTime monotime.Time, pn protocol.PacketNumber, kp protocol.KeyPhaseBit, associatedData []byte) ([]byte, error)
 	OpenForPath(dst, src []byte, rcvTime monotime.Time, pathID protocol.PathID, pn protocol.PacketNumber, kp protocol.KeyPhaseBit, associatedData []byte) ([]byte, error)

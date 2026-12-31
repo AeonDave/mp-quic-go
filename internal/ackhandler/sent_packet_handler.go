@@ -79,7 +79,7 @@ type pathRecovery struct {
 	minPNToRelaxReordering protocol.PacketNumber
 
 	rttStats   *utils.RTTStats // for path 0, the RTT stats passed to NewSentPacketHandler
-	congestion congestion.SendAlgorithmWithDebugInfos
+	congestion congestion.SendAlgorithm
 	ecnTracker ecnHandler // nil if ECN is disabled
 
 	// The time when the first RTT sample was taken on this path, zero before.
@@ -202,8 +202,8 @@ type sentPacketHandler struct {
 	connStats              *utils.ConnectionStats
 
 	// Factory for creating per-path congestion controllers
-	// If nil, creates Cubic controllers by default
-	ccFactory func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos
+	// If nil, creates Reno controllers by default
+	ccFactory func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithm
 
 	// The alarm timeout
 	alarm alarmTimer
@@ -242,14 +242,7 @@ func NewSentPacketHandler(
 	qlogger qlogwriter.Recorder,
 	logger utils.Logger,
 ) SentPacketHandler {
-	congestion := congestion.NewCubicSender(
-		congestion.DefaultClock{},
-		rttStats,
-		connStats,
-		initialMaxDatagramSize,
-		true, // use Reno
-		qlogger,
-	)
+	congestion := congestion.NewRenoSender(rttStats, initialMaxDatagramSize, qlogger)
 
 	h := &sentPacketHandler{
 		peerCompletedAddressValidation: pers == protocol.PerspectiveServer,
@@ -275,6 +268,7 @@ func NewSentPacketHandler(
 		h.enableECN = true
 		h.appData.ecnTracker = newECNTracker(logger, qlogger)
 	}
+	h.publishCongestionWindow()
 	h.qlogRecoveryParametersSet(&h.appData, true)
 	return h
 }
@@ -345,7 +339,7 @@ func (h *sentPacketHandler) SetPacketObserver(o PacketObserver) {
 // The factory function receives the pathID, RTT stats, and initial max datagram size.
 // It is used for congestion controllers created after this call.
 func (h *sentPacketHandler) SetCongestionControlFactory(
-	factory func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos,
+	factory func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithm,
 ) {
 	h.ccFactory = factory
 }
@@ -415,19 +409,12 @@ func (h *sentPacketHandler) newPathCongestionController(
 	rttStats *utils.RTTStats,
 	initialMaxDatagramSize protocol.ByteCount,
 	qlogger qlogwriter.Recorder,
-) congestion.SendAlgorithmWithDebugInfos {
+) congestion.SendAlgorithm {
 	if h.ccFactory != nil {
 		// Use custom factory (e.g., for OLIA)
 		return h.ccFactory(pathID, rttStats, initialMaxDatagramSize)
 	}
-	return congestion.NewCubicSender(
-		congestion.DefaultClock{},
-		rttStats,
-		h.connStats,
-		initialMaxDatagramSize,
-		true, // use Reno
-		qlogger,
-	)
+	return congestion.NewRenoSender(rttStats, initialMaxDatagramSize, qlogger)
 }
 
 // AddPath creates the state of a path (IETF Multipath QUIC).
@@ -507,7 +494,7 @@ func (h *sentPacketHandler) abandonPath(r *pathRecovery) {
 
 // unregisterCongestionController removes the congestion controller of a path from the state it shares with
 // the controllers of the other paths, if it is a coupled congestion controller.
-func unregisterCongestionController(cc congestion.SendAlgorithmWithDebugInfos) {
+func unregisterCongestionController(cc congestion.SendAlgorithm) {
 	if u, ok := cc.(interface{ Unregister() }); ok {
 		u.Unregister()
 	}
@@ -568,6 +555,10 @@ func (h *sentPacketHandler) RemovePath(pathID protocol.PathID, now monotime.Time
 
 // ECNModeForPath returns the ECN marking to use for a 1-RTT packet sent on the given path.
 func (h *sentPacketHandler) ECNModeForPath(pathID protocol.PathID) protocol.ECN {
+	// 1-RTT packets sent on path 0 might be coalesced with long header packets.
+	if pathID == 0 {
+		return h.ECNMode(true)
+	}
 	if !h.enableECN {
 		return protocol.ECNUnsupported
 	}
@@ -774,10 +765,10 @@ func (h *sentPacketHandler) SentPacket(
 		}
 	}
 
-	r.congestion.OnPacketSent(t, r.bytesInFlight, pn, size, isAckEliciting)
+	r.congestion.OnPacketSent(t, pn, size, isAckEliciting)
 
 	if encLevel == protocol.Encryption1RTT && r.ecnTracker != nil {
-		r.ecnTracker.SentPacket(pn, ecn)
+		r.ecnTracker.SentPacket(t, pn, ecn)
 	}
 
 	if p.Outstanding() {
@@ -959,7 +950,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 		if encLevel == protocol.Encryption1RTT && r.ecnTracker != nil && largestAcked > pnSpace.largestAcked {
 			congested := r.ecnTracker.HandleNewlyAcked(ackedPackets, int64(ack.ECT0), int64(ack.ECT1), int64(ack.ECNCE))
 			if congested {
-				r.congestion.OnCongestionEvent(largestAcked, 0, priorInFlight)
+				r.congestion.OnCongestionEvent(largestAcked)
 			}
 		}
 
@@ -997,7 +988,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 			h.packetObserver.OnPacketAcked(newPacketEvent(p.PacketNumber, p.packet, rcvTime))
 		}
 		if p.includedInBytesInFlight {
-			r.congestion.OnPacketAcked(p.PacketNumber, p.Length, priorInFlight, rcvTime)
+			r.congestion.OnPacketAcked(p.PacketNumber, p.Length, priorInFlight)
 		}
 		if p.EncryptionLevel == protocol.Encryption1RTT {
 			acked1RTTPacket = true
@@ -1071,7 +1062,9 @@ func (h *sentPacketHandler) detectSpuriousLosses(ack *wire.AckFrame, ackTime mon
 		}
 	}
 	for _, pn := range spuriousLosses {
-		r.lostPackets.Delete(pn)
+		length := r.lostPackets.Delete(pn)
+		h.connStats.PacketsLost.Add(-1)
+		h.connStats.BytesLost.Add(-int64(length))
 	}
 	lossDelay := max(
 		max(r.rttStats.LatestRTT(), r.rttStats.SmoothedRTT())*time.Duration(8+r.timeThresholdEighths)/8,
@@ -1331,14 +1324,18 @@ func (h *sentPacketHandler) SetPrimaryPath(pathID protocol.PathID) {
 	h.publishCongestionWindow()
 }
 
-// publishCongestionWindow updates the congestion window of the primary path in the connection statistics.
-// Without IETF Multipath QUIC, the congestion controller does that.
+// publishCongestionWindow updates the congestion window in the connection statistics.
+// It must be called after every change of a congestion window.
+// With IETF Multipath QUIC, the congestion window of the primary path is reported.
 func (h *sentPacketHandler) publishCongestionWindow() {
-	if !h.multipath {
+	r := h.path(h.primaryPathID)
+	if r == nil {
 		return
 	}
-	if r := h.path(h.primaryPathID); r != nil {
-		h.connStats.PrimaryPathCongestionWindow.Store(uint64(r.congestion.GetCongestionWindow()))
+	cwnd := uint64(r.congestion.GetCongestionWindow())
+	h.connStats.CongestionWindow.Store(cwnd)
+	if h.multipath {
+		h.connStats.PrimaryPathCongestionWindow.Store(cwnd)
 	}
 }
 
@@ -1550,7 +1547,6 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 	var persistentCongestion bool
 	prevPN := protocol.InvalidPacketNumber
 
-	priorInFlight := r.bytesInFlight
 	for pn, p := range r.hist.Packets() {
 		if pn > pnSpace.largestAcked {
 			break
@@ -1623,24 +1619,29 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 			persistentCongestion = h.updatePersistentCongestion(r, p, &pcStart, pcDuration) || persistentCongestion
 		} else if packetLost {
 			if p.Outstanding() && space == protocol.PacketNumberSpaceAppData {
-				r.lostPackets.Add(pn, p.SendTime)
+				r.lostPackets.Add(pn, p.SendTime, p.Length)
 			}
 			r.hist.DeclareLost(pn)
 			if h.packetObserver != nil {
 				h.packetObserver.OnPacketLost(newPacketEvent(pn, p, now))
 			}
-
-			if !p.isPathProbePacket && p.IsAckEliciting() {
+			if p.isPathProbePacket {
+				continue
+			}
+			if p.IsAckEliciting() {
 				// the bytes in flight need to be reduced no matter if the frames in this packet will be retransmitted
 				h.removeFromBytesInFlight(p)
 				h.queueFramesForRetransmission(p)
 				if !p.IsPathMTUProbePacket {
-					r.congestion.OnCongestionEvent(pn, p.Length, priorInFlight)
+					h.connStats.PacketsLost.Add(1)
+					h.connStats.BytesLost.Add(int64(p.Length))
+					r.congestion.OnCongestionEvent(pn)
 					persistentCongestion = h.updatePersistentCongestion(r, p, &pcStart, pcDuration) || persistentCongestion
 				}
-				if encLevel == protocol.Encryption1RTT && r.ecnTracker != nil {
-					r.ecnTracker.LostPacket(pn)
-				}
+			}
+			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
+			if p.EncryptionLevel == protocol.Encryption1RTT && r.ecnTracker != nil {
+				r.ecnTracker.LostPacket(pn)
 			}
 		}
 	}
@@ -1804,7 +1805,8 @@ func (h *sentPacketHandler) ECNMode(isShortHeaderPacket bool) protocol.ECN {
 	if !h.enableECN {
 		return protocol.ECNUnsupported
 	}
-	if !isShortHeaderPacket {
+	// Before handshake confirmation, 1-RTT packets might be coalesced with long header packets.
+	if !isShortHeaderPacket || !h.handshakeConfirmed {
 		return protocol.ECNNon
 	}
 	return h.appData.ecnTracker.Mode()
@@ -1962,7 +1964,7 @@ func (h *sentPacketHandler) pathSendMode(r *pathRecovery, now monotime.Time) Sen
 
 func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 	if !h.multipath {
-		return h.appData.congestion.TimeUntilSend(h.bytesInFlight)
+		return h.appData.congestion.TimeUntilSend()
 	}
 	// the earliest time at which a path that is not congestion limited can send
 	var t monotime.Time
@@ -1971,7 +1973,7 @@ func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 		if r.abandoned || !r.congestion.CanSend(r.bytesInFlight) {
 			continue
 		}
-		pt := r.congestion.TimeUntilSend(r.bytesInFlight)
+		pt := r.congestion.TimeUntilSend()
 		if pt.IsZero() {
 			return 0
 		}
@@ -1981,7 +1983,7 @@ func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 		}
 	}
 	if !found {
-		return h.appData.congestion.TimeUntilSend(h.appData.bytesInFlight)
+		return h.appData.congestion.TimeUntilSend()
 	}
 	return t
 }
@@ -1996,7 +1998,7 @@ func (h *sentPacketHandler) TimeUntilSendForPath(pathID protocol.PathID) monotim
 	if r == nil {
 		return 0
 	}
-	return r.congestion.TimeUntilSend(r.bytesInFlight)
+	return r.congestion.TimeUntilSend()
 }
 
 // SetMaxDatagramSize sets the maximum datagram size of path 0.
@@ -2081,7 +2083,6 @@ func (h *sentPacketHandler) DeclareOutstandingLost(pathID protocol.PathID, now m
 	if r == nil || r.abandoned {
 		return
 	}
-	priorInFlight := r.bytesInFlight
 	var declaredLost bool
 	for pn, p := range r.appDataPackets() {
 		if !p.Outstanding() {
@@ -2097,14 +2098,16 @@ func (h *sentPacketHandler) DeclareOutstandingLost(pathID protocol.PathID, now m
 				IsMTUProbePacket: p.IsPathMTUProbePacket,
 			})
 		}
-		r.lostPackets.Add(pn, p.SendTime)
+		r.lostPackets.Add(pn, p.SendTime, p.Length)
 		r.hist.DeclareLost(pn)
 		if h.packetObserver != nil {
 			h.packetObserver.OnPacketLost(newPacketEvent(pn, p, now))
 		}
 		h.removeFromBytesInFlight(p)
 		h.queueFramesForRetransmission(p)
-		r.congestion.OnCongestionEvent(pn, p.Length, priorInFlight)
+		h.connStats.PacketsLost.Add(1)
+		h.connStats.BytesLost.Add(int64(p.Length))
+		r.congestion.OnCongestionEvent(pn)
 		if r.ecnTracker != nil {
 			r.ecnTracker.LostPacket(pn)
 		}
@@ -2196,6 +2199,9 @@ func (h *sentPacketHandler) queueProbePacket(r *pathRecovery, space protocol.Pac
 	h.removeFromBytesInFlight(p)
 	r.hist.DeclareProbed(pn)
 	h.queueFramesForRetransmission(p)
+	if p.EncryptionLevel == protocol.Encryption1RTT && r.ecnTracker != nil {
+		r.ecnTracker.LostPacket(pn)
+	}
 	return true
 }
 
@@ -2282,23 +2288,18 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 		h.MigratedPathForPath(0, now, initialMaxDatagramSize)
 		return
 	}
+	// Packets sent on the old path are expected to have arrived within 3 PTOs of the old path.
+	oldPathDrainTime := now.Add(3 * h.rttStats.PTO(true))
 	h.rttStats.ResetForPathMigration()
 	h.lastMetrics = qlog.MetricsUpdated{}
 	h.appData.firstRTTSampleTime = 0
 	h.appData.resetReordering()
 	h.declareAllLostForMigration(&h.appData)
-	h.appData.congestion = congestion.NewCubicSender(
-		congestion.DefaultClock{},
-		h.rttStats,
-		h.connStats,
-		initialMaxDatagramSize,
-		true, // use Reno
-		h.qlogger,
-	)
+	h.appData.congestion = congestion.NewRenoSender(h.rttStats, initialMaxDatagramSize, h.qlogger)
 	// The new path might not have the same ECN capability (sections 9.2 and 13.4.2 of RFC 9000).
-	// ECN validation starts again.
+	// ECN validation starts again once the old path drained.
 	if h.appData.ecnTracker != nil {
-		h.appData.ecnTracker.Restart()
+		h.appData.ecnTracker.MigratedPath(oldPathDrainTime)
 	}
 	h.qlogRecoveryParametersSet(&h.appData, true)
 	h.setLossDetectionTimer(now)
@@ -2332,6 +2333,8 @@ func (h *sentPacketHandler) MigratedPathForPath(pathID protocol.PathID, now mono
 	if r == nil {
 		return
 	}
+	// Packets sent on the old network path are expected to have arrived within 3 PTOs of that path.
+	oldPathDrainTime := now.Add(3 * r.rttStats.PTO(true))
 	r.rttStats.ResetForPathMigration()
 	r.firstRTTSampleTime = 0
 	r.resetReordering()
@@ -2344,10 +2347,10 @@ func (h *sentPacketHandler) MigratedPathForPath(pathID protocol.PathID, now mono
 		h.lastMetrics = qlog.MetricsUpdated{}
 	}
 	r.congestion = h.newPathCongestionController(r.id, r.rttStats, initialMaxDatagramSize, qlogger)
-	// The new path might not have the same ECN capability (section 9.2 of RFC 9000).
-	// ECN validation starts again.
+	// The new network path might not have the same ECN capability (section 9.2 of RFC 9000).
+	// ECN validation starts again once the old network path drained.
 	if r.ecnTracker != nil {
-		r.ecnTracker.Restart()
+		r.ecnTracker.MigratedPath(oldPathDrainTime)
 	}
 	h.qlogRecoveryParametersSet(r, true)
 	h.setLossDetectionTimer(now)

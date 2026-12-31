@@ -44,8 +44,7 @@ quic-go v0.63.0 negotiates the same way.
 
 - The final size of a RESET_STREAM_AT frame is subject to flow control (section 4). The data below the reliable size
   that wasn't sent yet consumes flow control credit when the stream is canceled. If the peer's limits don't allow
-  this, the RESET_STREAM_AT frame is sent after all data up to the reliable size was sent. quic-go v0.63.0 sends the
-  frame immediately, which can exceed the peer's limits.
+  this, the RESET_STREAM_AT frame is sent once the peer increased its limits far enough.
 - The data up to the reliable size is retransmitted until it is acknowledged, and so is the RESET_STREAM_AT frame
   (section 5).
 - A STOP_SENDING frame received after canceling the stream results in a RESET_STREAM frame with the same error code
@@ -80,7 +79,7 @@ quic-go v0.63.0 negotiates the same way.
 - `internal/wire`: the frame, both transport parameter code points, and session tickets.
 - `integrationtests/self/reset_stream_at_test.go`: delivery of the reliable data between two endpoints, also when it
   exceeds the receiver's initial stream or connection flow control window.
-- `integrationtests/upstream`: quic-go v0.65.0 (sending both code points) and mp-quic-go reset streams with
+- `integrationtests/upstream`: quic-go v0.66.0 (sending both code points) and mp-quic-go reset streams with
   RESET_STREAM_AT frames in both roles.
 - `interop/multipath` (`TestPicoquic*GreaseQUICBitResetStreamAt`): picoquic only sends the draft-07 code point. The
   extension is negotiated with picoquic in both roles, and picoquic's server accepts a RESET_STREAM_AT frame.

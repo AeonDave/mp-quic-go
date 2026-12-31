@@ -78,13 +78,25 @@ func pcTestDuration(n int) time.Duration {
 	return persistentCongestionThreshold * rttStats.PTO(true)
 }
 
-func requirePersistentCongestion(t *testing.T, cong congestion.SendAlgorithmWithDebugInfos, established bool) {
+func requirePersistentCongestion(t *testing.T, cong congestion.SendAlgorithm, established bool) {
 	t.Helper()
 	if established {
 		require.Equal(t, pcTestMinCwnd, cong.GetCongestionWindow(), "expected persistent congestion")
 	} else {
 		require.Greater(t, cong.GetCongestionWindow(), pcTestMinCwnd, "expected no persistent congestion")
 	}
+}
+
+// inSlowStart says if the congestion controller is in slow start.
+func inSlowStart(cong congestion.SendAlgorithm) bool {
+	s := cong.(congestion.StateExporter).State()
+	return s.CongestionWindow < s.SlowStartThreshold
+}
+
+// inRecovery says if the congestion controller is in a recovery period (section 7.3.2 of RFC 9002).
+func inRecovery(cong congestion.SendAlgorithm) bool {
+	s := cong.(congestion.StateExporter).State()
+	return s.LargestAckedPacketNumber != protocol.InvalidPacketNumber && s.LargestAckedPacketNumber <= s.LargestSentAtLastCutback
 }
 
 type pcTestPacket struct {
@@ -166,7 +178,7 @@ func TestSentPacketHandlerPersistentCongestion(t *testing.T) {
 			requirePersistentCongestion(t, sph.appData.congestion, tc.established)
 			if tc.established {
 				// slow start begins again, up to the slow start threshold of the congestion event
-				require.True(t, sph.appData.congestion.InSlowStart())
+				require.True(t, inSlowStart(sph.appData.congestion))
 			}
 		})
 	}
@@ -344,18 +356,18 @@ func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T)
 	eventRecorder.Clear()
 
 	mockCtrl := gomock.NewController(t)
-	cong := mocks.NewMockSendAlgorithmWithDebugInfos(mockCtrl)
+	cong := mocks.NewMockSendAlgorithm(mockCtrl)
 	realCong := sph.appData.congestion
 	sph.appData.congestion = cong
 	var calls []string
 	cong.EXPECT().MaybeExitSlowStart().AnyTimes()
 	cong.EXPECT().GetCongestionWindow().Return(cwnd).AnyTimes()
-	cong.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-	cong.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-	cong.EXPECT().OnCongestionEvent(gomock.Any(), gomock.Any(), gomock.Any()).Do(
-		func(pn protocol.PacketNumber, _, _ protocol.ByteCount) {
+	cong.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	cong.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	cong.EXPECT().OnCongestionEvent(gomock.Any()).Do(
+		func(pn protocol.PacketNumber) {
 			calls = append(calls, fmt.Sprintf("congestion event %d", pn))
-			realCong.OnCongestionEvent(pn, pcTestPacketSize, 4*pcTestPacketSize)
+			realCong.OnCongestionEvent(pn)
 		},
 	).AnyTimes()
 	cong.EXPECT().OnPersistentCongestion().Do(func() {
@@ -374,7 +386,7 @@ func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T)
 	require.Equal(t, expected, calls)
 
 	requirePersistentCongestion(t, realCong, true)
-	require.True(t, realCong.InRecovery())
+	require.True(t, inRecovery(realCong))
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.CongestionStateUpdated{State: qlog.CongestionStateRecovery},

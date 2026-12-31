@@ -13,6 +13,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
 	"github.com/stretchr/testify/require"
@@ -24,15 +25,15 @@ func (tc *mpPathTestConn) acceptServerPath(t *testing.T, id protocol.PathID, cli
 	t.Helper()
 	c := tc.conn.Conn
 	require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(id, 0)))
-	pathConn := newMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{})
-	tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
-	_, err := tc.receivePacket(t, id, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+	pathConn := newMockPathConn(tc.mockCtrl, clientAddr, udp.Capabilities{})
+	tc.sendConn.EXPECT().newPathConn(clientAddr, udp.PacketInfo{}).Return(pathConn)
+	_, err := tc.receivePacket(t, id, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 	require.NoError(t, err)
 	numProbes := len(tc.probes)
 	require.NoError(t, c.triggerSending(monotime.Now()))
 	challenges, _ := sentProbeFrames(tc.probes[numProbes:], id)
 	require.NotEmpty(t, challenges)
-	_, err = tc.receivePacket(t, id, clientAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+	_, err = tc.receivePacket(t, id, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 	require.NoError(t, err)
 	require.Equal(t, mpPathActive, c.mp.paths[id].state)
 	return pathConn
@@ -43,7 +44,7 @@ func newMockPathConnWithLocalAddr(mockCtrl *gomock.Controller, remoteAddr, local
 	conn := NewMockSendConn(mockCtrl)
 	conn.EXPECT().RemoteAddr().Return(remoteAddr).AnyTimes()
 	conn.EXPECT().LocalAddr().Return(localAddr).AnyTimes()
-	conn.EXPECT().capabilities().Return(connCapabilities{}).AnyTimes()
+	conn.EXPECT().capabilities().Return(udp.Capabilities{}).AnyTimes()
 	return conn
 }
 
@@ -96,7 +97,7 @@ func TestMultipathAbandonedPathRetention(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 2, 2)
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p)
 		path1ConnIDs := tc.issuedConnIDsForPath(1)
@@ -118,7 +119,7 @@ func TestMultipathAbandonedPathRetention(t *testing.T) {
 		requireConnIDsRegistered(t, c, 1, path1ConnIDs, true)
 
 		// Packets received on the path are processed, and acknowledged on another path.
-		processed, err := tc.receivePacket(t, 1, tc.remoteAddr, packetInfo{}, 100, &wire.PingFrame{})
+		processed, err := tc.receivePacket(t, 1, tc.remoteAddr, udp.PacketInfo{}, 100, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.True(t, processed)
 		require.Equal(t, []protocol.PathID{1}, c.receivedPacketHandler.AckDuePaths(monotime.Now()))
@@ -317,7 +318,7 @@ func TestMultipathOpenPathWhileClosingPath(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 1, 1)
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p)
 		require.NoError(t, tc.closeTestPath(t, p))
@@ -356,7 +357,7 @@ func TestMultipathOpenPathWhileClosingPathZombie(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 1, 1)
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p)
 		require.NoError(t, tc.closeTestPath(t, p))
@@ -421,7 +422,7 @@ func TestMultipathPrimaryPathAfterAbandoningPath0(t *testing.T) {
 		tc.packer.EXPECT().PackApplicationClose(gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
 			func(_ *qerr.ApplicationError, _ protocol.ByteCount, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
 				closePath = pathID
-				return &coalescedPacket{buffer: getPacketBuffer(), shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID)}}, nil
+				return &coalescedPacket{buffer: udp.GetPacketBuffer(), shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID)}}, nil
 			},
 		)
 		_, err := c.sendConnectionClose(&qerr.ApplicationError{})
@@ -449,17 +450,19 @@ func TestMultipathConnectionClosePacketsForEveryPath(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
 		c := tc.conn.Conn
 		c.sentFirstPacket = true
+		// set before the paths are opened: every path uses the peer's max_ack_delay
+		c.rttStats.SetMaxAckDelay(25 * time.Millisecond)
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
-		pathConn1 := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn1 := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn1))
-		tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})))
+		tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})))
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 2}, protocol.Encryption1RTT))
 		c.mp.lastRcvdPathID = 1
 
 		tc.packer.EXPECT().PackApplicationClose(gomock.Any(), gomock.Any(), protocol.Version1, gomock.Any()).DoAndReturn(
 			func(_ *qerr.ApplicationError, _ protocol.ByteCount, _ protocol.Version, pathID protocol.PathID) (*coalescedPacket, error) {
-				buf := getPacketBuffer()
+				buf := udp.GetPacketBuffer()
 				buf.Data = fmt.Appendf(buf.Data, "close on path %d", pathID)
 				return &coalescedPacket{buffer: buf, shortHdrPacket: &shortHeaderPacket{PathID: uint64(pathID)}}, nil
 			},
@@ -467,7 +470,12 @@ func TestMultipathConnectionClosePacketsForEveryPath(t *testing.T) {
 		// the CONNECTION_CLOSE is sent on path 1, the path that the last packet was received on
 		pathConn1.EXPECT().Write([]byte("close on path 1"), uint16(0), gomock.Any())
 		replaced := make(map[string][]protocol.PathID)
-		tc.connRunner.EXPECT().ReplaceWithClosed(gomock.Any(), gomock.Any(), 3*c.maxPTO(false)).Do(
+		// The closing period lasts 3 times the largest PTO among all paths, including the max_ack_delay.
+		path1RTTStats := c.sentPacketHandler.GetPathRTTStats(1)
+		path1RTTStats.UpdateRTT(time.Second, 0)
+		require.Equal(t, path1RTTStats.PTO(false)+25*time.Millisecond, path1RTTStats.PTO(true))
+		require.Greater(t, path1RTTStats.PTO(true), c.rttStats.PTO(true))
+		tc.connRunner.EXPECT().ReplaceWithClosed(gomock.Any(), gomock.Any(), 3*path1RTTStats.PTO(true)).Do(
 			func(connIDs []protocol.ConnectionID, packet []byte, _ time.Duration) {
 				for _, connID := range connIDs {
 					id, ok := c.connIDGenerator.PathForConnID(connID)

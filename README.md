@@ -30,7 +30,7 @@ import (
 )
 ```
 
-This module is based on quic-go v0.65.0.
+This module is based on quic-go v0.66.0.
 Its API is that of quic-go, extended with multipath configuration fields and types. To switch from quic-go, replace the import paths.
 
 Go 1.26 or later is required.

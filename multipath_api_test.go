@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
@@ -67,7 +68,7 @@ func TestMultipathControllerSelectsPath(t *testing.T) {
 		ctrl := &selectingTestController{selectPath: func([]PathInfo) PathID { return 1 }}
 		c.multipathController = ctrl
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		p := tc.newTestPath(pathConn)
 		tc.openTestPath(t, p)
 

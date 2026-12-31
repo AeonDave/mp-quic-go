@@ -8,15 +8,14 @@ import (
 	"time"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
-// Only if appendUDPSegmentSizeMsg actually appends a message (and isn't only a stub implementation),
-// GSO is actually supported on this platform.
-var platformSupportsGSO = len(appendUDPSegmentSizeMsg([]byte{}, 1337)) > 0
+var platformSupportsGSO = runtime.GOOS == "linux"
 
 func TestSendConnLocalAndRemoteAddress(t *testing.T) {
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 200), Port: 1337}
@@ -25,14 +24,14 @@ func TestSendConnLocalAndRemoteAddress(t *testing.T) {
 	c := newSendConn(
 		rawConn,
 		remoteAddr,
-		packetInfo{addr: netip.AddrFrom4([4]byte{127, 0, 0, 42})},
+		udp.PacketInfo{Addr: netip.AddrFrom4([4]byte{127, 0, 0, 42})},
 		utils.DefaultLogger,
 	)
 	require.Equal(t, "127.0.0.42:14", c.LocalAddr().String())
 	require.Equal(t, remoteAddr, c.RemoteAddr())
 
 	// the local raw conn's local address is only used if we don't an address from the packet info
-	c = newSendConn(rawConn, remoteAddr, packetInfo{}, utils.DefaultLogger)
+	c = newSendConn(rawConn, remoteAddr, udp.PacketInfo{}, utils.DefaultLogger)
 	require.Equal(t, "10.11.12.13:14", c.LocalAddr().String())
 }
 
@@ -44,8 +43,8 @@ func TestSendConnOOB(t *testing.T) {
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 200), Port: 1337}
 	rawConn := NewMockRawConn(gomock.NewController(t))
 	rawConn.EXPECT().LocalAddr()
-	rawConn.EXPECT().capabilities().AnyTimes()
-	pi := packetInfo{addr: netip.IPv6Loopback()}
+	rawConn.EXPECT().Capabilities().AnyTimes()
+	pi := udp.PacketInfo{Addr: netip.IPv6Loopback()}
 	rawConn.EXPECT().WritePacket([]byte("foobar"), remoteAddr, pi.OOB(), uint16(0), protocol.ECT1)
 	require.NotEmpty(t, pi.OOB())
 	c := newSendConn(rawConn, remoteAddr, pi, utils.DefaultLogger)
@@ -60,8 +59,8 @@ func TestSendConnDetectGSOFailure(t *testing.T) {
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 200), Port: 1337}
 	rawConn := NewMockRawConn(gomock.NewController(t))
 	rawConn.EXPECT().LocalAddr()
-	rawConn.EXPECT().capabilities().Return(connCapabilities{GSO: true}).MinTimes(1)
-	c := newSendConn(rawConn, remoteAddr, packetInfo{}, utils.DefaultLogger)
+	rawConn.EXPECT().Capabilities().Return(udp.Capabilities{GSO: true}).MinTimes(1)
+	c := newSendConn(rawConn, remoteAddr, udp.PacketInfo{}, utils.DefaultLogger)
 	gomock.InOrder(
 		rawConn.EXPECT().WritePacket([]byte("foobar"), remoteAddr, gomock.Any(), uint16(4), protocol.ECNCE).Return(0, errGSO),
 		rawConn.EXPECT().WritePacket([]byte("foob"), remoteAddr, gomock.Any(), uint16(0), protocol.ECNCE).Return(4, nil),
@@ -81,8 +80,8 @@ func TestSendConnSendmsgFailures(t *testing.T) {
 	t.Run("first call to sendmsg fails", func(t *testing.T) {
 		rawConn := NewMockRawConn(gomock.NewController(t))
 		rawConn.EXPECT().LocalAddr()
-		rawConn.EXPECT().capabilities().AnyTimes()
-		c := newSendConn(rawConn, remoteAddr, packetInfo{}, utils.DefaultLogger)
+		rawConn.EXPECT().Capabilities().AnyTimes()
+		c := newSendConn(rawConn, remoteAddr, udp.PacketInfo{}, utils.DefaultLogger)
 		gomock.InOrder(
 			rawConn.EXPECT().WritePacket([]byte("foobar"), remoteAddr, gomock.Any(), gomock.Any(), protocol.ECNCE).Return(0, errNotPermitted),
 			rawConn.EXPECT().WritePacket([]byte("foobar"), remoteAddr, gomock.Any(), uint16(0), protocol.ECNCE).Return(6, nil),
@@ -93,8 +92,8 @@ func TestSendConnSendmsgFailures(t *testing.T) {
 	t.Run("later call to sendmsg fails", func(t *testing.T) {
 		rawConn := NewMockRawConn(gomock.NewController(t))
 		rawConn.EXPECT().LocalAddr()
-		rawConn.EXPECT().capabilities().AnyTimes()
-		c := newSendConn(rawConn, remoteAddr, packetInfo{}, utils.DefaultLogger)
+		rawConn.EXPECT().Capabilities().AnyTimes()
+		c := newSendConn(rawConn, remoteAddr, udp.PacketInfo{}, utils.DefaultLogger)
 		rawConn.EXPECT().WritePacket([]byte("foobar"), remoteAddr, gomock.Any(), gomock.Any(), protocol.ECNCE).Return(0, errNotPermitted).Times(2)
 		require.Error(t, c.Write([]byte("foobar"), 0, protocol.ECNCE))
 	})
@@ -104,10 +103,12 @@ func TestSendConnRemoteAddrChange(t *testing.T) {
 	ln1 := newUDPConnLocalhost(t)
 	ln2 := newUDPConnLocalhost(t)
 
+	conn, err := udp.Wrap(newUDPConnLocalhost(t))
+	require.NoError(t, err)
 	c := newSendConn(
-		&basicConn{PacketConn: newUDPConnLocalhost(t)},
+		conn,
 		ln1.LocalAddr(),
-		packetInfo{},
+		udp.PacketInfo{},
 		utils.DefaultLogger,
 	)
 
@@ -118,14 +119,14 @@ func TestSendConnRemoteAddrChange(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "foobar", string(b[:n]))
 
-	require.NoError(t, c.WriteTo([]byte("foobaz"), ln2.LocalAddr(), packetInfo{}))
+	require.NoError(t, c.WriteTo([]byte("foobaz"), ln2.LocalAddr(), udp.PacketInfo{}))
 	ln2.SetReadDeadline(time.Now().Add(time.Second))
 	b = make([]byte, 1024)
 	n, err = ln2.Read(b)
 	require.NoError(t, err)
 	require.Equal(t, "foobaz", string(b[:n]))
 
-	c.ChangeRemoteAddr(ln2.LocalAddr(), packetInfo{})
+	c.ChangeRemoteAddr(ln2.LocalAddr(), udp.PacketInfo{})
 	require.NoError(t, c.Write([]byte("lorem ipsum"), 0, protocol.ECNUnsupported))
 	ln2.SetReadDeadline(time.Now().Add(time.Second))
 	b = make([]byte, 1024)
@@ -144,10 +145,10 @@ func TestSendConnNewPathConn(t *testing.T) {
 	pathRemoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 201), Port: 1338}
 	rawConn := NewMockRawConn(gomock.NewController(t))
 	rawConn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4zero, Port: 14}).AnyTimes()
-	rawConn.EXPECT().capabilities().AnyTimes()
-	c := newSendConn(rawConn, remoteAddr, packetInfo{addr: netip.MustParseAddr("127.0.0.1")}, utils.DefaultLogger)
+	rawConn.EXPECT().Capabilities().AnyTimes()
+	c := newSendConn(rawConn, remoteAddr, udp.PacketInfo{Addr: netip.MustParseAddr("127.0.0.1")}, utils.DefaultLogger)
 
-	pi := packetInfo{addr: netip.MustParseAddr("127.0.0.2")}
+	pi := udp.PacketInfo{Addr: netip.MustParseAddr("127.0.0.2")}
 	pc := c.newPathConn(pathRemoteAddr, pi)
 	require.Equal(t, pathRemoteAddr, pc.RemoteAddr())
 	require.Equal(t, "127.0.0.2:14", pc.LocalAddr().String())
@@ -158,22 +159,22 @@ func TestSendConnNewPathConn(t *testing.T) {
 	require.Equal(t, "127.0.0.1:14", c.LocalAddr().String())
 }
 
-// packetInfoRawConn is a rawConn that sends packets from the local address in the packet info,
+// packetInfoRawConn is a udp.Conn that sends packets from the local address in the packet info,
 // like the MultiSocketManager.
 type packetInfoRawConn struct {
-	rawConn
+	udp.Conn
 	writes []packetInfoWrite
 }
 
 type packetInfoWrite struct {
 	data    []byte
 	addr    net.Addr
-	info    packetInfo
+	info    udp.PacketInfo
 	gsoSize uint16
 	ecn     protocol.ECN
 }
 
-func (c *packetInfoRawConn) WritePacketWithInfo(b []byte, addr net.Addr, info packetInfo, gsoSize uint16, ecn protocol.ECN) (int, error) {
+func (c *packetInfoRawConn) WritePacketWithInfo(b []byte, addr net.Addr, info udp.PacketInfo, gsoSize uint16, ecn protocol.ECN) (int, error) {
 	c.writes = append(c.writes, packetInfoWrite{data: append([]byte(nil), b...), addr: addr, info: info, gsoSize: gsoSize, ecn: ecn})
 	return len(b), nil
 }
@@ -182,19 +183,19 @@ func (c *packetInfoRawConn) WritePacketWithInfo(b []byte, addr net.Addr, info pa
 func TestSendConnWritePacketInfo(t *testing.T) {
 	mockRawConn := NewMockRawConn(gomock.NewController(t))
 	mockRawConn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4zero, Port: 14}).AnyTimes()
-	mockRawConn.EXPECT().capabilities().AnyTimes()
-	rawConn := &packetInfoRawConn{rawConn: mockRawConn}
+	mockRawConn.EXPECT().Capabilities().AnyTimes()
+	rawConn := &packetInfoRawConn{Conn: mockRawConn}
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 200), Port: 1337}
-	info := packetInfo{addr: netip.MustParseAddr("127.0.0.1")}
+	info := udp.PacketInfo{Addr: netip.MustParseAddr("127.0.0.1")}
 	c := newSendConn(rawConn, remoteAddr, info, utils.DefaultLogger)
 	require.NoError(t, c.Write([]byte("foobar"), 0, protocol.ECT1))
 
-	pathInfo := packetInfo{addr: netip.MustParseAddr("127.0.0.2")}
+	pathInfo := udp.PacketInfo{Addr: netip.MustParseAddr("127.0.0.2")}
 	pc := c.newPathConn(remoteAddr, pathInfo)
 	require.NoError(t, pc.Write([]byte("lorem"), 5, protocol.ECNNon))
 	// probe packets are sent from the local address in the packet info, to another remote address
 	probeAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 201), Port: 1338}
-	probeInfo := packetInfo{addr: netip.MustParseAddr("127.0.0.3")}
+	probeInfo := udp.PacketInfo{Addr: netip.MustParseAddr("127.0.0.3")}
 	require.NoError(t, c.WriteTo([]byte("ipsum"), probeAddr, probeInfo))
 	require.Equal(t, []packetInfoWrite{
 		{data: []byte("foobar"), addr: remoteAddr, info: info, gsoSize: 0, ecn: protocol.ECT1},
@@ -211,15 +212,15 @@ func TestSendConnLocalAddrChange(t *testing.T) {
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 200), Port: 1337}
 	rawConn := NewMockRawConn(gomock.NewController(t))
 	rawConn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4zero, Port: 443}).AnyTimes()
-	c := newSendConn(rawConn, remoteAddr, packetInfo{addr: netip.MustParseAddr("10.0.0.1")}, utils.DefaultLogger)
+	c := newSendConn(rawConn, remoteAddr, udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.1")}, utils.DefaultLogger)
 	require.Equal(t, "10.0.0.1:443", c.LocalAddr().String())
 
 	newRemoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 201), Port: 1337}
-	c.ChangeRemoteAddr(newRemoteAddr, packetInfo{addr: netip.MustParseAddr("10.0.0.2")})
+	c.ChangeRemoteAddr(newRemoteAddr, udp.PacketInfo{Addr: netip.MustParseAddr("10.0.0.2")})
 	require.Equal(t, "10.0.0.2:443", c.LocalAddr().String())
 	require.Equal(t, newRemoteAddr, c.RemoteAddr())
 	// without a local address in the packet info, the local address doesn't change
-	c.ChangeRemoteAddr(remoteAddr, packetInfo{})
+	c.ChangeRemoteAddr(remoteAddr, udp.PacketInfo{})
 	require.Equal(t, "10.0.0.2:443", c.LocalAddr().String())
 	require.Equal(t, remoteAddr, c.RemoteAddr())
 }

@@ -123,11 +123,12 @@ func testConnIDGeneratorIssueAndRetire(t *testing.T, hasInitialClientDestConnID 
 	require.Empty(t, queuedFrames)
 	require.Empty(t, tracker.removed)
 
-	// retiring the initial connection ID doesn't make us issue a new one
+	// retiring the initial connection ID also makes us issue a new one
 	require.NoError(t, g.Retire(0, protocol.ParseConnectionID([]byte{3, 3, 3, 3}), monotime.Now()))
 	g.RemoveRetiredConnIDs(monotime.Now())
 	require.Equal(t, []protocol.ConnectionID{protocol.ParseConnectionID([]byte{1, 1, 1, 1})}, tracker.removed)
-	require.Empty(t, queuedFrames)
+	require.Len(t, queuedFrames, 1)
+	require.EqualValues(t, 5, queuedFrames[0].(*wire.NewConnectionIDFrame).SequenceNumber)
 }
 
 func TestConnIDGeneratorRetiring(t *testing.T) {
@@ -555,7 +556,7 @@ func TestConnIDGeneratorMultipathPath0(t *testing.T) {
 	}
 	require.EqualValues(t, 5, g.NextSequenceNumber(0))
 
-	// unlike without the multipath extension, the initial connection ID is replaced as well
+	// the initial connection ID is replaced as well
 	require.NoError(t, g.Retire(0, protocol.ParseConnectionID([]byte{9, 9, 9, 9}), monotime.Now()))
 	frames = tr.popPathNewConnectionIDFrames(t)
 	require.Len(t, frames, 1)
@@ -598,20 +599,21 @@ func testConnIDGeneratorMultipathReplaceInitialConnID(t *testing.T, retireBefore
 	otherConnID := protocol.ParseConnectionID([]byte{9, 9, 9, 9})
 
 	if retireBeforeEnabling {
-		// without the multipath extension, the initial connection ID is not replaced
+		// the initial connection ID is replaced right away, in a NEW_CONNECTION_ID frame
 		require.NoError(t, g.Retire(0, otherConnID, monotime.Now()))
-		require.Empty(t, tr.frames)
-		require.Len(t, g.path0.active, 1)
+		require.Len(t, tr.frames, 1)
+		require.EqualValues(t, 2, tr.frames[0].(*wire.NewConnectionIDFrame).SequenceNumber)
+		require.Len(t, g.path0.active, 2)
+		tr.frames = tr.frames[:0]
+		tr.added = tr.added[:0]
 	}
 	require.NoError(t, g.EnableMultipath(1, 1))
 	if retireBeforeEnabling {
-		// enabling the multipath extension replaces it
+		// enabling the multipath extension doesn't issue another replacement
 		frames := tr.popPathNewConnectionIDFrames(t)
-		require.Len(t, frames, 2)
-		require.Equal(t, protocol.PathID(0), frames[0].PathID)
-		require.EqualValues(t, 2, frames[0].SequenceNumber)
-		require.Equal(t, protocol.PathID(1), frames[1].PathID)
-		require.Zero(t, frames[1].SequenceNumber)
+		require.Len(t, frames, 1)
+		require.Equal(t, protocol.PathID(1), frames[0].PathID)
+		require.Zero(t, frames[0].SequenceNumber)
 	} else {
 		frames := tr.popPathNewConnectionIDFrames(t)
 		require.Len(t, frames, 1)
@@ -1033,7 +1035,7 @@ func testConnIDGeneratorMultipathConnRunners(t *testing.T, hasInitialClientDestC
 //   - every path ID up to the smaller one of the maximum path IDs has a connection ID, unless it was abandoned,
 //   - sequence numbers increase by 1 for every path, and no connection IDs are issued for abandoned paths,
 //   - the peer never has more active connection IDs for a path than allowed,
-//   - a retired connection ID is replaced, unless it is the initial connection ID or the path was abandoned,
+//   - a retired connection ID is replaced, unless the path was abandoned,
 //   - PathForConnID knows exactly the connection IDs that are registered with the connection runner.
 func TestConnIDGeneratorMultipathRandomized(t *testing.T) {
 	for seed := range uint64(25) {
@@ -1540,7 +1542,8 @@ func TestConnIDGeneratorDoesntIssueInitialConnIDs(t *testing.T) {
 	initialConnID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
 	initialClientDestConnID := protocol.ParseConnectionID([]byte{2, 2, 2, 2})
 	connID3 := protocol.ParseConnectionID([]byte{3, 3, 3, 3})
-	gen := &sequenceConnIDGenerator{connIDs: []protocol.ConnectionID{connID3}}
+	connID4 := protocol.ParseConnectionID([]byte{4, 4, 4, 4})
+	gen := &sequenceConnIDGenerator{connIDs: []protocol.ConnectionID{connID3, connID4}}
 	var tracker connIDTracker
 	g := newConnIDGenerator(
 		&tracker,
@@ -1558,16 +1561,17 @@ func TestConnIDGeneratorDoesntIssueInitialConnIDs(t *testing.T) {
 	now := monotime.Now()
 	g.SetHandshakeComplete(now)
 	require.NoError(t, g.Retire(0, connID3, now))
+	require.Equal(t, []protocol.ConnectionID{connID3, connID4}, tracker.added)
 	g.RemoveRetiredConnIDs(now)
 	_, ok := g.PathForConnID(initialConnID)
 	require.False(t, ok)
 	_, ok = g.PathForConnID(initialClientDestConnID)
 	require.False(t, ok)
 
-	connID4 := protocol.ParseConnectionID([]byte{4, 4, 4, 4})
-	gen.connIDs = []protocol.ConnectionID{initialConnID, initialClientDestConnID, connID4}
+	connID5 := protocol.ParseConnectionID([]byte{5, 5, 5, 5})
+	gen.connIDs = []protocol.ConnectionID{initialConnID, initialClientDestConnID, connID5}
 	require.NoError(t, g.Retire(1, initialConnID, now))
-	require.Equal(t, []protocol.ConnectionID{connID3, connID4}, tracker.added)
+	require.Equal(t, []protocol.ConnectionID{connID3, connID4, connID5}, tracker.added)
 	require.Empty(t, gen.connIDs)
 }
 

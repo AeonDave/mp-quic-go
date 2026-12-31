@@ -13,6 +13,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
@@ -39,8 +40,8 @@ func loggedTuples(r *events.Recorder) []string {
 }
 
 // newMigratingMockPathConn returns a mock sendConn whose remote address can be changed using ChangeRemoteAddr.
-func newMigratingMockPathConn(mockCtrl *gomock.Controller, remoteAddr net.Addr, capabilities ...connCapabilities) *MockSendConn {
-	var caps connCapabilities
+func newMigratingMockPathConn(mockCtrl *gomock.Controller, remoteAddr net.Addr, capabilities ...udp.Capabilities) *MockSendConn {
+	var caps udp.Capabilities
 	if len(capabilities) > 0 {
 		caps = capabilities[0]
 	}
@@ -48,7 +49,7 @@ func newMigratingMockPathConn(mockCtrl *gomock.Controller, remoteAddr net.Addr, 
 	conn.EXPECT().RemoteAddr().DoAndReturn(func() net.Addr { return remoteAddr }).AnyTimes()
 	conn.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}).AnyTimes()
 	conn.EXPECT().capabilities().Return(caps).AnyTimes()
-	conn.EXPECT().ChangeRemoteAddr(gomock.Any(), gomock.Any()).Do(func(addr net.Addr, _ packetInfo) { remoteAddr = addr }).AnyTimes()
+	conn.EXPECT().ChangeRemoteAddr(gomock.Any(), gomock.Any()).Do(func(addr net.Addr, _ udp.PacketInfo) { remoteAddr = addr }).AnyTimes()
 	return conn
 }
 
@@ -78,13 +79,13 @@ func TestMultipathServerPathMigration(t *testing.T) {
 		}
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		pathConn := newMigratingMockPathConn(tc.mockCtrl, clientAddr)
-		tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
-		_, err := tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		tc.sendConn.EXPECT().newPathConn(clientAddr, udp.PacketInfo{}).Return(pathConn)
+		_, err := tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		challenges, _ := sentProbeFrames(tc.probes, 1)
 		require.Len(t, challenges, 1)
-		_, err = tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		require.Equal(t, mpPathActive, c.mp.paths[1].state)
 		tokens := decodeTestTokens(t, multipathFramesOfType[*wire.NewTokenFrame](queuedFrames(c)))
@@ -110,8 +111,8 @@ func TestMultipathServerPathMigration(t *testing.T) {
 		// A NAT rebinding: the client's packets on path 1 arrive from a new address.
 		// The server validates the new address, using another connection ID of path 1.
 		natAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
-		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, packetInfo{}).Times(2)
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, udp.PacketInfo{}).Times(2)
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Len(t, tc.probes, 1)
 		require.Equal(t, protocol.PathID(1), tc.probes[0].pathID)
@@ -123,12 +124,12 @@ func TestMultipathServerPathMigration(t *testing.T) {
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 
 		// a PATH_CHALLENGE from the new address is answered, but doesn't migrate the path
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{1}})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{1}})
 		require.NoError(t, err)
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 
 		// The new address is validated. The path switches to it.
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		require.Equal(t, natAddr, pathConn.RemoteAddr())
 		// the congestion controller and the RTT estimate of path 1 are reset
@@ -161,6 +162,35 @@ func TestMultipathServerPathMigration(t *testing.T) {
 	})
 }
 
+// The token sent after the primary path migrated contains the RTT measured before the migration.
+func TestMultipathServerPathMigrationTokenRTT(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
+		c := tc.conn.Conn
+		c.mp.validatedClientAddrs = []net.Addr{c.conn.RemoteAddr()}
+		pathConn := tc.acceptMigratingServerPath(t, &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678})
+		c.mp.primaryPathID = 1
+		c.sentPacketHandler.GetPathRTTStats(1).UpdateRTT(50*time.Millisecond, 0)
+		c.primaryPath.Store(&primaryPath{id: 1, conn: pathConn, rttStats: c.sentPacketHandler.GetPathRTTStats(1)})
+		tc.probes = nil
+		queuedFrames(c)
+
+		natAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
+		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, udp.PacketInfo{})
+		_, err := tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		challenges, _ := sentProbeFrames(tc.probes, 1)
+		require.Len(t, challenges, 1)
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		require.NoError(t, err)
+		require.Equal(t, natAddr, pathConn.RemoteAddr())
+		require.False(t, c.sentPacketHandler.GetPathRTTStats(1).HasMeasurement())
+		tokens := decodeTestTokens(t, multipathFramesOfType[*wire.NewTokenFrame](queuedFrames(c)))
+		require.Len(t, tokens, 1)
+		require.Equal(t, 50*time.Millisecond, tokens[0].RTT)
+	})
+}
+
 // acceptMigratingServerPath makes the client open path 1 from clientAddr, and validates it (server only).
 // The client provides 3 connection IDs for path 1. The returned sendConn of the path can migrate.
 func (tc *mpPathTestConn) acceptMigratingServerPath(t *testing.T, clientAddr net.Addr) *MockSendConn {
@@ -170,13 +200,13 @@ func (tc *mpPathTestConn) acceptMigratingServerPath(t *testing.T, clientAddr net
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, seq)))
 	}
 	pathConn := newMigratingMockPathConn(tc.mockCtrl, clientAddr)
-	tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
-	_, err := tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+	tc.sendConn.EXPECT().newPathConn(clientAddr, udp.PacketInfo{}).Return(pathConn)
+	_, err := tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 	require.NoError(t, err)
 	require.NoError(t, c.triggerSending(monotime.Now()))
 	challenges, _ := sentProbeFrames(tc.probes, 1)
 	require.Len(t, challenges, 1)
-	_, err = tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+	_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 	require.NoError(t, err)
 	require.Equal(t, mpPathActive, c.mp.paths[1].state)
 	tc.probes = nil
@@ -198,8 +228,8 @@ func TestMultipathServerPathMigrationValidatesPathMTU(t *testing.T) {
 		// After a NAT rebinding, a small packet arrives from the client's new address.
 		// 3 times its size doesn't allow expanding the datagram containing the PATH_CHALLENGE.
 		natAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
-		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, packetInfo{}).Times(3)
-		_, err := tc.receivePacket(t, 1, natAddr, packetInfo{}, 100, &wire.PingFrame{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, udp.PacketInfo{}).Times(3)
+		_, err := tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 100, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Len(t, tc.probes, 1)
 		require.Equal(t, newTestPathNewConnectionIDFrame(1, 1).ConnectionID, tc.probes[0].connID)
@@ -209,7 +239,7 @@ func TestMultipathServerPathMigrationValidatesPathMTU(t *testing.T) {
 		require.Len(t, challenges, 1)
 
 		// The PATH_RESPONSE validates the client's address, but not the path MTU. The path doesn't migrate.
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 100, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 100, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 		// The second PATH_CHALLENGE is sent in an expanded datagram, using the same connection ID.
@@ -226,11 +256,11 @@ func TestMultipathServerPathMigrationValidatesPathMTU(t *testing.T) {
 		require.Len(t, tc.probes, 2)
 
 		// A repeated response to the first PATH_CHALLENGE doesn't validate the path MTU.
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 100, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 100, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 		// The client's address was validated: a PATH_CHALLENGE in a small datagram is answered in an expanded datagram.
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 100, &wire.PathChallengeFrame{Data: [8]byte{1}})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 100, &wire.PathChallengeFrame{Data: [8]byte{1}})
 		require.NoError(t, err)
 		require.Len(t, tc.probes, 3)
 		_, responses := sentProbeFrames(tc.probes[2:], 1)
@@ -239,7 +269,7 @@ func TestMultipathServerPathMigrationValidatesPathMTU(t *testing.T) {
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 
 		// The response to the second PATH_CHALLENGE validates the path. It migrates to the new address.
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 100, &wire.PathResponseFrame{Data: mtuChallenges[0].Data}, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 100, &wire.PathResponseFrame{Data: mtuChallenges[0].Data}, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, natAddr, pathConn.RemoteAddr())
 		pathConnID, ok := c.pathDestConnID(c.mp.paths[1])
@@ -262,18 +292,18 @@ func TestMultipathServerPathMigrationValidatesPreviousAddress(t *testing.T) {
 
 		// packets forwarded from another address migrate the path
 		attackerAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
-		pathConn.EXPECT().WriteTo(gomock.Any(), attackerAddr, packetInfo{})
-		_, err := tc.receivePacket(t, 1, attackerAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), attackerAddr, udp.PacketInfo{})
+		_, err := tc.receivePacket(t, 1, attackerAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		challenges, _ := sentProbeFrames(tc.probes, 1)
 		require.Len(t, challenges, 1)
-		_, err = tc.receivePacket(t, 1, attackerAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, attackerAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, attackerAddr, pathConn.RemoteAddr())
 		tc.probes = nil
 
 		// The server validates the previous address, using the connection ID it used there.
-		pathConn.EXPECT().WriteTo(gomock.Any(), clientAddr, packetInfo{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), clientAddr, udp.PacketInfo{})
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		require.Len(t, tc.probes, 1)
 		require.Equal(t, newTestPathNewConnectionIDFrame(1, 0).ConnectionID, tc.probes[0].connID)
@@ -284,7 +314,7 @@ func TestMultipathServerPathMigrationValidatesPreviousAddress(t *testing.T) {
 
 		// The client is still reachable at the previous address. It responds with a non-probing packet,
 		// which migrates the path back. The path uses the connection ID it used on this address before.
-		_, err = tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data}, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 		pathConnID, ok := c.pathDestConnID(c.mp.paths[1])
@@ -294,7 +324,7 @@ func TestMultipathServerPathMigrationValidatesPreviousAddress(t *testing.T) {
 
 		// Now the attacker's address is validated, using the connection ID used there.
 		tc.probes = nil
-		pathConn.EXPECT().WriteTo(gomock.Any(), attackerAddr, packetInfo{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), attackerAddr, udp.PacketInfo{})
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		require.Len(t, tc.probes, 1)
 		require.Equal(t, newTestPathNewConnectionIDFrame(1, 1).ConnectionID, tc.probes[0].connID)
@@ -327,7 +357,7 @@ func TestMultipathPathResponseOnActivePathIsNonProbing(t *testing.T) {
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(2, 0)))
-		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn))
 		isPing := func(f ackhandler.Frame) bool {
 			_, ok := f.Frame.(*wire.PingFrame)
@@ -335,7 +365,7 @@ func TestMultipathPathResponseOnActivePathIsNonProbing(t *testing.T) {
 		}
 
 		tc.probes = nil
-		_, err := tc.receivePacket(t, 1, tc.remoteAddr, packetInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{1}})
+		_, err := tc.receivePacket(t, 1, tc.remoteAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{1}})
 		require.NoError(t, err)
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		require.Len(t, tc.probes, 1)
@@ -348,7 +378,7 @@ func TestMultipathPathResponseOnActivePathIsNonProbing(t *testing.T) {
 		require.NoError(t, c.handleMultipathEvents(monotime.Now()))
 		require.Equal(t, mpPathValidating, c.mp.paths[2].state)
 		tc.probes = nil
-		_, err = tc.receivePacket(t, 2, tc.remoteAddr, packetInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{2}})
+		_, err = tc.receivePacket(t, 2, tc.remoteAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{2}})
 		require.NoError(t, err)
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		_, responses = sentProbeFrames(tc.probes, 2)
@@ -371,12 +401,12 @@ func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 		}
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
 		pathConn := newMigratingMockPathConn(tc.mockCtrl, clientAddr)
-		tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
-		_, err := tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		tc.sendConn.EXPECT().newPathConn(clientAddr, udp.PacketInfo{}).Return(pathConn)
+		_, err := tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		challenges, _ := sentProbeFrames(tc.probes, 1)
-		_, err = tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		require.Equal(t, mpPathActive, c.mp.paths[1].state)
 		c.sentPacketHandler.GetPathRTTStats(1).UpdateRTT(50*time.Millisecond, 0)
@@ -384,13 +414,13 @@ func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 
 		// The client probes another address, using probing frames only.
 		probingAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
-		pathConn.EXPECT().WriteTo(gomock.Any(), probingAddr, packetInfo{}).AnyTimes()
-		_, err = tc.receivePacket(t, 1, probingAddr, packetInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{1}})
+		pathConn.EXPECT().WriteTo(gomock.Any(), probingAddr, udp.PacketInfo{}).AnyTimes()
+		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{1}})
 		require.NoError(t, err)
 		challenges, responses := sentProbeFrames(tc.probes, 1)
 		require.Len(t, challenges, 1)
 		require.Equal(t, []*wire.PathResponseFrame{{Data: [8]byte{1}}}, responses)
-		_, err = tc.receivePacket(t, 1, probingAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		// the address was validated, but the path doesn't migrate
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
@@ -398,16 +428,16 @@ func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 
 		// A reordered non-probing packet from the probed address doesn't migrate the path either:
 		// it is not the highest-numbered packet received on the path.
-		_, err = tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		tc.nextPN[1] -= 2
-		_, err = tc.receivePacket(t, 1, probingAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 
 		// a non-probing packet from the probed address with the highest packet number migrates the path
 		tc.nextPN[1] += 2
-		_, err = tc.receivePacket(t, 1, probingAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, probingAddr, pathConn.RemoteAddr())
 	})
@@ -432,15 +462,15 @@ func TestMultipathServerPathMigrationTuples(t *testing.T) {
 
 		// packets on path 0 use the TupleID ""
 		recorder.Clear()
-		_, err := tc.receivePacket(t, 0, c.conn.RemoteAddr(), packetInfo{}, 1200, &wire.PingFrame{})
+		_, err := tc.receivePacket(t, 0, c.conn.RemoteAddr(), udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, []string{`received on ""`}, loggedTuples(&recorder))
 
 		// the new 4-tuple is validated
 		recorder.Clear()
 		natAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
-		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, packetInfo{})
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), natAddr, udp.PacketInfo{})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, []string{
 			`assigned "path1-0": 5.6.7.8:9999`,
@@ -452,12 +482,12 @@ func TestMultipathServerPathMigrationTuples(t *testing.T) {
 		recorder.Clear()
 		challenges, _ := sentProbeFrames(tc.probes, 1)
 		require.Len(t, challenges, 1)
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		require.Equal(t, natAddr, pathConn.RemoteAddr())
-		pathConn.EXPECT().WriteTo(gomock.Any(), clientAddr, packetInfo{})
+		pathConn.EXPECT().WriteTo(gomock.Any(), clientAddr, udp.PacketInfo{})
 		require.NoError(t, c.triggerSending(monotime.Now()))
-		_, err = tc.receivePacket(t, 1, natAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		_, err = tc.receivePacket(t, 1, natAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, []string{
 			`received on "path1-0"`,
@@ -500,14 +530,14 @@ func TestMultipathPreferredAddressPath0(t *testing.T) {
 		preferredAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 9), Port: 443}
 		tc.receiveDroppedPacket(t, 0, preferredAddr)
 		c.mp.allowServerAddr(0, preferredAddr)
-		processed, err := tc.receivePacket(t, 0, preferredAddr, packetInfo{}, 100, &wire.PingFrame{})
+		processed, err := tc.receivePacket(t, 0, preferredAddr, udp.PacketInfo{}, 100, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.True(t, processed)
 
 		// path 0 migrates to the preferred address
 		c.rttStats.UpdateRTT(50*time.Millisecond, 0)
-		tc.sendConn.EXPECT().ChangeRemoteAddr(preferredAddr, packetInfo{})
-		c.migrateMultipathPath(c.mp.paths[0], preferredAddr, packetInfo{}, monotime.Now())
+		tc.sendConn.EXPECT().ChangeRemoteAddr(preferredAddr, udp.PacketInfo{})
+		c.migrateMultipathPath(c.mp.paths[0], preferredAddr, udp.PacketInfo{}, monotime.Now())
 		require.False(t, c.rttStats.HasMeasurement())
 	})
 }
@@ -549,13 +579,13 @@ func TestMultipathMigrationResetsPathMTU(t *testing.T) {
 		c := tc.conn.Conn
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		clientAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}
-		pathConn := newMigratingMockPathConn(tc.mockCtrl, clientAddr, connCapabilities{DF: true})
-		tc.sendConn.EXPECT().newPathConn(clientAddr, packetInfo{}).Return(pathConn)
-		_, err := tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		pathConn := newMigratingMockPathConn(tc.mockCtrl, clientAddr, udp.Capabilities{DF: true})
+		tc.sendConn.EXPECT().newPathConn(clientAddr, udp.PacketInfo{}).Return(pathConn)
+		_, err := tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.NoError(t, c.triggerSending(monotime.Now()))
 		challenges, _ := sentProbeFrames(tc.probes, 1)
-		_, err = tc.receivePacket(t, 1, clientAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		path := c.mp.paths[1]
 		require.Equal(t, mpPathActive, path.state)
@@ -569,7 +599,7 @@ func TestMultipathMigrationResetsPathMTU(t *testing.T) {
 		path0Size := c.pathMaxPacketSize(c.mp.paths[0])
 
 		newAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 9999}
-		c.migrateMultipathPath(path, newAddr, packetInfo{}, monotime.Now())
+		c.migrateMultipathPath(path, newAddr, udp.PacketInfo{}, monotime.Now())
 		require.Equal(t, newAddr, pathConn.RemoteAddr())
 		require.Equal(t, initialPacketSize, path.mtuDiscoverer.CurrentSize())
 		require.Equal(t, initialPacketSize, path.maxDatagramSize)

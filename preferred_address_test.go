@@ -16,6 +16,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
 
@@ -206,8 +207,8 @@ func TestPreferredAddressConfig(t *testing.T) {
 		}, ln.baseServer.preferredAddr)
 		conn, ok := ln.baseServer.conn.(*preferredAddrConn)
 		require.True(t, ok)
-		require.Equal(t, tr.conn, conn.rawConn)
-		require.Equal(t, map[netip.Addr]rawConn{ipv4.Addr(): prefTr.conn, ipv6.Addr(): prefTr.conn}, conn.conns)
+		require.Equal(t, tr.conn, conn.Conn)
+		require.Equal(t, map[netip.Addr]udp.Conn{ipv4.Addr(): prefTr.conn, ipv6.Addr(): prefTr.conn}, conn.conns)
 	})
 }
 
@@ -216,40 +217,40 @@ func TestPreferredAddressConn(t *testing.T) {
 	base := NewMockRawConn(mockCtrl)
 	preferred := NewMockRawConn(mockCtrl)
 	preferredIP := netip.MustParseAddr("192.0.2.1")
-	c := &preferredAddrConn{rawConn: base, conns: map[netip.Addr]rawConn{preferredIP: preferred}}
+	c := &preferredAddrConn{Conn: base, conns: map[netip.Addr]udp.Conn{preferredIP: preferred}}
 	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1234}
 
 	// packets sent from the preferred address are sent on the preferred address' connection
-	info := packetInfo{addr: netip.AddrFrom16(preferredIP.As16()), ifIndex: 2}
+	info := udp.PacketInfo{Addr: netip.AddrFrom16(preferredIP.As16()), IfIndex: 2}
 	preferred.EXPECT().WritePacket([]byte("foo"), remoteAddr, info.OOB(), uint16(10), protocol.ECT1).Return(3, nil)
 	n, err := c.WritePacketWithInfo([]byte("foo"), remoteAddr, info, 10, protocol.ECT1)
 	require.NoError(t, err)
 	require.Equal(t, 3, n)
 	// all other packets are sent on the listener's connection
-	info = packetInfo{addr: netip.MustParseAddr("192.0.2.2")}
+	info = udp.PacketInfo{Addr: netip.MustParseAddr("192.0.2.2")}
 	base.EXPECT().WritePacket([]byte("bar"), remoteAddr, info.OOB(), uint16(0), protocol.ECNNon).Return(3, nil)
 	_, err = c.WritePacketWithInfo([]byte("bar"), remoteAddr, info, 0, protocol.ECNNon)
 	require.NoError(t, err)
 	base.EXPECT().WritePacket([]byte("baz"), remoteAddr, []byte(nil), uint16(0), protocol.ECNNon).Return(3, nil)
-	_, err = c.WritePacketWithInfo([]byte("baz"), remoteAddr, packetInfo{}, 0, protocol.ECNNon)
+	_, err = c.WritePacketWithInfo([]byte("baz"), remoteAddr, udp.PacketInfo{}, 0, protocol.ECNNon)
 	require.NoError(t, err)
 
 	// the local address is the one of the connection that the packet is sent on
 	base.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4zero, Port: 443}).AnyTimes()
 	preferred.EXPECT().LocalAddr().Return(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 8443}).AnyTimes()
-	require.Equal(t, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1).To4(), Port: 8443}, c.localAddrFor(packetInfo{addr: preferredIP}))
-	require.Equal(t, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 443}, c.localAddrFor(packetInfo{addr: netip.MustParseAddr("192.0.2.2")}))
-	sc := newSendConn(c, remoteAddr, packetInfo{addr: netip.MustParseAddr("192.0.2.2")}, nil)
+	require.Equal(t, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1).To4(), Port: 8443}, c.localAddrFor(udp.PacketInfo{Addr: preferredIP}))
+	require.Equal(t, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 443}, c.localAddrFor(udp.PacketInfo{Addr: netip.MustParseAddr("192.0.2.2")}))
+	sc := newSendConn(c, remoteAddr, udp.PacketInfo{Addr: netip.MustParseAddr("192.0.2.2")}, nil)
 	require.Equal(t, "192.0.2.2:443", sc.LocalAddr().String())
-	sc.ChangeRemoteAddr(remoteAddr, packetInfo{addr: preferredIP})
+	sc.ChangeRemoteAddr(remoteAddr, udp.PacketInfo{Addr: preferredIP})
 	require.Equal(t, "192.0.2.1:8443", sc.LocalAddr().String())
 
 	// only the capabilities that all connections have are used
-	base.EXPECT().capabilities().Return(connCapabilities{DF: true, GSO: true, ECN: true}).Times(2)
-	preferred.EXPECT().capabilities().Return(connCapabilities{DF: true, ECN: true})
-	require.Equal(t, connCapabilities{DF: true, ECN: true}, c.capabilities())
-	preferred.EXPECT().capabilities().Return(connCapabilities{GSO: true})
-	require.Equal(t, connCapabilities{GSO: true}, c.capabilities())
+	base.EXPECT().Capabilities().Return(udp.Capabilities{DF: true, GSO: true, ECN: true}).Times(2)
+	preferred.EXPECT().Capabilities().Return(udp.Capabilities{DF: true, ECN: true})
+	require.Equal(t, udp.Capabilities{DF: true, ECN: true}, c.Capabilities())
+	preferred.EXPECT().Capabilities().Return(udp.Capabilities{GSO: true})
+	require.Equal(t, udp.Capabilities{GSO: true}, c.Capabilities())
 }
 
 func TestPreferredAddressPacketHandler(t *testing.T) {
@@ -274,11 +275,11 @@ func TestPreferredAddressPacketHandler(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tc := newServerTestConnection(t, nil, nil, false)
 			h := &preferredAddrPacketHandler{pathReceiver: &tc.conn.pathReceiver, ipv4: tt.ipv4, ipv6: tt.ipv6}
-			h.handlePacket(receivedPacket{remoteAddr: tt.remoteAddr, info: packetInfo{ifIndex: 3}, data: []byte{0x40}})
+			h.handlePacket(receivedPacket{remoteAddr: tt.remoteAddr, info: udp.PacketInfo{IfIndex: 3}, data: []byte{0x40}})
 			p, _, ok := tc.conn.receivedPackets.Pop()
 			require.True(t, ok)
 			require.True(t, tc.conn.receivedPackets.Empty())
-			require.Equal(t, packetInfo{addr: tt.expected, ifIndex: 3}, p.info)
+			require.Equal(t, udp.PacketInfo{Addr: tt.expected, IfIndex: 3}, p.info)
 		})
 	}
 }
@@ -341,7 +342,7 @@ func TestChoosePreferredAddr(t *testing.T) {
 }
 
 // receiveTestPacket makes the connection receive a 1-RTT packet with the frames.
-func receiveTestPacket(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr net.Addr, info packetInfo, pn protocol.PacketNumber, frames ...wire.Frame) bool {
+func receiveTestPacket(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr net.Addr, info udp.PacketInfo, pn protocol.PacketNumber, frames ...wire.Frame) bool {
 	t.Helper()
 	var data []byte
 	for _, f := range frames {
@@ -356,7 +357,7 @@ func receiveTestPacket(t *testing.T, c *Conn, unpacker *MockUnpacker, remoteAddr
 		remoteAddr: remoteAddr,
 		info:       info,
 		data:       make([]byte, 10),
-		buffer:     getPacketBuffer(),
+		buffer:     udp.GetPacketBuffer(),
 		rcvTime:    monotime.Now(),
 	}, false, 0, activePathID)
 	require.NoError(t, err)
@@ -482,14 +483,14 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 	}
 	queuedFrames(c)
 
-	preferredInfo := packetInfo{addr: preferredIP, ifIndex: 2}
+	preferredInfo := udp.PacketInfo{Addr: preferredIP, IfIndex: 2}
 	var probes [][]ackhandler.Frame
 	var probeConnIDs []protocol.ConnectionID
 	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
+		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			probes = append(probes, frames)
 			probeConnIDs = append(probeConnIDs, connID)
-			return newTestProbePacket(c, frames), getPacketBuffer(), nil
+			return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
 		},
 	).AnyTimes()
 
@@ -505,7 +506,7 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 	// a connection ID that wasn't used before is used for the new path
 	require.Equal(t, protocol.ParseConnectionID([]byte{1, 1, 1, 1}), probeConnIDs[0])
 	require.Equal(t, []net.Addr{tc.remoteAddr}, sendQueue.sent)
-	require.Equal(t, []packetInfo{preferredInfo}, sendQueue.infos)
+	require.Equal(t, []udp.PacketInfo{preferredInfo}, sendQueue.infos)
 
 	// A non-probing packet doesn't make the server migrate before the path is validated.
 	// Non-probing packets are still sent from the original address.
@@ -514,7 +515,7 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 	require.False(t, c.prefAddr.currentLocalAddr().IsValid())
 
 	// Packets received on the original address are processed as usual.
-	require.True(t, receiveTestPacket(t, c, unpacker, tc.remoteAddr, packetInfo{}, 3, &wire.PingFrame{}))
+	require.True(t, receiveTestPacket(t, c, unpacker, tc.remoteAddr, udp.PacketInfo{}, 3, &wire.PingFrame{}))
 	require.Len(t, probes, 1)
 
 	// The path is validated. The server migrates.
@@ -534,13 +535,13 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 	require.True(t, receiveTestPacket(t, c, unpacker, newAddr, preferredInfo, 5, &wire.PingFrame{}))
 	require.Len(t, probes, 2)
 	require.Equal(t, []net.Addr{tc.remoteAddr, newAddr}, sendQueue.sent)
-	require.Equal(t, []packetInfo{preferredInfo, preferredInfo}, sendQueue.infos)
+	require.Equal(t, []udp.PacketInfo{preferredInfo, preferredInfo}, sendQueue.infos)
 	require.Equal(t, preferredIP, c.prefAddr.currentLocalAddr())
 
 	// Packets received on the original address are dropped, both newer and delayed packets.
-	require.False(t, receiveTestPacket(t, c, unpacker, tc.remoteAddr, packetInfo{}, 10, &wire.PathChallengeFrame{Data: [8]byte{2}}))
-	require.False(t, receiveTestPacket(t, c, unpacker, tc.remoteAddr, packetInfo{}, 0, &wire.PingFrame{}))
-	require.False(t, receiveTestPacket(t, c, unpacker, newAddr, packetInfo{addr: netip.MustParseAddr("198.51.100.1")}, 11, &wire.PingFrame{}))
+	require.False(t, receiveTestPacket(t, c, unpacker, tc.remoteAddr, udp.PacketInfo{}, 10, &wire.PathChallengeFrame{Data: [8]byte{2}}))
+	require.False(t, receiveTestPacket(t, c, unpacker, tc.remoteAddr, udp.PacketInfo{}, 0, &wire.PingFrame{}))
+	require.False(t, receiveTestPacket(t, c, unpacker, newAddr, udp.PacketInfo{Addr: netip.MustParseAddr("198.51.100.1")}, 11, &wire.PingFrame{}))
 	require.Len(t, probes, 2)
 	require.Empty(t, queuedFrames(c))
 	require.Len(t, sendQueue.sent, 2)
@@ -596,10 +597,10 @@ func newPreferredAddrTestClient(t *testing.T, disableActiveMigration bool, opts 
 	c := tc.conn.Conn
 	c.handshakeComplete = true
 	tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
+		func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
 			tc.probes = append(tc.probes, frames)
 			tc.probeConnIDs = append(tc.probeConnIDs, connID)
-			return newTestProbePacket(c, frames), getPacketBuffer(), nil
+			return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
 		},
 	).AnyTimes()
 	// the connection ID from the preferred_address transport parameter is used for the preferred address
@@ -647,6 +648,7 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 	c := tc.conn.Conn
 	var recorder events.Recorder
 	c.qlogger = &recorder
+	close(c.handshakeCompleteChan)
 	// disable_active_migration applies until the client migrated to the preferred address
 	_, err := c.AddPath(&Transport{})
 	require.ErrorContains(t, err, "server disabled connection migration")
@@ -657,7 +659,7 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 	require.Equal(t, now, c.prefAddrMigration.timeout())
 
 	// A PATH_CHALLENGE is sent to the preferred address, using the connection ID from the transport parameter.
-	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, packetInfo{}).Times(2)
+	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, udp.PacketInfo{}).Times(2)
 	require.NoError(t, c.handlePreferredAddrTimers(now))
 	require.Len(t, tc.probes, 1)
 	require.Len(t, tc.probes[0], 1)
@@ -670,7 +672,7 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 
 	// The PATH_CHALLENGE that the server sends from the preferred address is answered on that path
 	// (section 8.2.2 of RFC 9000).
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 1, &wire.PathChallengeFrame{Data: [8]byte{9}}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 1, &wire.PathChallengeFrame{Data: [8]byte{9}}))
 	require.Len(t, tc.probes, 2)
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.PathResponseFrame{Data: [8]byte{9}}}}, stripHandlers(tc.probes[1]))
 	require.Equal(t, tc.connID, tc.probeConnIDs[1])
@@ -678,8 +680,8 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 
 	// The PATH_RESPONSE validates the preferred address. The client migrates.
 	c.rttStats.UpdateRTT(time.Second, 0)
-	tc.sendConn.EXPECT().ChangeRemoteAddr(tc.addr, packetInfo{})
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 2, &wire.PathResponseFrame{Data: challenge.Data}))
+	tc.sendConn.EXPECT().ChangeRemoteAddr(tc.addr, udp.PacketInfo{})
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 2, &wire.PathResponseFrame{Data: challenge.Data}))
 	require.Equal(t, preferredAddrMigrated, c.prefAddrMigration.state)
 	require.Zero(t, c.prefAddrMigration.timeout())
 	require.False(t, c.rttStats.HasMeasurement())
@@ -688,13 +690,13 @@ func TestConnectionClientPreferredAddressMigration(t *testing.T) {
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 0}}}, stripHandlers(queuedFrames(c)))
 
 	// a late PATH_RESPONSE is ignored
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 3, &wire.PathResponseFrame{Data: challenge.Data}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 3, &wire.PathResponseFrame{Data: challenge.Data}))
 	// a PATH_CHALLENGE on the current path is answered as usual
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 4, &wire.PathChallengeFrame{Data: [8]byte{10}}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 4, &wire.PathChallengeFrame{Data: [8]byte{10}}))
 	require.Equal(t, [][8]byte{{10}}, queuedPathResponses(c))
 	require.Len(t, tc.probes, 2)
 	// a late packet from the server's original address
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, c.peerHandshakeAddr, packetInfo{}, 5, &wire.PingFrame{}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, c.peerHandshakeAddr, udp.PacketInfo{}, 5, &wire.PingFrame{}))
 	require.Equal(t, preferredAddrMigrationTuples(c.peerHandshakeAddr), loggedTuples(&recorder))
 
 	// disable_active_migration doesn't apply anymore
@@ -713,7 +715,7 @@ func TestConnectionClientPreferredAddressValidationFailure(t *testing.T) {
 	require.NoError(t, c.handleHandshakeConfirmed(start))
 
 	var probeTimes []monotime.Time
-	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, packetInfo{}).DoAndReturn(func([]byte, net.Addr, packetInfo) error {
+	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, udp.PacketInfo{}).DoAndReturn(func([]byte, net.Addr, udp.PacketInfo) error {
 		return &net.OpError{Op: "write", Err: errors.New("network is unreachable")}
 	}).AnyTimes()
 	tc.connRunner.EXPECT().RemoveResetToken(tc.token)
@@ -733,7 +735,7 @@ func TestConnectionClientPreferredAddressValidationFailure(t *testing.T) {
 	require.Equal(t, []ackhandler.Frame{{Frame: &wire.RetireConnectionIDFrame{SequenceNumber: 1}}}, stripHandlers(queuedFrames(c)))
 	// a PATH_RESPONSE received after the validation failed doesn't make the client migrate
 	challenge := tc.probes[0][0].Frame.(*wire.PathChallengeFrame)
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 1, &wire.PathResponseFrame{Data: challenge.Data}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 1, &wire.PathResponseFrame{Data: challenge.Data}))
 	require.Equal(t, preferredAddrFailed, c.prefAddrMigration.state)
 }
 
@@ -746,7 +748,7 @@ func TestConnectionClientPreferredAddressValidationAfterMigration(t *testing.T) 
 	c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.config.initialPacketSize(), c.maxMTU(), nil)
 	start := monotime.Now()
 	require.NoError(t, c.handleHandshakeConfirmed(start))
-	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, packetInfo{})
+	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, udp.PacketInfo{})
 	require.NoError(t, c.handlePreferredAddrTimers(start))
 	require.Len(t, tc.probes, 1)
 	oldChallenge := tc.probes[0][0].Frame.(*wire.PathChallengeFrame)
@@ -761,14 +763,14 @@ func TestConnectionClientPreferredAddressValidationAfterMigration(t *testing.T) 
 	require.Equal(t, now, c.prefAddrMigration.timeout())
 
 	// the PATH_RESPONSE to the PATH_CHALLENGE sent from the old local address doesn't validate the preferred address
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 1, &wire.PathResponseFrame{Data: oldChallenge.Data}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 1, &wire.PathResponseFrame{Data: oldChallenge.Data}))
 	require.True(t, c.prefAddrMigration.validating())
 
 	// a new PATH_CHALLENGE is sent from the new local address
 	require.NoError(t, c.handlePreferredAddrTimers(now))
 	require.Len(t, tc.probes, 2)
 	challenge := tc.probes[1][0].Frame.(*wire.PathChallengeFrame)
-	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, packetInfo{}, 2, &wire.PathResponseFrame{Data: challenge.Data}))
+	require.True(t, receiveTestPacket(t, c, tc.unpacker, tc.addr, udp.PacketInfo{}, 2, &wire.PathResponseFrame{Data: challenge.Data}))
 	require.Equal(t, preferredAddrMigrated, c.prefAddrMigration.state)
 	require.Equal(t, tc.addr.String(), c.RemoteAddr().String())
 	require.Equal(t, tr.Conn.LocalAddr().String(), c.LocalAddr().String())
@@ -820,7 +822,7 @@ func TestMultipathServerPreferredAddress(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
 		c := tc.conn.Conn
 		preferredIP := netip.MustParseAddr("192.0.2.1")
-		preferredInfo := packetInfo{addr: preferredIP}
+		preferredInfo := udp.PacketInfo{Addr: preferredIP}
 		c.prefAddr = &preferredAddrServer{ipv4: preferredIP}
 		c.connIDManager.ChangeInitialConnID(newTestPathNewConnectionIDFrame(0, 0).ConnectionID)
 		for seq := range uint64(3) {
@@ -858,12 +860,12 @@ func TestMultipathServerPreferredAddress(t *testing.T) {
 		require.NoError(t, c.sendDueTupleChallenges(c.mp.paths[0], monotime.Now()))
 		require.Len(t, tc.probes, 1)
 
-		processed, err := tc.receivePacket(t, 0, clientAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		processed, err := tc.receivePacket(t, 0, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.False(t, processed)
 		// other paths are not affected
 		tc.acceptServerPath(t, 1, &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678})
-		processed, err = tc.receivePacket(t, 1, &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}, packetInfo{}, 1200, &wire.PingFrame{})
+		processed, err = tc.receivePacket(t, 1, &net.UDPAddr{IP: net.IPv4(1, 2, 3, 5), Port: 5678}, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.True(t, processed)
 	})
@@ -885,15 +887,15 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 			ConnectionID:        protocol.ParseConnectionID([]byte{0xa, 0xb, 0xc, 0xd}),
 			StatelessResetToken: protocol.StatelessResetToken{0xa},
 		}
-		c.peerParams.PreferredAddress = pa
+		c.peerParams.Load().PreferredAddress = pa
 		c.handlePreferredAddress(pa)
 		var probes [][]ackhandler.Frame
 		var probeConnIDs []protocol.ConnectionID
 		tc.packer.EXPECT().PackPathProbePacket(gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1, protocol.PathID(0)).DoAndReturn(
-			func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
+			func(connID protocol.ConnectionID, frames []ackhandler.Frame, _ protocol.ByteCount, _ protocol.Version, _ protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
 				probes = append(probes, frames)
 				probeConnIDs = append(probeConnIDs, connID)
-				return newTestProbePacket(c, frames), getPacketBuffer(), nil
+				return newTestProbePacket(c, frames), udp.GetPacketBuffer(), nil
 			},
 		).AnyTimes()
 
@@ -904,7 +906,7 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 		c.maybeStartAutoPaths()
 		require.False(t, c.autoPathsStarted)
 
-		tc.sendConn.EXPECT().WriteTo(gomock.Any(), preferredAddr, packetInfo{}).Times(2)
+		tc.sendConn.EXPECT().WriteTo(gomock.Any(), preferredAddr, udp.PacketInfo{}).Times(2)
 		require.NoError(t, c.handlePreferredAddrTimers(monotime.Now()))
 		require.Len(t, probes, 1)
 		require.Equal(t, pa.ConnectionID, probeConnIDs[0])
@@ -912,8 +914,8 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 
 		// The server validates the path from the preferred address, and responds to the client's PATH_CHALLENGE.
 		// Path 0 migrates.
-		tc.sendConn.EXPECT().ChangeRemoteAddr(preferredAddr, packetInfo{})
-		processed, err := tc.receivePacket(t, 0, preferredAddr, packetInfo{}, 1200,
+		tc.sendConn.EXPECT().ChangeRemoteAddr(preferredAddr, udp.PacketInfo{})
+		processed, err := tc.receivePacket(t, 0, preferredAddr, udp.PacketInfo{}, 1200,
 			&wire.PathChallengeFrame{Data: [8]byte{9}},
 			&wire.PathResponseFrame{Data: challenge.Data},
 		)
@@ -934,7 +936,7 @@ func TestMultipathClientPreferredAddress(t *testing.T) {
 		require.True(t, c.migratedToPreferredAddr.Load())
 		require.True(t, c.autoPathsStarted)
 		// packets that the server sent from its original address are still accepted
-		processed, err = tc.receivePacket(t, 0, tc.remoteAddr, packetInfo{}, 1200, &wire.PingFrame{})
+		processed, err = tc.receivePacket(t, 0, tc.remoteAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.True(t, processed)
 		require.Equal(t, []string{
@@ -959,7 +961,7 @@ func TestMultipathClientPreferredAddressPath0Abandoned(t *testing.T) {
 			IPv4:         netip.MustParseAddrPort("192.0.2.1:443"),
 			ConnectionID: protocol.ParseConnectionID([]byte{0xa, 0xb, 0xc, 0xd}),
 		}
-		c.peerParams.PreferredAddress = pa
+		c.peerParams.Load().PreferredAddress = pa
 		c.handlePreferredAddress(pa)
 		c.maybeMigrateToPreferredAddr(monotime.Now())
 		require.True(t, c.prefAddrMigration.validating())

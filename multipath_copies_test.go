@@ -12,6 +12,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
@@ -36,7 +37,7 @@ func newMPCopiesTestConn(t *testing.T) *mpPathTestConn {
 	c := tc.conn.Conn
 	c.multipathController = &selectingTestController{selectPath: func(paths []PathInfo) PathID { return paths[len(paths)-1].ID }}
 	require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-	pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+	pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 	tc.openTestPath(t, tc.newTestPath(pathConn))
 	return tc
 }
@@ -78,7 +79,7 @@ func TestMultipathReinjectionOnOtherPath(t *testing.T) {
 
 		// The retransmission is sent on path 0, although the controller selects path 1.
 		var retransmitted []wire.Frame
-		tc.appendPacket = func(buf *packetBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+		tc.appendPacket = func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
 			if len(retransmitted) > 0 {
 				return shortHeaderPacket{}, errNothingToPack
 			}
@@ -125,7 +126,7 @@ func TestMultipathReinjectionTargetSelector(t *testing.T) {
 		c.multipathController = ctrl
 		for id := protocol.PathID(1); id <= 2; id++ {
 			require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(id, 0)))
-			require.Equal(t, id, tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{}))))
+			require.Equal(t, id, tc.openTestPath(t, tc.newTestPath(newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{}))))
 		}
 		policy := NewMultipathReinjectionPolicy()
 		policy.Enable()
@@ -464,7 +465,7 @@ func TestMultipathDuplicationLostCopy(t *testing.T) {
 		original := &wire.StreamFrame{StreamID: 4, Data: []byte("foobar"), Fin: true}
 		other := &wire.StreamFrame{StreamID: 8, Data: []byte("not duplicated")}
 		var sentPacket shortHeaderPacket
-		tc.appendPacket = func(buf *packetBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+		tc.appendPacket = func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
 			if sentPacket.Length > 0 {
 				return shortHeaderPacket{}, errNothingToPack
 			}
@@ -527,7 +528,7 @@ func TestMultipathDuplicationAfterStreamReset(t *testing.T) {
 		other := &wire.StreamFrame{StreamID: 8, Data: []byte("raboof")}
 
 		var sentPacket shortHeaderPacket
-		tc.appendPacket = func(buf *packetBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
+		tc.appendPacket = func(buf *udp.PacketBuffer, maxSize protocol.ByteCount, pathID protocol.PathID) (shortHeaderPacket, error) {
 			if sentPacket.Length > 0 {
 				return shortHeaderPacket{}, errNothingToPack
 			}

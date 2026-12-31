@@ -16,6 +16,7 @@ import (
 	monotime "github.com/AeonDave/mp-quic-go/internal/monotime"
 	protocol "github.com/AeonDave/mp-quic-go/internal/protocol"
 	qerr "github.com/AeonDave/mp-quic-go/internal/qerr"
+	udp "github.com/AeonDave/mp-quic-go/internal/udp"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -44,7 +45,7 @@ func (m *MockPacker) EXPECT() *MockPackerMockRecorder {
 }
 
 // AppendPacket mocks base method.
-func (m *MockPacker) AppendPacket(arg0 *packetBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, error) {
+func (m *MockPacker) AppendPacket(arg0 *udp.PacketBuffer, maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AppendPacket", arg0, maxPacketSize, now, v, pathID)
 	ret0, _ := ret[0].(shortHeaderPacket)
@@ -71,13 +72,13 @@ func (c *MockPackerAppendPacketCall) Return(arg0 shortHeaderPacket, arg1 error) 
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerAppendPacketCall) Do(f func(*packetBuffer, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
+func (c *MockPackerAppendPacketCall) Do(f func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerAppendPacketCall) DoAndReturn(f func(*packetBuffer, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
+func (c *MockPackerAppendPacketCall) DoAndReturn(f func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, error)) *MockPackerAppendPacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -191,11 +192,11 @@ func (c *MockPackerEnableQUICBitGreasingCall) DoAndReturn(f func()) *MockPackerE
 }
 
 // PackAckOnlyPacket mocks base method.
-func (m *MockPacker) PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
+func (m *MockPacker) PackAckOnlyPacket(maxPacketSize protocol.ByteCount, now monotime.Time, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PackAckOnlyPacket", maxPacketSize, now, v, pathID)
 	ret0, _ := ret[0].(shortHeaderPacket)
-	ret1, _ := ret[1].(*packetBuffer)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
 	return ret0, ret1, ret2
 }
@@ -213,19 +214,19 @@ type MockPackerPackAckOnlyPacketCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockPackerPackAckOnlyPacketCall) Return(arg0 shortHeaderPacket, arg1 *packetBuffer, arg2 error) *MockPackerPackAckOnlyPacketCall {
+func (c *MockPackerPackAckOnlyPacketCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackAckOnlyPacketCall {
 	c.Call = c.Call.Return(arg0, arg1, arg2)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackAckOnlyPacketCall) Do(f func(protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackAckOnlyPacketCall {
+func (c *MockPackerPackAckOnlyPacketCall) Do(f func(protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackAckOnlyPacketCall) DoAndReturn(f func(protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackAckOnlyPacketCall {
+func (c *MockPackerPackAckOnlyPacketCall) DoAndReturn(f func(protocol.ByteCount, monotime.Time, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackAckOnlyPacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -348,11 +349,11 @@ func (c *MockPackerPackConnectionCloseCall) DoAndReturn(f func(*qerr.TransportEr
 }
 
 // PackMTUProbePacket mocks base method.
-func (m *MockPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
+func (m *MockPacker) PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version, pathID protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PackMTUProbePacket", ping, size, v, pathID)
 	ret0, _ := ret[0].(shortHeaderPacket)
-	ret1, _ := ret[1].(*packetBuffer)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
 	return ret0, ret1, ret2
 }
@@ -370,29 +371,29 @@ type MockPackerPackMTUProbePacketCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockPackerPackMTUProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *packetBuffer, arg2 error) *MockPackerPackMTUProbePacketCall {
+func (c *MockPackerPackMTUProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackMTUProbePacketCall {
 	c.Call = c.Call.Return(arg0, arg1, arg2)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackMTUProbePacketCall) Do(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackMTUProbePacketCall {
+func (c *MockPackerPackMTUProbePacketCall) Do(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackMTUProbePacketCall) DoAndReturn(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackMTUProbePacketCall {
+func (c *MockPackerPackMTUProbePacketCall) DoAndReturn(f func(ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMTUProbePacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PackMultipathProbePacket mocks base method.
-func (m *MockPacker) PackMultipathProbePacket(pathID protocol.PathID, connID protocol.ConnectionID, frames []ackhandler.Frame, maxPacketSize, padTo protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *packetBuffer, error) {
+func (m *MockPacker) PackMultipathProbePacket(pathID protocol.PathID, connID protocol.ConnectionID, frames []ackhandler.Frame, maxPacketSize, padTo protocol.ByteCount, now monotime.Time, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PackMultipathProbePacket", pathID, connID, frames, maxPacketSize, padTo, now, v)
 	ret0, _ := ret[0].(shortHeaderPacket)
-	ret1, _ := ret[1].(*packetBuffer)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
 	return ret0, ret1, ret2
 }
@@ -410,19 +411,19 @@ type MockPackerPackMultipathProbePacketCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockPackerPackMultipathProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *packetBuffer, arg2 error) *MockPackerPackMultipathProbePacketCall {
+func (c *MockPackerPackMultipathProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackMultipathProbePacketCall {
 	c.Call = c.Call.Return(arg0, arg1, arg2)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackMultipathProbePacketCall) Do(f func(protocol.PathID, protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackMultipathProbePacketCall {
+func (c *MockPackerPackMultipathProbePacketCall) Do(f func(protocol.PathID, protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMultipathProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackMultipathProbePacketCall) DoAndReturn(f func(protocol.PathID, protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackMultipathProbePacketCall {
+func (c *MockPackerPackMultipathProbePacketCall) DoAndReturn(f func(protocol.PathID, protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackMultipathProbePacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -467,11 +468,11 @@ func (c *MockPackerPackPTOProbePacketCall) DoAndReturn(f func(protocol.Encryptio
 }
 
 // PackPathPacket mocks base method.
-func (m *MockPacker) PackPathPacket(pathID protocol.PathID, frames []ackhandler.Frame, streamFrames []ackhandler.StreamFrame, maxPacketSize protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *packetBuffer, error) {
+func (m *MockPacker) PackPathPacket(pathID protocol.PathID, frames []ackhandler.Frame, streamFrames []ackhandler.StreamFrame, maxPacketSize protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PackPathPacket", pathID, frames, streamFrames, maxPacketSize, v)
 	ret0, _ := ret[0].(shortHeaderPacket)
-	ret1, _ := ret[1].(*packetBuffer)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
 	return ret0, ret1, ret2
 }
@@ -489,29 +490,29 @@ type MockPackerPackPathPacketCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockPackerPackPathPacketCall) Return(arg0 shortHeaderPacket, arg1 *packetBuffer, arg2 error) *MockPackerPackPathPacketCall {
+func (c *MockPackerPackPathPacketCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackPathPacketCall {
 	c.Call = c.Call.Return(arg0, arg1, arg2)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackPathPacketCall) Do(f func(protocol.PathID, []ackhandler.Frame, []ackhandler.StreamFrame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackPathPacketCall {
+func (c *MockPackerPackPathPacketCall) Do(f func(protocol.PathID, []ackhandler.Frame, []ackhandler.StreamFrame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathPacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackPathPacketCall) DoAndReturn(f func(protocol.PathID, []ackhandler.Frame, []ackhandler.StreamFrame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackPathPacketCall {
+func (c *MockPackerPackPathPacketCall) DoAndReturn(f func(protocol.PathID, []ackhandler.Frame, []ackhandler.StreamFrame, protocol.ByteCount, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathPacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PackPathProbePacket mocks base method.
-func (m *MockPacker) PackPathProbePacket(arg0 protocol.ConnectionID, arg1 []ackhandler.Frame, maxPacketSize protocol.ByteCount, arg3 protocol.Version, arg4 protocol.PathID) (shortHeaderPacket, *packetBuffer, error) {
+func (m *MockPacker) PackPathProbePacket(arg0 protocol.ConnectionID, arg1 []ackhandler.Frame, maxPacketSize protocol.ByteCount, arg3 protocol.Version, arg4 protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PackPathProbePacket", arg0, arg1, maxPacketSize, arg3, arg4)
 	ret0, _ := ret[0].(shortHeaderPacket)
-	ret1, _ := ret[1].(*packetBuffer)
+	ret1, _ := ret[1].(*udp.PacketBuffer)
 	ret2, _ := ret[2].(error)
 	return ret0, ret1, ret2
 }
@@ -529,19 +530,55 @@ type MockPackerPackPathProbePacketCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockPackerPackPathProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *packetBuffer, arg2 error) *MockPackerPackPathProbePacketCall {
+func (c *MockPackerPackPathProbePacketCall) Return(arg0 shortHeaderPacket, arg1 *udp.PacketBuffer, arg2 error) *MockPackerPackPathProbePacketCall {
 	c.Call = c.Call.Return(arg0, arg1, arg2)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockPackerPackPathProbePacketCall) Do(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackPathProbePacketCall {
+func (c *MockPackerPackPathProbePacketCall) Do(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockPackerPackPathProbePacketCall) DoAndReturn(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *packetBuffer, error)) *MockPackerPackPathProbePacketCall {
+func (c *MockPackerPackPathProbePacketCall) DoAndReturn(f func(protocol.ConnectionID, []ackhandler.Frame, protocol.ByteCount, protocol.Version, protocol.PathID) (shortHeaderPacket, *udp.PacketBuffer, error)) *MockPackerPackPathProbePacketCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// SetMaxDatagramFrameSize mocks base method.
+func (m *MockPacker) SetMaxDatagramFrameSize(arg0 protocol.ByteCount) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetMaxDatagramFrameSize", arg0)
+}
+
+// SetMaxDatagramFrameSize indicates an expected call of SetMaxDatagramFrameSize.
+func (mr *MockPackerMockRecorder) SetMaxDatagramFrameSize(arg0 any) *MockPackerSetMaxDatagramFrameSizeCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetMaxDatagramFrameSize", reflect.TypeOf((*MockPacker)(nil).SetMaxDatagramFrameSize), arg0)
+	return &MockPackerSetMaxDatagramFrameSizeCall{Call: call}
+}
+
+// MockPackerSetMaxDatagramFrameSizeCall wrap *gomock.Call
+type MockPackerSetMaxDatagramFrameSizeCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPackerSetMaxDatagramFrameSizeCall) Return() *MockPackerSetMaxDatagramFrameSizeCall {
+	c.Call = c.Call.Return()
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPackerSetMaxDatagramFrameSizeCall) Do(f func(protocol.ByteCount)) *MockPackerSetMaxDatagramFrameSizeCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPackerSetMaxDatagramFrameSizeCall) DoAndReturn(f func(protocol.ByteCount)) *MockPackerSetMaxDatagramFrameSizeCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

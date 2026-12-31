@@ -440,8 +440,10 @@ func TestInitialOpenersDuringCompatibleVersionNegotiation(t *testing.T) {
 	connID := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef})
 	hdr := []byte("header")
 	msg := []byte("lorem ipsum")
+	pn := protocol.PacketNumber(42)
 	sealAndOpen := func(sealer LongHeaderSealer, opener LongHeaderOpener) error {
-		_, err := opener.Open(nil, sealer.Seal(nil, msg, 42, hdr), 42, hdr)
+		pn++ // in FIPS 140-3 mode, a sealer can't use a packet number twice
+		_, err := opener.Open(nil, sealer.Seal(nil, msg, pn, hdr), pn, hdr)
 		return err
 	}
 
@@ -768,8 +770,7 @@ func FuzzClientHelloTransportParameters(f *testing.F) {
 }
 
 // The packet number space of the Initial packets continues when the Initial keys change during compatible version
-// negotiation. Packet numbers received with the new keys are decoded relative to the largest packet number received
-// with the keys of the previous version.
+// negotiation. The packetUnpacker decodes the packet numbers, the openers of both versions open packets of this space.
 func TestCompatibleVersionNegotiationInitialPacketNumbers(t *testing.T) {
 	const largestPN protocol.PacketNumber = 2138409609
 	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
@@ -784,11 +785,13 @@ func TestCompatibleVersionNegotiationInitialPacketNumbers(t *testing.T) {
 		_, err = opener.Open(nil, sealer.Seal(nil, []byte("foobar"), largestPN, hdr), largestPN, hdr)
 		require.NoError(t, err)
 	}
-	requireDecodesNextPacketNumber := func(t *testing.T, cs CryptoSetup) {
+	requireOpensNextPacket := func(t *testing.T, cs CryptoSetup, sender protocol.Perspective) {
 		t.Helper()
+		sealer, _ := NewInitialAEAD(connID, sender, protocol.Version2)
 		opener, err := cs.GetInitialOpener(protocol.Version2)
 		require.NoError(t, err)
-		require.Equal(t, largestPN+1, opener.DecodePacketNumber((largestPN+1)&0xffff, protocol.PacketNumberLen2))
+		_, err = opener.Open(nil, sealer.Seal(nil, []byte("foobar"), largestPN+1, hdr), largestPN+1, hdr)
+		require.NoError(t, err)
 	}
 
 	clientConf, serverConf := getTLSConfigs()
@@ -804,16 +807,16 @@ func TestCompatibleVersionNegotiationInitialPacketNumbers(t *testing.T) {
 		_, server := e.newEndpoints()
 		receiveVersion1Packet(t, server, protocol.PerspectiveClient)
 		server.(*cryptoSetup).switchVersion(protocol.Version2)
-		requireDecodesNextPacketNumber(t, server)
+		requireOpensNextPacket(t, server, protocol.PerspectiveClient)
 	})
 
 	t.Run("client", func(t *testing.T) {
 		client, _ := e.newEndpoints()
 		receiveVersion1Packet(t, client, protocol.PerspectiveServer)
 		// the opener used for the first packet of another version
-		requireDecodesNextPacketNumber(t, client)
+		requireOpensNextPacket(t, client, protocol.PerspectiveServer)
 		client.SwitchVersion(protocol.Version2)
-		requireDecodesNextPacketNumber(t, client)
+		requireOpensNextPacket(t, client, protocol.PerspectiveServer)
 	})
 }
 

@@ -50,7 +50,7 @@ type SentPacketHandler interface {
 	// BytesInFlight returns the bytes in flight of all paths.
 	BytesInFlight() protocol.ByteCount
 	SetPacketObserver(PacketObserver)
-	SetCongestionControlFactory(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos)
+	SetCongestionControlFactory(func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm)
 	AddPath(_ protocol.PathID, addressValidated bool)
 	// AbandonPath declares all packets sent on a path lost.
 	AbandonPath(protocol.PathID, monotime.Time)

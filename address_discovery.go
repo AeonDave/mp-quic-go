@@ -9,6 +9,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
 
@@ -251,11 +252,11 @@ func rfc9000ObservationTuple(localAddr, remoteAddr net.Addr) observationTuple {
 
 // multipathObservationTuple returns the 4-tuple of a path of IETF Multipath QUIC that a packet was received on
 // (server only). The local address is the address in the packet info, without a port.
-func multipathObservationTuple(remoteAddr net.Addr, info packetInfo) observationTuple {
+func multipathObservationTuple(remoteAddr net.Addr, info udp.PacketInfo) observationTuple {
 	var tuple observationTuple
 	tuple.remote, _ = netAddrToAddrPort(remoteAddr)
-	if info.addr.IsValid() {
-		tuple.local = netip.AddrPortFrom(info.addr.Unmap(), 0)
+	if info.Addr.IsValid() {
+		tuple.local = netip.AddrPortFrom(info.Addr.Unmap(), 0)
 	}
 	return tuple
 }

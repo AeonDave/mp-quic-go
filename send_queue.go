@@ -4,14 +4,15 @@ import (
 	"net"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 )
 
 type sender interface {
-	Send(p *packetBuffer, gsoSize uint16, ecn protocol.ECN)
+	Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN)
 	// SendOnConn sends a packet using a different sendConn than the one the queue was created with.
 	// It is used for the paths of IETF Multipath QUIC.
-	SendOnConn(p *packetBuffer, gsoSize uint16, ecn protocol.ECN, conn sendConn)
-	SendProbe(*packetBuffer, net.Addr, packetInfo)
+	SendOnConn(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN, conn sendConn)
+	SendProbe(*udp.PacketBuffer, net.Addr, udp.PacketInfo)
 	Run() error
 	WouldBlock() bool
 	Available() <-chan struct{}
@@ -19,7 +20,7 @@ type sender interface {
 }
 
 type queueEntry struct {
-	buf     *packetBuffer
+	buf     *udp.PacketBuffer
 	gsoSize uint16
 	ecn     protocol.ECN
 	conn    sendConn // if nil, the queue's sendConn is used
@@ -57,14 +58,14 @@ func newSendQueue(conn sendConn, onConnError func(sendConn, error)) sender {
 // Send sends out a packet. It's guaranteed to not block.
 // Callers need to make sure that there's actually space in the send queue by calling WouldBlock.
 // Otherwise Send will panic.
-func (h *sendQueue) Send(p *packetBuffer, gsoSize uint16, ecn protocol.ECN) {
+func (h *sendQueue) Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) {
 	h.enqueue(queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn})
 }
 
 // SendOnConn sends out a packet using conn. It's guaranteed to not block.
 // Callers need to make sure that there's actually space in the send queue by calling WouldBlock.
 // Otherwise SendOnConn will panic.
-func (h *sendQueue) SendOnConn(p *packetBuffer, gsoSize uint16, ecn protocol.ECN, conn sendConn) {
+func (h *sendQueue) SendOnConn(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN, conn sendConn) {
 	h.enqueue(queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn, conn: conn})
 }
 
@@ -84,7 +85,7 @@ func (h *sendQueue) enqueue(e queueEntry) {
 	}
 }
 
-func (h *sendQueue) SendProbe(p *packetBuffer, addr net.Addr, info packetInfo) {
+func (h *sendQueue) SendProbe(p *udp.PacketBuffer, addr net.Addr, info udp.PacketInfo) {
 	h.conn.WriteTo(p.Data, addr, info)
 }
 
@@ -113,7 +114,7 @@ func (h *sendQueue) Run() error {
 			if e.conn != nil {
 				err = e.conn.Write(e.buf.Data, e.gsoSize, e.ecn)
 				// Errors on another sendConn don't stop the queue.
-				if err != nil && !isSendMsgSizeErr(err) && h.onConnError != nil {
+				if err != nil && !udp.IsSendMsgSizeErr(err) && h.onConnError != nil {
 					h.onConnError(e.conn, err)
 					err = nil
 				}
@@ -125,7 +126,7 @@ func (h *sendQueue) Run() error {
 				// 1. Checking for "datagram too large" message from the kernel, as such,
 				// 2. Path MTU discovery,and
 				// 3. Eventual detection of loss PingFrame.
-				if !isSendMsgSizeErr(err) {
+				if !udp.IsSendMsgSizeErr(err) {
 					return err
 				}
 			}

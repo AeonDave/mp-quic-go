@@ -150,8 +150,8 @@ func getPathState(r *pathRecovery) pathState {
 		LossTime:          r.space.lossTime,
 		BytesInFlight:     r.bytesInFlight,
 		CongestionWindow:  r.congestion.GetCongestionWindow(),
-		InSlowStart:       r.congestion.InSlowStart(),
-		InRecovery:        r.congestion.InRecovery(),
+		InSlowStart:       inSlowStart(r.congestion),
+		InRecovery:        inRecovery(r.congestion),
 		SmoothedRTT:       r.rttStats.SmoothedRTT(),
 		LatestRTT:         r.rttStats.LatestRTT(),
 		MeanDeviation:     r.rttStats.MeanDeviation(),
@@ -436,12 +436,12 @@ func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 	sph.AddPath(1, true)
 	sph.AddPath(2, true)
 	// Congestion events are reported to the mocks as unexpected calls.
-	ccs := make(map[protocol.PathID]*mocks.MockSendAlgorithmWithDebugInfos)
+	ccs := make(map[protocol.PathID]*mocks.MockSendAlgorithm)
 	for _, r := range []*pathRecovery{&sph.appData, sph.paths[1], sph.paths[2]} {
-		cc := mocks.NewMockSendAlgorithmWithDebugInfos(mockCtrl)
+		cc := mocks.NewMockSendAlgorithm(mockCtrl)
 		cc.EXPECT().GetCongestionWindow().AnyTimes() // reported in the connection statistics
-		cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-		cc.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		cc.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		cc.EXPECT().MaybeExitSlowStart().AnyTimes()
 		cc.EXPECT().CanSend(gomock.Any()).Return(true).AnyTimes()
 		cc.EXPECT().HasPacingBudget(gomock.Any()).Return(true).AnyTimes()
@@ -1203,9 +1203,9 @@ func TestSentPacketHandlerMultipathMaxDatagramSize(t *testing.T) {
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
 	sph.AddPath(1, true)
 	sph.AddPath(2, true)
-	ccs := make(map[protocol.PathID]*mocks.MockSendAlgorithmWithDebugInfos)
+	ccs := make(map[protocol.PathID]*mocks.MockSendAlgorithm)
 	for _, pathID := range []protocol.PathID{0, 1, 2} {
-		cc := mocks.NewMockSendAlgorithmWithDebugInfos(mockCtrl)
+		cc := mocks.NewMockSendAlgorithm(mockCtrl)
 		cc.EXPECT().GetCongestionWindow().AnyTimes() // reported in the connection statistics
 		sph.path(pathID).congestion = cc
 		ccs[pathID] = cc
@@ -1464,7 +1464,7 @@ func TestSentPacketHandlerMultipathMigratedPathECN(t *testing.T) {
 		tracker := sph.path(id).ecnTracker.(*ecnTracker)
 		for pn := range protocol.PacketNumber(numECNTestingPackets) {
 			require.Equal(t, protocol.ECT0, sph.ECNModeForPath(id))
-			tracker.SentPacket(pn, protocol.ECT0)
+			tracker.SentPacket(now, pn, protocol.ECT0)
 		}
 		for pn := range protocol.PacketNumber(numECNTestingPackets) {
 			tracker.LostPacket(pn)
@@ -1472,11 +1472,20 @@ func TestSentPacketHandlerMultipathMigratedPathECN(t *testing.T) {
 		require.Equal(t, protocol.ECNNon, sph.ECNModeForPath(id))
 	}
 
-	sph.MigratedPathForPath(1, now, 1200)
+	// ECN validation starts again once the old network path drained
+	migrate := func(id protocol.PathID) {
+		drainTime := now.Add(3 * sph.path(id).rttStats.PTO(true))
+		sph.MigratedPathForPath(id, now, 1200)
+		tracker := sph.path(id).ecnTracker.(*ecnTracker)
+		tracker.SentPacket(drainTime.Add(-1), numECNTestingPackets, protocol.ECNNon)
+		require.False(t, tracker.HandleNewlyAcked(getAckedPackets(numECNTestingPackets), 0, 0, 0))
+		drainOldPath(t, tracker, drainTime, numECNTestingPackets+1, 0, 0)
+	}
+	migrate(1)
 	require.Equal(t, protocol.ECT0, sph.ECNModeForPath(1))
 	require.Equal(t, protocol.ECNNon, sph.ECNModeForPath(0))
 
-	sph.MigratedPathForPath(0, now, 1200)
+	migrate(0)
 	require.Equal(t, protocol.ECT0, sph.ECNModeForPath(0))
 }
 
@@ -1901,7 +1910,7 @@ func testSentPacketHandlerMultipathRandomizedTimers(t *testing.T, seed uint64) {
 // unregisteringCongestionController is a coupled congestion controller (like OLIA).
 // It counts how often it was removed from the shared state.
 type unregisteringCongestionController struct {
-	congestion.SendAlgorithmWithDebugInfos
+	congestion.SendAlgorithm
 
 	pathID       protocol.PathID
 	unregistered *map[protocol.PathID]int
@@ -1921,12 +1930,12 @@ func TestSentPacketHandlerMultipathCongestionControlFactory(t *testing.T) {
 	var created []protocol.PathID
 	unregistered := make(map[protocol.PathID]int)
 	controllers := make(map[protocol.PathID]*unregisteringCongestionController)
-	sph.SetCongestionControlFactory(func(pathID protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos {
+	sph.SetCongestionControlFactory(func(pathID protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
 		created = append(created, pathID)
 		c := &unregisteringCongestionController{
-			SendAlgorithmWithDebugInfos: congestion.NewCubicSender(congestion.DefaultClock{}, rttStats, &utils.ConnectionStats{}, size, true, nil),
-			pathID:                      pathID,
-			unregistered:                &unregistered,
+			SendAlgorithm: congestion.NewRenoSender(rttStats, size, nil),
+			pathID:        pathID,
+			unregistered:  &unregistered,
 		}
 		controllers[pathID] = c
 		return c
@@ -1967,13 +1976,13 @@ func TestSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing
 	})
 }
 
-// cubicCongestionController is a congestion controller that can't take over the state of another controller.
-type cubicCongestionController struct {
-	congestion.SendAlgorithmWithDebugInfos
+// renoCongestionController is a congestion controller that can't take over the state of another controller.
+type renoCongestionController struct {
+	congestion.SendAlgorithm
 	unregistered bool
 }
 
-func (c *cubicCongestionController) Unregister() { c.unregistered = true }
+func (c *renoCongestionController) Unregister() { c.unregistered = true }
 
 func testSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing.T, takesOverState bool) {
 	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
@@ -1989,19 +1998,19 @@ func testSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing
 	require.NoError(t, err)
 	require.Len(t, tracker.Lost(0), 3)
 	cc := sph.appData.congestion
-	require.False(t, cc.InSlowStart())
+	require.False(t, inSlowStart(cc))
 	state := cc.(congestion.StateExporter).State()
 	require.Equal(t, cc.GetCongestionWindow(), state.CongestionWindow)
 
 	unregistered := make(map[protocol.PathID]int)
-	var created congestion.SendAlgorithmWithDebugInfos
-	sph.SetCongestionControlFactory(func(pathID protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos {
+	var created congestion.SendAlgorithm
+	sph.SetCongestionControlFactory(func(pathID protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
 		require.Zero(t, pathID)
-		cubic := congestion.NewCubicSender(congestion.DefaultClock{}, rttStats, &utils.ConnectionStats{}, size, true, nil)
+		reno := congestion.NewRenoSender(rttStats, size, nil)
 		if takesOverState {
-			created = &unregisteringCongestionController{SendAlgorithmWithDebugInfos: cubic, pathID: pathID, unregistered: &unregistered}
+			created = &unregisteringCongestionController{SendAlgorithm: reno, pathID: pathID, unregistered: &unregistered}
 		} else {
-			created = &cubicCongestionController{SendAlgorithmWithDebugInfos: cubic}
+			created = &renoCongestionController{SendAlgorithm: reno}
 		}
 		return created
 	})
@@ -2014,7 +2023,7 @@ func testSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing
 	} else {
 		// path 0 keeps its controller
 		require.Same(t, cc, sph.appData.congestion)
-		require.True(t, created.(*cubicCongestionController).unregistered)
+		require.True(t, created.(*renoCongestionController).unregistered)
 	}
 }
 
@@ -2065,8 +2074,8 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLost(t *testing.T) {
 	now := monotime.Now()
 	confirmHandshake(sph, now)
 	sph.AddPath(1, true)
-	cc := mocks.NewMockSendAlgorithmWithDebugInfos(mockCtrl)
-	cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	cc := mocks.NewMockSendAlgorithm(mockCtrl)
+	cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	cc.EXPECT().CanSend(gomock.Any()).Return(true).AnyTimes()
 	cc.EXPECT().HasPacingBudget(gomock.Any()).Return(true).AnyTimes()
 	sph.paths[1].congestion = cc
@@ -2080,7 +2089,7 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLost(t *testing.T) {
 	sph.paths[1].ptoCount = 2
 
 	for _, pn := range pns {
-		cc.EXPECT().OnCongestionEvent(pn, protocol.ByteCount(1000), protocol.ByteCount(3000))
+		cc.EXPECT().OnCongestionEvent(pn)
 	}
 	sph.DeclareOutstandingLost(1, now)
 	require.True(t, mockCtrl.Satisfied())
@@ -2133,7 +2142,7 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLostCongestion(t *testing.T
 	require.NoError(t, err)
 	cc := sph.paths[1].congestion
 	cwnd := cc.GetCongestionWindow()
-	require.True(t, cc.InSlowStart())
+	require.True(t, inSlowStart(cc))
 
 	var pns []protocol.PacketNumber
 	for range 10 {
@@ -2143,8 +2152,8 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLostCongestion(t *testing.T
 	sph.DeclareOutstandingLost(1, now)
 	require.Equal(t, pns, tracker.Lost(1))
 	require.Less(t, cc.GetCongestionWindow(), cwnd)
-	require.False(t, cc.InSlowStart())
-	require.True(t, cc.InRecovery())
+	require.False(t, inSlowStart(cc))
+	require.True(t, inRecovery(cc))
 	reduced := cc.GetCongestionWindow()
 
 	// The path recovers: a PING is acknowledged. The recovery period ends, the window stays reduced.
@@ -2152,11 +2161,11 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLostCongestion(t *testing.T
 	now = now.Add(10 * time.Millisecond)
 	_, err = sph.ReceivedAck(pathAck(1, ping), protocol.Encryption1RTT, now)
 	require.NoError(t, err)
-	require.False(t, cc.InRecovery())
-	require.False(t, cc.InSlowStart())
+	require.False(t, inRecovery(cc))
+	require.False(t, inSlowStart(cc))
 	require.Equal(t, reduced, cc.GetCongestionWindow())
 	// path 0 is not affected
-	require.True(t, sph.appData.congestion.InSlowStart())
+	require.True(t, inSlowStart(sph.appData.congestion))
 }
 
 // If all ECN testing packets of a path are declared lost by DeclareOutstandingLost, ECN validation fails on the path
@@ -2287,6 +2296,46 @@ func TestSentPacketHandlerMultipathCongestionWindowAfterSpuriousLoss(t *testing.
 			require.Equal(t, uint64(restoredWindow), sph.connStats.PrimaryPathCongestionWindow.Load())
 		})
 	}
+}
+
+// The connection statistics count the packets lost on all paths, until their loss turns out to be spurious.
+func TestSentPacketHandlerMultipathLossStats(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	pns := make(map[protocol.PathID][]protocol.PacketNumber)
+	tracker := newPathPacketTracker()
+	for _, pathID := range []protocol.PathID{1, 2} {
+		sph.AddPath(pathID, true)
+		sph.path(pathID).pns.packetsUntilSkip = math.MaxUint32
+		for range 5 {
+			pns[pathID] = append(pns[pathID], sendPathPacket(sph, tracker, pathID, now, 1000))
+		}
+	}
+	checkLost := func(packets, bytes int64) {
+		t.Helper()
+		require.Equal(t, packets, sph.connStats.PacketsLost.Load())
+		require.Equal(t, bytes, sph.connStats.BytesLost.Load())
+	}
+
+	// path 1: the first packet is lost (packet threshold)
+	now = now.Add(100 * time.Millisecond)
+	_, err := sph.ReceivedAck(pathAck(1, pns[1][3]), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	require.Equal(t, pns[1][:1], tracker.Lost(1))
+	checkLost(1, 1000)
+	// path 2 potentially failed
+	sph.DeclareOutstandingLost(2, now)
+	checkLost(6, 6000)
+
+	// the losses were spurious
+	now = now.Add(time.Millisecond)
+	_, err = sph.ReceivedAck(pathAck(2, pns[2]...), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	checkLost(1, 1000)
+	_, err = sph.ReceivedAck(pathAck(1, pns[1][0], pns[1][3]), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	checkLost(0, 0)
 }
 
 // The connection statistics contain the congestion window of the primary path.

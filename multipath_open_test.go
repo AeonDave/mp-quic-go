@@ -117,7 +117,6 @@ func newMultipathPathTestPair(t *testing.T, opts multipathPathTestOpts) *multipa
 	clientConn := n.NewEndpoint(multipathTestClientAddr, settings)
 	clientConn2 := n.NewEndpoint(multipathTestClientAddr2, settings)
 	serverConn := n.NewEndpoint(multipathTestServerAddr, settings)
-	require.NoError(t, n.Start())
 
 	var clientEvents, serverEvents events.Recorder
 	clientConf := multipathTestConfig(!opts.withoutMultipath, protocol.PerspectiveClient, &clientEvents)

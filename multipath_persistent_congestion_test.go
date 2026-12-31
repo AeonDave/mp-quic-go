@@ -8,6 +8,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,7 @@ func testMultipathPersistentCongestionPerPath(t *testing.T, olia bool) {
 		c.sentPacketHandler.SetCongestionControlFactory(NewOLIACongestionControlFactory(oliaState))
 	}
 	require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
-	pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, connCapabilities{})
+	pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 	pathID := tc.openTestPath(t, tc.newTestPath(pathConn))
 	require.Equal(t, protocol.PathID(1), pathID)
 	if olia {

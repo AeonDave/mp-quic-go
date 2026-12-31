@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AeonDave/mp-quic-go/internal/udp"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,7 +61,7 @@ func TestMultiSocketManager_ReadPacketUsesLocalAddr(t *testing.T) {
 	_, err = sender.WriteTo([]byte("ping"), localAddr)
 	require.NoError(t, err)
 
-	done := make(chan receivedPacket, 1)
+	done := make(chan udp.Packet, 1)
 	go func() {
 		p, readErr := mgr.ReadPacket()
 		require.NoError(t, readErr)
@@ -68,13 +70,13 @@ func TestMultiSocketManager_ReadPacketUsesLocalAddr(t *testing.T) {
 
 	select {
 	case p := <-done:
-		if p.info.addr.IsValid() {
-			require.Equal(t, localAddr.IP.String(), p.info.addr.String())
+		if p.Info.Addr.IsValid() {
+			require.Equal(t, localAddr.IP.String(), p.Info.Addr.String())
 		} else {
 			t.Fatalf("expected packet info to include local addr")
 		}
-		if p.buffer != nil {
-			p.buffer.Release()
+		if p.Buffer != nil {
+			p.Buffer.Release()
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for packet")
@@ -102,7 +104,7 @@ func TestMultiSocketManager_RemoveLocalAddrKeepsReading(t *testing.T) {
 	require.NoError(t, err)
 
 	type result struct {
-		p   receivedPacket
+		p   udp.Packet
 		err error
 	}
 	done := make(chan result, 1)
@@ -113,9 +115,9 @@ func TestMultiSocketManager_RemoveLocalAddrKeepsReading(t *testing.T) {
 	select {
 	case r := <-done:
 		require.NoError(t, r.err)
-		require.Equal(t, []byte("ping"), r.p.data)
-		if r.p.buffer != nil {
-			r.p.buffer.Release()
+		require.Equal(t, []byte("ping"), r.p.Data)
+		if r.p.Buffer != nil {
+			r.p.Buffer.Release()
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for packet")

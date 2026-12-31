@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 	"github.com/AeonDave/mp-quic-go/qlog"
 )
@@ -171,7 +172,7 @@ func (c *Conn) receivedTupleID(p receivedPacket, path pathID, mpPathID protocol.
 	// Only the client migrates paths. The server validates the new 4-tuple, see handleMultipathPacketOnPath.
 	if mpPath := c.mp.paths[mpPathID]; c.perspective == protocol.PerspectiveServer &&
 		mpPath != nil && mpPath.state != mpPathAbandoned && !pathUsesAddrs(c.pathSendConn(mpPath), p.remoteAddr, p.info) {
-		id, isNew := c.pathMigrationManager(mpPath).TupleID(p.remoteAddr, p.info.addr.Unmap())
+		id, isNew := c.pathMigrationManager(mpPath).TupleID(p.remoteAddr, p.info.Addr.Unmap())
 		tupleID := multipathProbeTupleID(mpPathID, id)
 		if isNew {
 			c.qlogger.RecordEvent(tupleAssignedEvent(tupleID, c.localAddrForPacketInfo(p.remoteAddr, p.info), p.remoteAddr))
@@ -182,8 +183,8 @@ func (c *Conn) receivedTupleID(p receivedPacket, path pathID, mpPathID protocol.
 }
 
 // localAddrForPacketInfo returns the local address used for sending packets with this packet info.
-func (c *Conn) localAddrForPacketInfo(remoteAddr net.Addr, info packetInfo) net.Addr {
-	if !info.addr.IsValid() {
+func (c *Conn) localAddrForPacketInfo(remoteAddr net.Addr, info udp.PacketInfo) net.Addr {
+	if !info.Addr.IsValid() {
 		return c.conn.LocalAddr()
 	}
 	return c.conn.newPathConn(remoteAddr, info).LocalAddr()

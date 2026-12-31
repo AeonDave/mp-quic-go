@@ -4,6 +4,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 
 	"github.com/stretchr/testify/require"
@@ -11,7 +12,7 @@ import (
 
 func TestClosedLocalConnection(t *testing.T) {
 	written := make(chan net.Addr, 1)
-	conn := newClosedLocalConn(func(addr net.Addr, _ packetInfo) { written <- addr }, 100, utils.DefaultLogger)
+	conn := newClosedLocalConn(func(addr net.Addr, _ udp.PacketInfo) { written <- addr }, 100, utils.DefaultLogger)
 	addr := &net.UDPAddr{IP: net.IPv4(127, 1, 2, 3), Port: 1337}
 	for i := 1; i <= 20; i++ {
 		conn.handlePacket(receivedPacket{remoteAddr: addr, data: make([]byte, 100)})
@@ -37,7 +38,7 @@ func TestClosedLocalConnection(t *testing.T) {
 // (section 10.2.1 of RFC 9000).
 func TestClosedLocalConnectionAmplificationLimit(t *testing.T) {
 	var written []net.Addr
-	conn := newClosedLocalConn(func(addr net.Addr, _ packetInfo) { written = append(written, addr) }, 100, utils.DefaultLogger)
+	conn := newClosedLocalConn(func(addr net.Addr, _ udp.PacketInfo) { written = append(written, addr) }, 100, utils.DefaultLogger)
 	addr1 := &net.UDPAddr{IP: net.IPv4(127, 1, 2, 3), Port: 1337}
 	addr2 := &net.UDPAddr{IP: net.IPv4(127, 1, 2, 3), Port: 1338}
 
@@ -70,7 +71,7 @@ func TestClosedLocalConnectionAmplificationLimit(t *testing.T) {
 
 func TestClosedLocalConnectionMaxAddrs(t *testing.T) {
 	var written []net.Addr
-	conn := newClosedLocalConn(func(addr net.Addr, _ packetInfo) { written = append(written, addr) }, 10, utils.DefaultLogger)
+	conn := newClosedLocalConn(func(addr net.Addr, _ udp.PacketInfo) { written = append(written, addr) }, 10, utils.DefaultLogger)
 	for i := range maxClosedConnAddrs {
 		conn.handlePacket(receivedPacket{
 			remoteAddr: &net.UDPAddr{IP: net.IPv4(127, 1, 2, 3), Port: 1000 + i},

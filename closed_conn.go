@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 )
 
@@ -25,7 +26,7 @@ type closedLocalConn struct {
 	mx    sync.Mutex
 	addrs map[string]*closedConnAddr
 
-	sendPacket func(net.Addr, packetInfo)
+	sendPacket func(net.Addr, udp.PacketInfo)
 }
 
 // closedConnAddr counts the bytes received from and sent to an address.
@@ -41,7 +42,7 @@ var _ packetHandler = &closedLocalConn{}
 
 // newClosedLocalConn creates a new closedLocalConn and runs it.
 // packetSize is the size of the packet containing the CONNECTION_CLOSE frame.
-func newClosedLocalConn(sendPacket func(net.Addr, packetInfo), packetSize protocol.ByteCount, logger utils.Logger) packetHandler {
+func newClosedLocalConn(sendPacket func(net.Addr, udp.PacketInfo), packetSize protocol.ByteCount, logger utils.Logger) packetHandler {
 	return &closedLocalConn{
 		sendPacket: sendPacket,
 		packetSize: packetSize,

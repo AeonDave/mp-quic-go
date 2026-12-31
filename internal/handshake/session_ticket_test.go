@@ -2,8 +2,8 @@ package handshake
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"fmt"
-	"math"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +18,7 @@ import (
 
 func TestMarshalUnmarshalSessionTicket(t *testing.T) {
 	ticket := &sessionTicket{
+		Version: protocol.Version2,
 		Parameters: &wire.TransportParameters{
 			InitialMaxStreamDataBidiLocal:  1,
 			InitialMaxStreamDataBidiRemote: 2,
@@ -27,6 +28,7 @@ func TestMarshalUnmarshalSessionTicket(t *testing.T) {
 	}
 	var t2 sessionTicket
 	require.NoError(t, t2.Unmarshal(ticket.Marshal()))
+	require.Equal(t, protocol.Version2, t2.Version)
 	require.EqualValues(t, 1, t2.Parameters.InitialMaxStreamDataBidiLocal)
 	require.EqualValues(t, 2, t2.Parameters.InitialMaxStreamDataBidiRemote)
 	require.EqualValues(t, 10, t2.Parameters.ActiveConnectionIDLimit)
@@ -34,19 +36,22 @@ func TestMarshalUnmarshalSessionTicket(t *testing.T) {
 }
 
 func TestUnmarshalRefusesTooShortTicket(t *testing.T) {
-	err := (&sessionTicket{}).Unmarshal([]byte{})
+	err := (&sessionTicket{}).Unmarshal([]byte{0, 0, 1})
+	require.EqualError(t, err, "failed to read session ticket version")
+	err = (&sessionTicket{}).Unmarshal(binary.BigEndian.AppendUint32(nil, uint32(protocol.Version1)))
 	require.EqualError(t, err, "failed to read session ticket revision")
 }
 
 func TestUnmarshalRefusesUnknownRevision(t *testing.T) {
-	b := quicvarint.Append(nil, 1337)
+	b := binary.BigEndian.AppendUint32(nil, uint32(protocol.Version1))
+	b = quicvarint.Append(b, 1337)
 	err := (&sessionTicket{}).Unmarshal(b)
 	require.EqualError(t, err, "unknown session ticket revision: 1337")
 }
 
 func TestUnmarshal0RTTRefusesInvalidTransportParameters(t *testing.T) {
-	b := quicvarint.Append(nil, sessionTicketRevision)
-	b = quicvarint.Append(b, uint64(protocol.Version1))
+	b := binary.BigEndian.AppendUint32(nil, uint32(protocol.Version1))
+	b = quicvarint.Append(b, sessionTicketRevision)
 	b = append(b, make([]byte, 16)...) // ID
 	b = quicvarint.Append(b, 1234)     // issue time
 	b = append(b, []byte("foobar")...)
@@ -88,17 +93,20 @@ func TestSessionTicketVersion(t *testing.T) {
 		require.Equal(t, v, t2.Version)
 	}
 
-	// version too large
-	b := quicvarint.Append(nil, sessionTicketRevision)
-	b = quicvarint.Append(b, math.MaxUint32+1)
-	_, _, err := parseSessionTicketHeader(b)
-	require.EqualError(t, err, "failed to read the QUIC version of the session ticket")
 	// missing version
-	_, _, err = parseSessionTicketHeader(quicvarint.Append(nil, sessionTicketRevision))
-	require.EqualError(t, err, "failed to read the QUIC version of the session ticket")
-	// tickets of the previous revision don't contain the version
-	_, _, err = parseSessionTicketHeader(quicvarint.Append(nil, sessionTicketRevision-1))
+	_, _, err := parseSessionTicketHeader([]byte{0, 0, 1})
+	require.EqualError(t, err, "failed to read session ticket version")
+	// missing revision
+	_, _, err = parseSessionTicketHeader([]byte{0, 0, 0, 1})
+	require.EqualError(t, err, "failed to read session ticket revision")
+	// tickets of a previous revision
+	b := binary.BigEndian.AppendUint32(nil, uint32(protocol.Version1))
+	_, _, err = parseSessionTicketHeader(quicvarint.Append(b, sessionTicketRevision-1))
 	require.EqualError(t, err, fmt.Sprintf("unknown session ticket revision: %d", sessionTicketRevision-1))
+	// Before revision 8, tickets started with the revision, followed by the version.
+	b = quicvarint.Append(nil, 7)
+	b = quicvarint.Append(b, uint64(protocol.Version1))
+	require.Error(t, (&sessionTicket{}).Unmarshal(append(b, make([]byte, 100)...)))
 }
 
 func TestUnwrapSessionForVersion(t *testing.T) {
@@ -115,7 +123,10 @@ func TestUnwrapSessionForVersion(t *testing.T) {
 	}{
 		{name: "same version", extra: extra(protocol.Version2), accepted: true},
 		{name: "other version", extra: extra(protocol.Version1)},
-		{name: "no version", extra: [][]byte{addSessionStateExtraPrefix(quicvarint.Append(nil, sessionTicketRevision-1))}},
+		{name: "no version", extra: [][]byte{addSessionStateExtraPrefix([]byte{1, 2, 3})}},
+		{name: "previous revision", extra: [][]byte{addSessionStateExtraPrefix(
+			quicvarint.Append(binary.BigEndian.AppendUint32(nil, uint32(protocol.Version2)), sessionTicketRevision-1),
+		)}},
 		{name: "no extra data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

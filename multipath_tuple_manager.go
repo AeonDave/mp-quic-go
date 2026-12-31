@@ -9,6 +9,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
@@ -25,7 +26,7 @@ type tuple struct {
 	// The local address that the packets were received on, and the packet info used to send to this 4-tuple.
 	// The local address is invalid if it is not known.
 	localAddr      netip.Addr
-	info           packetInfo
+	info           udp.PacketInfo
 	lastPacketTime monotime.Time
 	challenges     pathChallenges
 	// The peer's address was validated. The anti-amplification limit doesn't apply anymore.
@@ -110,12 +111,12 @@ func (m *tupleManager) TupleID(remoteAddr net.Addr, localAddr netip.Addr) (_ pat
 // If the 4-tuple is not validated yet, the packet can trigger another PATH_CHALLENGE, see pathChallenges.
 func (m *tupleManager) HandlePacketOnTuple(
 	remoteAddr net.Addr,
-	info packetInfo,
+	info udp.PacketInfo,
 	t monotime.Time,
 	pathChallenge *wire.PathChallengeFrame, // may be nil if the packet didn't contain a PATH_CHALLENGE
 	isNonProbing bool,
 ) (_ protocol.ConnectionID, _ []ackhandler.Frame, shouldSwitch bool) {
-	localAddr := info.addr.Unmap()
+	localAddr := info.Addr.Unmap()
 	var tup *tuple
 	var retryChallenge bool
 	for i, tu := range m.tuples {
@@ -270,11 +271,11 @@ func (m *tupleManager) AddrValidated(remoteAddr net.Addr, localAddr netip.Addr) 
 // see PopDueChallenge.
 // If the validation succeeds, a non-probing packet received on that 4-tuple switches the path back to it.
 // It returns the ID of the 4-tuple, which identifies the connection ID used for it.
-func (m *tupleManager) AddPreviousTuple(addr net.Addr, info packetInfo, t monotime.Time) pathID {
+func (m *tupleManager) AddPreviousTuple(addr net.Addr, info udp.PacketInfo, t monotime.Time) pathID {
 	tup := &tuple{
 		id:             m.nextID,
 		addr:           addr,
-		localAddr:      info.addr.Unmap(),
+		localAddr:      info.Addr.Unmap(),
 		info:           info,
 		lastPacketTime: t,
 		// The address was validated before.
@@ -293,7 +294,7 @@ func (m *tupleManager) AddPreviousTuple(addr net.Addr, info packetInfo, t monoti
 // validates the previously active 4-tuple (see AddPreviousTuple).
 // The datagram containing the frame needs to be expanded to at least 1200 bytes.
 // 4-tuples that no connection ID is available for are removed.
-func (m *tupleManager) PopDueChallenge(now monotime.Time) (_ protocol.ConnectionID, _ net.Addr, _ packetInfo, _ ackhandler.Frame, ok bool) {
+func (m *tupleManager) PopDueChallenge(now monotime.Time) (_ protocol.ConnectionID, _ net.Addr, _ udp.PacketInfo, _ ackhandler.Frame, ok bool) {
 	for i := 0; i < len(m.tuples); i++ {
 		tup := m.tuples[i]
 		if !tup.challengeDue {
@@ -314,7 +315,7 @@ func (m *tupleManager) PopDueChallenge(now monotime.Time) (_ protocol.Connection
 		}
 		return connID, tup.addr, tup.info, f, true
 	}
-	return protocol.ConnectionID{}, nil, packetInfo{}, ackhandler.Frame{}, false
+	return protocol.ConnectionID{}, nil, udp.PacketInfo{}, ackhandler.Frame{}, false
 }
 
 // SwitchToTuple is called when the path switches to a 4-tuple, see HandlePacketOnTuple.

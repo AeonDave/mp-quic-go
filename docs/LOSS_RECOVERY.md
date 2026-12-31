@@ -34,10 +34,10 @@ Details:
   and the loss doesn't change the congestion window by itself.
 - The first RTT sample is the first RTT measurement after the handshake started, or after a migration reset the RTT
   estimate. An RTT estimate derived from a Retry packet is not an RTT sample.
-- The NewReno and Cubic controllers keep the slow start threshold and the recovery period of the congestion event
+- The NewReno controller keeps the slow start threshold and the recovery period of the congestion event
   caused by the same losses. The pseudocode of RFC 9002 ends the recovery period, so that another loss of a packet
   sent before persistent congestion was established starts a new recovery period, and sets the slow start threshold
-  to the minimum window. Cubic also starts a new epoch, as after a retransmission timeout (section 4.8 of RFC 9438).
+  to the minimum window.
 - The OLIA controller reacts in the same way, and the other paths of the connection see the new window.
 - qlog: the event `recovery:congestion_state_updated` with the trigger `persistent_congestion` is logged
   (`qlog.CongestionStateTriggerPersistentCongestion`).

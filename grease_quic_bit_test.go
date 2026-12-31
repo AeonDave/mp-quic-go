@@ -6,6 +6,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/handshake"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
 	"github.com/stretchr/testify/require"
@@ -96,7 +97,7 @@ func TestConnectionStatelessResetGreasedQUICBit(t *testing.T) {
 			_, err := conn.conn.handleShortHeaderPacket(receivedPacket{
 				remoteAddr: conn.remoteAddr,
 				data:       data,
-				buffer:     getPacketBuffer(),
+				buffer:     udp.GetPacketBuffer(),
 				rcvTime:    monotime.Now(),
 			}, false, 0, activePathID)
 			if tc.isStatelessReset {

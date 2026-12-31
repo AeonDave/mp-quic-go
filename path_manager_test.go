@@ -10,6 +10,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 
@@ -552,7 +553,7 @@ func TestPathManagerLocalAddr(t *testing.T) {
 	pc1 := frames[0].Frame.(*wire.PathChallengeFrame)
 
 	// the path from the preferred address is a new path
-	connID, frames, shouldSwitch := pm.HandlePacketOnLocalAddr(addr, preferred, packetInfo{}, now, nil, true)
+	connID, frames, shouldSwitch := pm.HandlePacketOnLocalAddr(addr, preferred, udp.PacketInfo{}, now, nil, true)
 	require.Equal(t, connIDs[1], connID)
 	require.Len(t, frames, 1)
 	pc2 := frames[0].Frame.(*wire.PathChallengeFrame)
@@ -561,11 +562,11 @@ func TestPathManagerLocalAddr(t *testing.T) {
 
 	// validating the path from the original address doesn't validate the path from the preferred address
 	pm.HandlePathResponseFrame(&wire.PathResponseFrame{Data: pc1.Data})
-	_, frames, shouldSwitch = pm.HandlePacketOnLocalAddr(addr, preferred, packetInfo{}, now, nil, true)
+	_, frames, shouldSwitch = pm.HandlePacketOnLocalAddr(addr, preferred, udp.PacketInfo{}, now, nil, true)
 	require.Empty(t, frames)
 	require.False(t, shouldSwitch)
 	pm.HandlePathResponseFrame(&wire.PathResponseFrame{Data: pc2.Data})
-	_, frames, shouldSwitch = pm.HandlePacketOnLocalAddr(addr, preferred, packetInfo{}, now, nil, true)
+	_, frames, shouldSwitch = pm.HandlePacketOnLocalAddr(addr, preferred, udp.PacketInfo{}, now, nil, true)
 	require.Empty(t, frames)
 	require.True(t, shouldSwitch)
 
@@ -594,7 +595,7 @@ func TestPathManagerChallengeNotExpanded(t *testing.T) {
 	)
 	now := monotime.Now()
 	addr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
-	info := packetInfo{addr: netip.MustParseAddr("192.0.2.1"), ifIndex: 42}
+	info := udp.PacketInfo{Addr: netip.MustParseAddr("192.0.2.1"), IfIndex: 42}
 
 	connID, frames, shouldSwitch := pm.HandlePacketOnLocalAddr(addr, netip.Addr{}, info, now, nil, true)
 	require.Equal(t, connIDs[0], connID)
@@ -682,7 +683,7 @@ func TestPathManagerPreviousPath(t *testing.T) {
 	now := monotime.Now()
 	addr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
 	prevAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 1000}
-	prevInfo := packetInfo{addr: netip.MustParseAddr("192.0.2.1")}
+	prevInfo := udp.PacketInfo{Addr: netip.MustParseAddr("192.0.2.1")}
 
 	_, frames, _ := pm.HandlePacket(addr, now, nil, true)
 	pm.HandlePathResponseFrame(&wire.PathResponseFrame{Data: frames[0].Frame.(*wire.PathChallengeFrame).Data})
@@ -877,7 +878,7 @@ func TestPathManagerPreviousPathChallengeLost(t *testing.T) {
 	)
 	now := monotime.Now()
 	prevAddr := &net.UDPAddr{IP: net.IPv4(5, 6, 7, 8), Port: 1000}
-	prevID := pm.AddPreviousPath(prevAddr, netip.Addr{}, packetInfo{}, now)
+	prevID := pm.AddPreviousPath(prevAddr, netip.Addr{}, udp.PacketInfo{}, now)
 	_, _, _, f, ok := pm.PopDueChallenge(now)
 	require.True(t, ok)
 	f.Handler.OnLost(f.Frame)

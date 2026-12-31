@@ -7,6 +7,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/ackhandler"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
 )
 
@@ -36,12 +37,16 @@ func (c *Conn) triggerSendingMultipath(now monotime.Time) error {
 		return err
 	}
 	if c.sendQueue.WouldBlock() {
+		// keep sending if the send queue frees up before the run loop checks it
+		c.pacingDeadline = deadlineSendImmediately
 		return nil
 	}
 	if err := c.sendMultipathPTOProbes(now); err != nil {
 		return err
 	}
 	if c.sendQueue.WouldBlock() {
+		// keep sending if the send queue frees up before the run loop checks it
+		c.pacingDeadline = deadlineSendImmediately
 		return nil
 	}
 	sentMTUProbe, err := c.maybeSendMultipathMTUProbe(now)
@@ -68,6 +73,8 @@ func (c *Conn) sendMultipathPathProbes(now monotime.Time) error {
 		}
 		for path.challengeDue || len(path.frames) > 0 || c.observedAddrDue(path.id) {
 			if c.sendQueue.WouldBlock() {
+				// keep sending if the send queue frees up before the run loop checks it
+				c.pacingDeadline = deadlineSendImmediately
 				return nil
 			}
 			sent, err := c.sendMultipathProbePacket(path, now)
@@ -325,7 +332,7 @@ func (c *Conn) sendMultipathPackets(now monotime.Time) error {
 		if path == nil {
 			return c.handleMultipathSendBlocked(dataPaths, usable, now)
 		}
-		buf := getPacketBuffer()
+		buf := udp.GetPacketBuffer()
 		ecn := c.pathECN(path)
 		_, p, err := c.appendOneShortHeaderPacket(buf, c.pathMaxPacketSize(path), ecn, now, path.id)
 		if err != nil {
@@ -338,6 +345,8 @@ func (c *Conn) sendMultipathPackets(now monotime.Time) error {
 		c.sendOnPath(path, buf, 0, ecn)
 		c.maybeDuplicateFrames(&p, path, now)
 		if c.sendQueue.WouldBlock() {
+			// keep sending if the send queue frees up before the run loop checks it
+			c.pacingDeadline = deadlineSendImmediately
 			return nil
 		}
 		// Prioritize receiving of packets over sending out more packets.
@@ -353,7 +362,7 @@ func (c *Conn) sendMultipathPacketsWithGSO(path *mpPath, now monotime.Time) erro
 	if c.sentPacketHandler.SendModeForPath(path.id, now) != ackhandler.SendAny {
 		return c.handleMultipathSendBlocked(c.mp.usablePaths, c.mp.usablePaths, now)
 	}
-	buf := getLargePacketBuffer()
+	buf := udp.GetLargePacketBuffer()
 	maxSize := c.pathMaxPacketSize(path)
 	ecn := c.pathECN(path)
 	for {
@@ -395,6 +404,8 @@ func (c *Conn) sendMultipathPacketsWithGSO(path *mpPath, now monotime.Time) erro
 			return c.handleMultipathSendBlocked(c.mp.usablePaths, c.mp.usablePaths, now)
 		}
 		if c.sendQueue.WouldBlock() {
+			// keep sending if the send queue frees up before the run loop checks it
+			c.pacingDeadline = deadlineSendImmediately
 			return nil
 		}
 		// Prioritize receiving of packets over sending out more packets.
@@ -403,7 +414,7 @@ func (c *Conn) sendMultipathPacketsWithGSO(path *mpPath, now monotime.Time) erro
 			return nil
 		}
 		ecn = nextECN
-		buf = getLargePacketBuffer()
+		buf = udp.GetLargePacketBuffer()
 	}
 }
 
@@ -669,7 +680,7 @@ func (c *Conn) multipathConnectionClosePackets(e error, sent []byte) map[protoco
 
 // sendOnPath sends a packet on a path.
 // If the path's sendConn doesn't support ECN, the packet is sent without ECN marking.
-func (c *Conn) sendOnPath(path *mpPath, buf *packetBuffer, gsoSize uint16, ecn protocol.ECN) {
+func (c *Conn) sendOnPath(path *mpPath, buf *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) {
 	if path.conn == nil {
 		c.sendQueue.Send(buf, gsoSize, ecn)
 		return

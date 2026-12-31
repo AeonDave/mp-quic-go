@@ -364,7 +364,7 @@ func TestAddressDiscoveryUnexpectedFrame(t *testing.T) {
 		// The frame is only allowed in the application data packet number space.
 		t.Run(fmt.Sprintf("frame type %#x, in Initial and Handshake packets", frameType), func(t *testing.T) {
 			tc := newServerTestConnection(t, nil, &Config{RequestObservedAddress: true, DisablePathMTUDiscovery: true}, false)
-			require.Nil(t, tc.conn.peerParams)
+			require.Nil(t, tc.conn.peerParams.Load())
 			for _, encLevel := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake} {
 				_, _, _, err := tc.conn.handleFrames(data, protocol.ConnectionID{}, encLevel, nil, monotime.Now())
 				require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, FrameType: frameType}, "encryption level %s", encLevel)

@@ -96,7 +96,7 @@ Additions that only run with IETF Multipath QUIC (`h.multipath`, set by `EnableM
   variants of existing methods, `NextProbePath`, `MaxPTO`, `AmplificationBudgetForPath`, `OutstandingPackets`,
   `DeclareOutstandingLost`, `PathCongestionState`, `GetPathRTTStats` and `ECNModeForPath`.
 - the congestion window of the primary path (`SetPrimaryPath`, `publishCongestionWindow`), which
-  `Conn.ConnectionStats` returns. The congestion controllers of all paths write to `ConnectionStats.CongestionWindow`.
+  `Conn.ConnectionStats` returns. `ConnectionStats.CongestionWindow` of quic-go is written for all paths.
 - the packet observer (`PacketObserver`, `PacketEvent`) and the congestion control factory, used by the multipath
   controllers and the OLIA congestion controller.
 
@@ -109,15 +109,15 @@ Other files:
   ID. Additions: `EnableMultipath`, `IgnorePacketsBelowForPath`, `AckDuePaths`, `AbandonPath` and `RemovePath`.
 - `received_packet_tracker.go`: an abandoned path acknowledges every packet right away (`Abandon`, `abandoned`), and
   `ackDue`.
-- `ecn.go`: `Restart` starts ECN validation again after a path migrated; only the testing packets of the current
-  validation count.
+- `ecn.go`: every path has its own `ecnTracker`. quic-go's `MigratedPath` starts ECN validation again after the path
+  migrated, once the old network path drained.
 - `ack_eliciting.go`: PATH_ACK frames are not ack-eliciting, and frames that implement `AckEliciting() bool` (the raw
   frames of `Conn.QueueRawFrame`) decide themselves.
 - The other files (`received_packet_history.go`, `lost_packet_tracker.go`, `packet_number_generator.go`, ...) are
   those of quic-go, except for the changes for persistent congestion (see below).
 
 The tests of quic-go stay, with the path ID 0 added where a signature changed. Most tests added by this module are in
-`*_multipath_test.go`; the tests of the additions to `ecn.go` and `ack_eliciting.go`, and of the path probes in
+`*_multipath_test.go`; the tests of the additions to `ack_eliciting.go`, and of the path probes in
 `MigratedPath`, are next to the tests of quic-go.
 
 ### Connection migration
@@ -196,7 +196,7 @@ implemented in `preferred_address.go`. It changes these core files:
 
 Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY.md)) applies to all connections:
 
-- `internal/congestion`: `SendAlgorithm.OnPersistentCongestion`, implemented by the `cubicSender` (and by
+- `internal/congestion`: `SendAlgorithm.OnPersistentCongestion`, implemented by the `renoSender` (and by
   `OLIACongestionControl`). It resets quic-go's state for undoing window reductions after a spurious loss.
   `OnSpuriousLoss` doesn't do anything in `OLIACongestionControl`.
 - `sent_packet_history.go`: every packet records the largest acknowledged packet sent between the preceding packet
@@ -222,38 +222,34 @@ replace them with quic-go's code if quic-go fixes the same problem:
   ID) and `transport.go` (`doDial`, `AddWithConnID`) use it as well. `newConnIDGenerator` replaces the built-in
   generator by a `connIDPermutation` (`conn_id_permutation.go`) for every connection, so that a connection never
   issues a connection ID twice, and never issues its initial connection IDs (`initialConnIDs`).
-- `internal/handshake`: session tickets contain an ID and the issue time (`sessionTicket`, revision 7);
+- `internal/handshake`: session tickets contain an ID and the issue time (`sessionTicket`, revision 8);
   `handleSessionTicket` only accepts 0-RTT once per ticket, using the `ZeroRTTReplayCache` (`zero_rtt_replay.go`)
   passed to `NewCryptoSetupServer` (RFC 9001, section 9.2). `transport.go` (`createServer`) creates the default
   cache, `server.go` passes it on to the configs returned by `GetConfigForClient`.
 - `internal/ackhandler/received_packet_tracker.go`: no ACK frame is generated when all packets were removed from the
   history (`GetAckFrame`, `IgnoreBelow`); quic-go v0.63.0 panics in `AckFrame.Length`.
-- `internal/ackhandler/sent_packet_handler.go`: `MigratedPath` restarts ECN validation, `SetECNEnabled`.
+- `internal/ackhandler/sent_packet_handler.go`: `SetECNEnabled`.
 - `closed_conn.go`: the CONNECTION_CLOSE packets of a closed connection are limited to 3 times the bytes received,
   per address (section 10.2.1). `ReplaceWithClosed` passes the packet size.
 - `stateless_reset.go` and `transport.go`: the Transport stores the stateless reset tokens as HMAC values
   (`resetTokenMap`), and also checks long header packets (`maybeHandleStatelessReset`); `conn_id_manager.go`
   compares tokens in constant time; `connection.go` checks long header packets that couldn't be processed
   (`handleOnePacket`) (section 10.3).
-- `connection.go`: a client drops Initial packets with a token (`handleLongHeaderPacket`, section 17.2.2); the run loop
-  closes the connection without sending when the packer returns `errPacketNumbersExhausted` or
+- `connection.go`: the run loop closes the connection without sending when the packer returns `errPacketNumbersExhausted` or
   `handshake.ErrConfidentialityLimitReached`.
 - `packet_packer.go`: `errPacketNumbersExhausted` (section 12.3). `internal/handshake/updatable_aead.go`: the
   confidentiality limit (`ConfidentialityLimitReached`, RFC 9001, section 6.6), checked by `Get1RTTSealer`.
-- `internal/ackhandler/received_packet_history.go`: packets below the oldest ACK range kept are duplicates
-  (sections 12.3 and 13.2.3).
 - `internal/handshake`: `checkPostHandshakeMessages` (post-handshake CertificateRequest and max_early_data_size,
   RFC 9001, sections 4.4 and 4.6.1); `negotiateVersionFromClientHello` reads the first ClientHello of every
   connection, and rejects a legacy_session_id (section 8.4).
 - `internal/wire/frame_parser.go`: DATAGRAM frames without support are a PROTOCOL_VIOLATION (RFC 9221).
   `ResetStreamFrame.IsResetStreamAt` records the frame type for `receive_stream.go`.
-- `http3`: truncated frames (`isTruncatedFrame`, `Stream.Read`, `RequestStream.ReadResponse`, `handleRequestStream`),
-  `Stream.Close` resets a stream whose last frame is still incomplete after a failed write
-  (`Stream.incompleteFrame`; quic-go completes the frame with the next write), an informational response header that
-  was only written partially is completed first (`responseWriter.informationalBuf`), HEADERS frames on CONNECT
-  streams (`Stream.isConnect`), the
+- `http3`: `Stream.Close` resets a stream whose last frame is still incomplete after a failed write
+  (`Stream.incompleteFrame`; quic-go only does this for DATA frames), an informational response header that
+  was only written partially is completed first (`responseWriter.informationalBuf`), the
   Content-Length check of short bodies (`body.Read`: as in quic-go, the error is `io.ErrUnexpectedEOF`; here, a short
-  response also resets the stream), `:scheme` (`requestFromHeaders`), `checkUniStreams`,
+  response also resets the stream), oversized trailers reset the stream with H3_EXCESSIVE_LOAD (`Stream.readTrailer`),
+  `checkUniStreams`,
   `rawConn.sendDatagram` waits for the SETTINGS, and the client retries 0-RTT requests rejected with 425.
   `checkFieldSection` rewrites a non-zero Delta Base to 0 for the qpack decoder (RFC 9204, section 4.5.1.2).
 - The HTTP/3 control stream, SETTINGS, push frame and QPACK stream rules of the earlier fixes (see the changelog).

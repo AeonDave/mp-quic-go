@@ -3,7 +3,6 @@ package http3
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -22,38 +21,59 @@ import (
 
 // testFrameParserEOF checks that a stream ending before a frame results in an io.EOF,
 // and a stream ending in the middle of a frame in an io.ErrUnexpectedEOF (section 7.1 of RFC 9114).
-// Frames whose payload is parsed might also return an io.EOF if the stream ends in their payload.
+// The latter closes the connection with H3_FRAME_ERROR.
 func testFrameParserEOF(t *testing.T, data []byte) {
 	t.Helper()
 	for i := range data {
 		b := make([]byte, i)
 		copy(b, data[:i])
-		fp := frameParser{r: bytes.NewReader(b)}
+		var closeCode quic.ApplicationErrorCode
+		fp := frameParser{
+			r: bytes.NewReader(b),
+			closeConn: func(code quic.ApplicationErrorCode, _ string) error {
+				closeCode = code
+				return nil
+			},
+		}
 		_, err := fp.ParseNext(nil)
 		if i == 0 {
 			require.ErrorIs(t, err, io.EOF)
 			continue
 		}
-		require.True(t, errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF), "unexpected error: %v", err)
+		// a stream must not end inside a frame
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Equal(t, quic.ApplicationErrorCode(ErrCodeFrameError), closeCode)
 	}
 }
 
 // A stream ending in the middle of the frame type, the frame length, or the payload of a frame that is skipped
-// results in an io.ErrUnexpectedEOF.
+// results in an io.ErrUnexpectedEOF, and closes the connection with H3_FRAME_ERROR.
 func TestParserTruncatedFrame(t *testing.T) {
 	data := quicvarint.Append(nil, 0x1f*7+0x21) // reserved frame type, encoded in 2 bytes
 	data = quicvarint.Append(data, 0x1337)      // length, encoded in 2 bytes
 	data = append(data, make([]byte, 0x1337)...)
 	for _, n := range []int{1, 3, 4, 100, len(data) - 1} {
-		fp := frameParser{r: bytes.NewReader(data[:n])}
+		var closeCodes []quic.ApplicationErrorCode
+		fp := frameParser{
+			r: bytes.NewReader(data[:n]),
+			closeConn: func(code quic.ApplicationErrorCode, _ string) error {
+				closeCodes = append(closeCodes, code)
+				return nil
+			},
+		}
 		_, err := fp.ParseNext(nil)
 		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-		require.True(t, isTruncatedFrame(err))
+		require.Equal(t, []quic.ApplicationErrorCode{quic.ApplicationErrorCode(ErrCodeFrameError)}, closeCodes)
 	}
-	fp := frameParser{r: bytes.NewReader(data)}
+	fp := frameParser{
+		r: bytes.NewReader(data),
+		closeConn: func(code quic.ApplicationErrorCode, _ string) error {
+			t.Errorf("connection closed with error code %d", code)
+			return nil
+		},
+	}
 	_, err := fp.ParseNext(nil)
 	require.ErrorIs(t, err, io.EOF)
-	require.False(t, isTruncatedFrame(err))
 }
 
 func TestParserReservedFrameType(t *testing.T) {
@@ -108,9 +128,9 @@ func TestParserUnknownFrameType(t *testing.T) {
 	hf := &headersFrame{Length: 3}
 	data = hf.Append(data)
 	data = append(data, []byte("foo")...)
+	testFrameParserEOF(t, data[:11]) // the first unknown frame
 
-	r := bytes.NewReader(data)
-	fp := frameParser{r: r}
+	fp := frameParser{r: bytes.NewReader(data)}
 	var eventRecorder events.Recorder
 	f, err := fp.ParseNext(&eventRecorder)
 	require.NoError(t, err)
@@ -118,7 +138,7 @@ func TestParserUnknownFrameType(t *testing.T) {
 	hf = f.(*headersFrame)
 	require.Equal(t, uint64(3), hf.Length)
 	payload := make([]byte, 3)
-	_, err = io.ReadFull(r, payload)
+	_, err = io.ReadFull(&fp, payload)
 	require.NoError(t, err)
 	require.Equal(t, []byte("foo"), payload)
 	logged := eventRecorder.Events(qlog.FrameParsed{})
@@ -138,7 +158,7 @@ func TestParserPushFrames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := tc.frame.Append(nil)
-			// incomplete data results in an io.EOF
+			// incomplete data results in an io.ErrUnexpectedEOF
 			testFrameParserEOF(t, data)
 
 			var eventRecorder events.Recorder
@@ -202,7 +222,7 @@ func TestParserSingleVarIntFrameInvalidLength(t *testing.T) {
 				data = quicvarint.Append(data, l)
 				fp := frameParser{r: bytes.NewReader(data)}
 				_, err := fp.ParseNext(nil)
-				require.EqualError(t, err, fmt.Sprintf("%s frame: invalid length: %d", tc.name, l))
+				require.EqualError(t, err, fmt.Sprintf("%s frame: inconsistent length: %d", tc.name, l))
 				var fe *frameError
 				require.ErrorAs(t, err, &fe)
 				require.Equal(t, tc.typ, fe.Type)
@@ -226,7 +246,7 @@ func TestParserHeadersFrame(t *testing.T) {
 	data = quicvarint.Append(data, 0x1337)
 	fp := frameParser{r: bytes.NewReader(data)}
 
-	// incomplete data results in an io.EOF
+	// incomplete data results in an io.ErrUnexpectedEOF
 	testFrameParserEOF(t, data)
 
 	// parse
@@ -247,7 +267,7 @@ func TestDataFrame(t *testing.T) {
 	data = quicvarint.Append(data, 0x1337)
 	fp := frameParser{r: bytes.NewReader(data)}
 
-	// incomplete data results in an io.EOF
+	// incomplete data results in an io.ErrUnexpectedEOF
 	testFrameParserEOF(t, data)
 
 	// parse
@@ -277,7 +297,7 @@ func TestParserSettingsFrame(t *testing.T) {
 	data = quicvarint.Append(data, uint64(len(settings)))
 	data = append(data, settings...)
 
-	// incomplete data results in an io.EOF
+	// incomplete data results in an io.ErrUnexpectedEOF
 	testFrameParserEOF(t, data)
 
 	fp := frameParser{r: bytes.NewReader(data)}
@@ -526,7 +546,7 @@ func TestParserGoAwayFrame(t *testing.T) {
 	data = quicvarint.Append(data, uint64(quicvarint.Len(100)))
 	data = quicvarint.Append(data, 100)
 
-	// incomplete data results in an io.EOF
+	// incomplete data results in an io.ErrUnexpectedEOF
 	testFrameParserEOF(t, data)
 
 	fp := frameParser{r: bytes.NewReader(data)}
@@ -540,6 +560,20 @@ func TestParserGoAwayFrame(t *testing.T) {
 	f2, err := fp.ParseNext(nil)
 	require.NoError(t, err)
 	require.Equal(t, f, f2)
+}
+
+func TestParserMalformedPayload(t *testing.T) {
+	for _, data := range [][]byte{
+		{4, 1, 64},   // SETTINGS: the payload ends inside an identifier
+		{4, 1, 1},    // SETTINGS: the value is missing
+		{7, 0},       // GOAWAY: empty
+		{7, 2, 1, 0}, // GOAWAY: a byte after the stream ID
+		{7, 9},       // GOAWAY: longer than the longest varint
+		append(quicvarint.Append(nil, 0xf0700), 0), // PRIORITY_UPDATE: empty
+	} {
+		_, err := (&frameParser{r: bytes.NewReader(data)}).ParseNext(nil)
+		require.ErrorContains(t, err, "inconsistent length")
+	}
 }
 
 func TestParserPriorityUpdateFrame(t *testing.T) {
@@ -615,7 +649,7 @@ func FuzzFrameParser(f *testing.F) {
 
 			switch f := fr.(type) {
 			case *dataFrame:
-				if _, err := io.CopyN(io.Discard, fp.r, int64(f.Length)); err != nil {
+				if _, err := io.Copy(io.Discard, &fp); err != nil {
 					return
 				}
 			case *headersFrame:
@@ -623,7 +657,7 @@ func FuzzFrameParser(f *testing.F) {
 				if f.headerLen < 2 || f.headerLen > frameHeaderLen {
 					t.Fatalf("HEADERS: headerLen %d outside [2, %d]", f.headerLen, frameHeaderLen)
 				}
-				if _, err := io.CopyN(io.Discard, fp.r, int64(f.Length)); err != nil {
+				if _, err := io.Copy(io.Discard, &fp); err != nil {
 					return
 				}
 			case *settingsFrame:
@@ -653,7 +687,7 @@ func FuzzFrameParser(f *testing.F) {
 				}
 			case *pushPromiseFrame:
 				// the payload is not parsed
-				if _, err := io.CopyN(io.Discard, fp.r, int64(f.Length)); err != nil {
+				if _, err := io.Copy(io.Discard, &fp); err != nil {
 					return
 				}
 			}

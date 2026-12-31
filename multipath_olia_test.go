@@ -44,7 +44,7 @@ func setOLIAWindow(o *OLIACongestionControl, cwnd protocol.ByteCount) {
 // newOLIAWithRTT creates a controller through the factory, with RTT stats that measured rtt.
 func newOLIAWithRTT(
 	t *testing.T,
-	factory func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos,
+	factory func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm,
 	pathID protocol.PathID,
 	rtt time.Duration,
 ) *OLIACongestionControl {
@@ -762,28 +762,28 @@ func TestOLIA_FactoryUsesRTTStats(t *testing.T) {
 
 func TestOLIA_Adapter(t *testing.T) {
 	cc := NewOLIACongestionControlFactory(NewOLIASharedState())(1, utils.NewRTTStats(), oliaTestMSS)
+	olia := cc.(*oliaCongestionAdapter).OLIACongestionControl
 	cwnd := cc.GetCongestionWindow()
 	require.True(t, cc.CanSend(cwnd-1))
 	require.False(t, cc.CanSend(cwnd))
 	require.True(t, cc.HasPacingBudget(monotime.Now()))
-	require.Zero(t, cc.TimeUntilSend(cwnd))
-	require.Zero(t, cc.TimeUntilSend(0))
-	require.True(t, cc.InSlowStart())
-	require.False(t, cc.InRecovery())
+	require.Zero(t, cc.TimeUntilSend())
+	require.True(t, olia.InSlowStart())
+	require.False(t, olia.InRecovery())
 
-	cc.OnPacketSent(monotime.Now(), cwnd, 1, oliaTestMSS, true)
-	cc.OnPacketAcked(1, oliaTestMSS, cwnd, monotime.Now())
+	cc.OnPacketSent(monotime.Now(), 1, oliaTestMSS, true)
+	cc.OnPacketAcked(1, oliaTestMSS, cwnd)
 	require.Equal(t, cwnd+oliaTestMSS, cc.GetCongestionWindow())
 	cc.MaybeExitSlowStart()
 
-	cc.OnPacketSent(monotime.Now(), cwnd, 2, oliaTestMSS, true)
-	cc.OnCongestionEvent(2, oliaTestMSS, cwnd)
+	cc.OnPacketSent(monotime.Now(), 2, oliaTestMSS, true)
+	cc.OnCongestionEvent(2)
 	require.Equal(t, (cwnd+oliaTestMSS)/2, cc.GetCongestionWindow())
-	require.True(t, cc.InRecovery())
-	require.False(t, cc.InSlowStart())
+	require.True(t, olia.InRecovery())
+	require.False(t, olia.InSlowStart())
 
 	cc.SetMaxDatagramSize(1400)
-	cc.OnRetransmissionTimeout(true)
+	cc.OnPersistentCongestion()
 	require.Equal(t, protocol.ByteCount(2*1400), cc.GetCongestionWindow())
 }
 

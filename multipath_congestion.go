@@ -1,28 +1,29 @@
 package quic
 
 import (
+	"time"
+
 	"github.com/AeonDave/mp-quic-go/internal/congestion"
 	"github.com/AeonDave/mp-quic-go/internal/monotime"
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 )
 
-// oliaCongestionAdapter adapts OLIACongestionControl to the SendAlgorithmWithDebugInfos interface.
-// CanSend, MaybeExitSlowStart, OnCongestionEvent, OnPersistentCongestion, OnSpuriousLoss, OnRetransmissionTimeout,
+// oliaCongestionAdapter adapts OLIACongestionControl to the SendAlgorithm interface.
+// CanSend, MaybeExitSlowStart, OnPersistentCongestion, OnSpuriousLoss,
 // SetMaxDatagramSize, InSlowStart, InRecovery and GetCongestionWindow are promoted from OLIACongestionControl.
 type oliaCongestionAdapter struct {
 	*OLIACongestionControl
 }
 
 var (
-	_ congestion.SendAlgorithmWithDebugInfos = &oliaCongestionAdapter{}
-	_ congestion.StateImporter               = &oliaCongestionAdapter{}
+	_ congestion.SendAlgorithm = &oliaCongestionAdapter{}
+	_ congestion.StateImporter = &oliaCongestionAdapter{}
 )
 
 // OnPacketSent is called when a packet is sent.
 func (a *oliaCongestionAdapter) OnPacketSent(
 	sentTime monotime.Time,
-	_ protocol.ByteCount,
 	packetNumber protocol.PacketNumber,
 	bytes protocol.ByteCount,
 	isRetransmittable bool,
@@ -35,9 +36,13 @@ func (a *oliaCongestionAdapter) OnPacketAcked(
 	packetNumber protocol.PacketNumber,
 	ackedBytes protocol.ByteCount,
 	priorInFlight protocol.ByteCount,
-	eventTime monotime.Time,
 ) {
-	a.OLIACongestionControl.OnPacketAcked(packetNumber, ackedBytes, priorInFlight, eventTime.ToTime())
+	a.OLIACongestionControl.OnPacketAcked(packetNumber, ackedBytes, priorInFlight, time.Time{}) // OLIA doesn't use the event time
+}
+
+// OnCongestionEvent is called when a packet is lost, or when the peer reports ECN-CE marked packets.
+func (a *oliaCongestionAdapter) OnCongestionEvent(packetNumber protocol.PacketNumber) {
+	a.OLIACongestionControl.OnCongestionEvent(packetNumber, 0, 0) // OLIA only uses the packet number
 }
 
 // TakeOverState continues with the state of the congestion controller that this controller replaces.
@@ -54,7 +59,7 @@ func (a *oliaCongestionAdapter) HasPacingBudget(monotime.Time) bool {
 // TimeUntilSend returns when the next packet should be sent.
 // OLIA doesn't implement pacing: sending is only limited by the congestion window (CanSend),
 // so there is never a pacing delay.
-func (a *oliaCongestionAdapter) TimeUntilSend(protocol.ByteCount) monotime.Time {
+func (a *oliaCongestionAdapter) TimeUntilSend() monotime.Time {
 	return 0
 }
 
@@ -64,11 +69,11 @@ func (a *oliaCongestionAdapter) TimeUntilSend(protocol.ByteCount) monotime.Time 
 // All controllers created by the factory are coupled through sharedState,
 // so a factory (and a shared state) must only be used for a single connection.
 // Closed paths should be removed from the shared state with Unregister.
-func NewOLIACongestionControlFactory(sharedState *oliaSharedState) func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos {
+func NewOLIACongestionControlFactory(sharedState *oliaSharedState) func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithm {
 	if sharedState == nil {
 		sharedState = NewOLIASharedState()
 	}
-	return func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithmWithDebugInfos {
+	return func(pathID protocol.PathID, rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithm {
 		olia := newOLIACongestionControl(pathID, sharedState, initialMaxDatagramSize, rttStats)
 		return &oliaCongestionAdapter{OLIACongestionControl: olia}
 	}

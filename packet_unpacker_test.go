@@ -138,8 +138,7 @@ func testUnpackLongHeaderPacket(t *testing.T,
 	}
 	calls = append(calls, []any{
 		opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any()),
-		opener.EXPECT().DecodePacketNumber(protocol.PacketNumber(2), protocol.PacketNumberLen3).Return(protocol.PacketNumber(1234)),
-		opener.EXPECT().Open(gomock.Any(), payload, protocol.PacketNumber(1234), hdrRaw).Return(
+		opener.EXPECT().Open(gomock.Any(), payload, protocol.PacketNumber(2), hdrRaw).Return(
 			decryptResult.decrypted, decryptResult.err,
 		),
 	}...)
@@ -208,7 +207,6 @@ func testUnpackShortHeaderPacket(t *testing.T, incorrectReservedBits bool, decry
 	opener := mocks.NewMockShortHeaderOpener(mockCtrl)
 	opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any())
 	cs.EXPECT().Get1RTTOpener().Return(opener, nil)
-	opener.EXPECT().DecodePacketNumber(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(1234))
 	opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		decryptResult.decrypted, decryptResult.err,
 	)
@@ -219,7 +217,7 @@ func testUnpackShortHeaderPacket(t *testing.T, incorrectReservedBits bool, decry
 	}
 	require.NoError(t, err)
 	require.Equal(t, decryptResult.decrypted, data)
-	require.Equal(t, protocol.PacketNumber(1234), pn)
+	require.Equal(t, protocol.PacketNumber(0x1337), pn)
 	require.Equal(t, protocol.PacketNumberLen3, pnLen)
 	require.Equal(t, protocol.KeyPhaseOne, kp)
 }
@@ -244,6 +242,73 @@ func TestUnpackShortHeaderPacketForPath(t *testing.T) {
 	require.Equal(t, protocol.PacketNumberLen2, pnLen)
 	require.Equal(t, protocol.KeyPhaseZero, kp)
 	require.Equal(t, []byte("decrypted"), data)
+}
+
+// With IETF Multipath QUIC, every path has its own packet number space:
+// packets received on other paths don't change how the packet numbers of path 0 are decoded.
+func TestUnpackShortHeaderPacketNumbersPerPath(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5})
+	cs := mocks.NewMockCryptoSetup(mockCtrl)
+	unpacker := newPacketUnpacker(cs, connID.Len(), false)
+	opener := mocks.NewMockShortHeaderOpener(mockCtrl)
+	opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	cs.EXPECT().Get1RTTOpener().Return(opener, nil).AnyTimes()
+	unpack := func(pn protocol.PacketNumber, pnLen protocol.PacketNumberLen, pathID protocol.PathID) protocol.PacketNumber {
+		t.Helper()
+		data, err := wire.AppendShortHeader(nil, connID, pn, pnLen, protocol.KeyPhaseZero)
+		require.NoError(t, err)
+		pn, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), append(data, make([]byte, 20)...), pathID)
+		require.NoError(t, err)
+		return pn
+	}
+
+	opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PacketNumber(1000), gomock.Any(), gomock.Any()).Return([]byte("foo"), nil)
+	require.Equal(t, protocol.PacketNumber(1000), unpack(1000, protocol.PacketNumberLen2, 0))
+
+	opener.EXPECT().DecodePacketNumberForPath(protocol.PathID(3), gomock.Any(), protocol.PacketNumberLen2).Return(protocol.PacketNumber(0x21337))
+	opener.EXPECT().OpenForPath(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PathID(3), protocol.PacketNumber(0x21337), gomock.Any(), gomock.Any()).Return([]byte("foo"), nil)
+	require.Equal(t, protocol.PacketNumber(0x21337), unpack(0x21337, protocol.PacketNumberLen2, 3))
+
+	opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PacketNumber(1001), gomock.Any(), gomock.Any()).Return([]byte("foo"), nil)
+	require.Equal(t, protocol.PacketNumber(1001), unpack(1001, protocol.PacketNumberLen1, 0))
+}
+
+// The packet number space of the Initial packets continues when the version changes during compatible version
+// negotiation: packet numbers of the new version are decoded relative to the largest packet number received so far.
+func TestUnpackInitialPacketNumbersAfterVersionChange(t *testing.T) {
+	const largestPN protocol.PacketNumber = 2138409609
+	mockCtrl := gomock.NewController(t)
+	cs := mocks.NewMockCryptoSetup(mockCtrl)
+	unpacker := newPacketUnpacker(cs, 4, false)
+	unpack := func(v protocol.Version, pn protocol.PacketNumber, pnLen protocol.PacketNumberLen, expected protocol.PacketNumber) {
+		t.Helper()
+		extHdr := &wire.ExtendedHeader{
+			Header: wire.Header{
+				Type:             protocol.PacketTypeInitial,
+				Length:           protocol.ByteCount(pnLen) + 20,
+				DestConnectionID: protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef}),
+				Version:          v,
+			},
+			PacketNumber:    pn,
+			PacketNumberLen: pnLen,
+		}
+		data, err := extHdr.Append(nil, v)
+		require.NoError(t, err)
+		data = append(data, make([]byte, 20)...)
+		hdr, _, _, err := wire.ParsePacket(data)
+		require.NoError(t, err)
+		opener := mocks.NewMockLongHeaderOpener(mockCtrl)
+		cs.EXPECT().GetInitialOpener(v).Return(opener, nil)
+		opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any())
+		opener.EXPECT().Open(gomock.Any(), gomock.Any(), expected, gomock.Any()).Return([]byte("foo"), nil)
+		packet, err := unpacker.UnpackLongHeader(hdr, data)
+		require.NoError(t, err)
+		require.Equal(t, expected, packet.hdr.PacketNumber)
+	}
+
+	unpack(protocol.Version1, largestPN, protocol.PacketNumberLen4, largestPN)
+	unpack(protocol.Version2, largestPN+1, protocol.PacketNumberLen2, largestPN+1)
 }
 
 func TestUnpackLongHeaderWithSample(t *testing.T) {
@@ -279,7 +344,6 @@ func TestUnpackLongHeaderWithSample(t *testing.T) {
 		opener := mocks.NewMockLongHeaderOpener(mockCtrl)
 		cs.EXPECT().GetHandshakeOpener().Return(opener, nil)
 		opener.EXPECT().DecryptHeader(b[len(b)-16:], gomock.Any(), gomock.Any())
-		opener.EXPECT().DecodePacketNumber(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(1337))
 		opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]byte("decrypted"), nil)
 		_, err = unpacker.UnpackLongHeader(hdr, data)
 		require.NoError(t, err)
@@ -314,7 +378,6 @@ func TestUnpackShortHeaderWithSample(t *testing.T) {
 		opener := mocks.NewMockShortHeaderOpener(mockCtrl)
 		cs.EXPECT().Get1RTTOpener().Return(opener, nil)
 		opener.EXPECT().DecryptHeader(data[len(data)-16:], gomock.Any(), gomock.Any())
-		opener.EXPECT().DecodePacketNumber(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(1337))
 		opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]byte("decrypted"), nil)
 		_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data, 0)
 		require.NoError(t, err)
@@ -335,7 +398,6 @@ func TestUnpackErrors(t *testing.T) {
 	opener := mocks.NewMockLongHeaderOpener(mockCtrl)
 	cs.EXPECT().GetHandshakeOpener().Return(opener, nil)
 	opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any())
-	opener.EXPECT().DecodePacketNumber(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(1234))
 	opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, &qerr.TransportError{ErrorCode: qerr.CryptoBufferExceeded})
 	_, err = unpacker.UnpackLongHeader(&wire.Header{Type: protocol.PacketTypeHandshake}, make([]byte, 100))
 	require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.CryptoBufferExceeded})
@@ -382,8 +444,7 @@ func TestUnpackHeaderDecryption(t *testing.T) {
 				pnBytes[i] ^= 0xff // invert the packet number bytes
 			}
 		}),
-		opener.EXPECT().DecodePacketNumber(protocol.PacketNumber(0x1337), protocol.PacketNumberLen2).Return(protocol.PacketNumber(0x7331)),
-		opener.EXPECT().Open(gomock.Any(), gomock.Any(), protocol.PacketNumber(0x7331), origHdrRaw).Return([]byte{0}, nil),
+		opener.EXPECT().Open(gomock.Any(), gomock.Any(), protocol.PacketNumber(0x1337), origHdrRaw).Return([]byte{0}, nil),
 	)
 
 	data := hdrRaw
@@ -392,7 +453,55 @@ func TestUnpackHeaderDecryption(t *testing.T) {
 	}
 	packet, err := unpacker.UnpackLongHeader(hdr, data)
 	require.NoError(t, err)
-	require.Equal(t, protocol.PacketNumber(0x7331), packet.hdr.PacketNumber)
+	require.Equal(t, protocol.PacketNumber(0x1337), packet.hdr.PacketNumber)
+}
+
+func TestUnpack0RTTAnd1RTTPacketNumbers(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	cs := mocks.NewMockCryptoSetup(mockCtrl)
+	unpacker := newPacketUnpacker(cs, 4, false)
+	connID := protocol.ParseConnectionID([]byte{0xde, 0xad, 0xbe, 0xef})
+
+	extHdr := &wire.ExtendedHeader{
+		Header: wire.Header{
+			Type:             protocol.PacketType0RTT,
+			Length:           2 + 20,
+			DestConnectionID: connID,
+			Version:          protocol.Version1,
+		},
+		PacketNumber:    1000,
+		PacketNumberLen: protocol.PacketNumberLen2,
+	}
+	data, err := extHdr.Append(nil, protocol.Version1)
+	require.NoError(t, err)
+	data = append(data, make([]byte, 20)...)
+	hdr, _, _, err := wire.ParsePacket(data)
+	require.NoError(t, err)
+	longHdrOpener := mocks.NewMockLongHeaderOpener(mockCtrl)
+	cs.EXPECT().Get0RTTOpener().Return(longHdrOpener, nil)
+	longHdrOpener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any())
+	longHdrOpener.EXPECT().Open(gomock.Any(), gomock.Any(), protocol.PacketNumber(1000), gomock.Any()).Return([]byte("foo"), nil)
+	_, err = unpacker.UnpackLongHeader(hdr, data)
+	require.NoError(t, err)
+
+	// packets that fail decryption don't advance the largest packet number
+	data, err = wire.AppendShortHeader(nil, connID, 1300, protocol.PacketNumberLen2, protocol.KeyPhaseZero)
+	require.NoError(t, err)
+	data = append(data, make([]byte, 20)...)
+	shortHdrOpener := mocks.NewMockShortHeaderOpener(mockCtrl)
+	cs.EXPECT().Get1RTTOpener().Return(shortHdrOpener, nil).Times(2)
+	shortHdrOpener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any()).Times(2)
+	shortHdrOpener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PacketNumber(1300), gomock.Any(), gomock.Any()).Return(nil, handshake.ErrDecryptionFailed)
+	_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data, 0)
+	require.ErrorIs(t, err, handshake.ErrDecryptionFailed)
+
+	// 0-RTT and 1-RTT packets share a packet number space
+	data, err = wire.AppendShortHeader(nil, connID, 1001, protocol.PacketNumberLen1, protocol.KeyPhaseZero)
+	require.NoError(t, err)
+	data = append(data, make([]byte, 20)...)
+	shortHdrOpener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), protocol.PacketNumber(1001), gomock.Any(), gomock.Any()).Return([]byte("foo"), nil)
+	_, _, _, _, err = unpacker.UnpackShortHeader(monotime.Now(), data, 0)
+	require.NoError(t, err)
 }
 
 // An endpoint that sent the grease_quic_bit transport parameter accepts short header packets with the QUIC Bit set
@@ -416,7 +525,6 @@ func TestUnpackShortHeaderGreasedQUICBit(t *testing.T) {
 		opener := mocks.NewMockShortHeaderOpener(mockCtrl)
 		cs.EXPECT().Get1RTTOpener().Return(opener, nil)
 		opener.EXPECT().DecryptHeader(gomock.Any(), gomock.Any(), gomock.Any())
-		opener.EXPECT().DecodePacketNumber(gomock.Any(), gomock.Any()).Return(protocol.PacketNumber(1337))
 		opener.EXPECT().Open(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 			func(_, _ []byte, _ monotime.Time, _ protocol.PacketNumber, _ protocol.KeyPhaseBit, ad []byte) ([]byte, error) {
 				require.Zero(t, ad[0]&0x40)
