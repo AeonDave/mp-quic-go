@@ -104,6 +104,15 @@ The run loop reads it without a lock. Any other goroutine reads it only if one o
 - the connection didn't advertise multipath, so that it is never assigned (`waitForMultipathNegotiation` returns
   false right away; `advertisedMultipath` is only set while the connection is constructed).
 
+`connection.go` never accesses `Conn.mp`. It uses three functions in `connection_fork.go`:
+
+- `supportsMultipath`: multipath was negotiated. This already applies before the handshake completes.
+- `multipathActive`: multipath was negotiated, and the handshake completed (`activateMultipath`). Run loop only.
+- `lastReceivedPathID`: the path that the last 1-RTT packet was received on. Run loop only.
+
+They don't take a lock, so the rules above apply to their callers. `ConnectionState` calls `supportsMultipath` while
+holding `connStateMutex`; a function that locks the mutex itself would deadlock there.
+
 A `Path` keeps the pointer it got when it was created (`mpPathHandle.mp`).
 
 The fields of `multipathState` belong to the run loop. Other goroutines don't access them: they post an `mpRequest`
@@ -118,8 +127,10 @@ would become part of the API of the `Conn`. Two of quic-go's own fields have ano
 `receivedPacketHandler` use the `Multipath...` types of `internal/ackhandler`.
 
 The following functions call this module's code through hooks. After a conflict in one of them, take quic-go's version
-and insert the calls again. This doesn't work for the rest of `handleShortHeaderPacket`, from the check for duplicate
-packets on: this module changed the logic there (see [Connection migration](#connection-migration)), so merge it by hand.
+and insert the calls again. The rows of a function are in the order of the calls. "Or return" means that the function
+returns at this point, depending on the result of the hook. The table doesn't list changes within a line of quic-go,
+such as `c.maxPTO` instead of `c.rttStats.PTO`, additional arguments, or `pathChallenges` instead of `pathChallenge`.
+`git diff $(cat scripts/upstream-base) -- connection.go` shows them all.
 
 | Function | Hook | Position |
 |---|---|---|
@@ -128,17 +139,84 @@ packets on: this module changed the logic there (see [Connection migration](#con
 | | `s.extendPacking()` | after `s.packer` and `s.unpacker` are created |
 | `newConnection` | `useTicketFor0RTT(conf.zeroRTTReplayCache)`, `conf.serverPreferredVersions()` | arguments of `NewCryptoSetupServer` |
 | `newClientConnection` | `s.config.Versions`, `hasNegotiatedVersion` | arguments of `NewCryptoSetupClient` |
+| `preSetup` | `c.allowExtensionFrames()` | after `c.frameParser` is created |
+| `run` | `defer c.releaseMultipath()`, `c.primaryPath.CompareAndSwap(...)` | before the timer is created |
+| | `c.closeOnTooManyControlFrames()`, or leave the loop | first statement of the loop |
+| | `c.handleReceivedPackets()` | instead of both calls of `c.handlePackets()` |
+| | `c.multipathActive() && c.destroyOnError(c.handleMultipathEvents(now))`, or leave the loop | after the loss detection timeout, before the keep-alive |
+| | `c.destroyOnError(c.handlePreferredAddrTimers(now))`, or leave the loop | after `RemoveRetiredConnIDs`, before the path changes are applied |
+| | `pm.ApplyPathChanges(c.connIDManager.HasConnIDForPath)` | the argument delays the switch until a connection ID is available for the path |
+| | `newSendingCloseError(err)` | argument of `setCloseError`, if `triggerSending` fails |
+| `ConnectionState` | `c.extendConnectionState()` | after the fields of quic-go. `SupportsQUICBitGreasing.Remote` is set with the other `Remote` fields |
+| `ConnectionStats` | `rttStats, congestionWindow := c.primaryPathStats()` | first statement. The composite literal uses these variables |
+| `maybeResetTimer` | `deadline = c.pathValidationDeadline(deadline)` | after the ACK and loss detection timers, before the check for a blocked connection |
+| `switchToNewPath` | `c.primaryPath.Store(...)`, `c.observedAddrPathSwitched(...)` | after `c.mtuDiscoverer.Reset` |
+| | `c.restartPreferredAddrValidation(now)` | last statement |
+| `handleHandshakeComplete` | `c.setHandshakeComplete(now)`, or return the error | instead of both calls of `SetHandshakeComplete` |
+| | `c.maybeStartAutoPaths()` | client: after `applyTransportParameters` |
+| | `c.handshakeValidatedClientAddr()` | server: before `QueueHandshakeDone` |
+| | `c.maybeAdvertiseLocalAddrs()` | server: after `QueueHandshakeDone` |
+| `handleHandshakeConfirmed` | `c.connIDManager.SetHandshakeComplete()` | after `SetHandshakeConfirmed` (the client only changes the connection ID now) |
+| | `c.maybeMigrateToPreferredAddr(now)`, `c.maybeStartAutoPaths()` | last statements |
+| `handleOnePacket` | `c.receivedDatagram(rp, datagramPayloadChecksum)`, or return `false, nil` | first statement, instead of `c.sentPacketHandler.ReceivedBytes` |
+| | `c.parseLongHeaderPacket(p.data)` | instead of `wire.ParsePacket` |
+| | `!c.acceptsVersion(hdr)` | instead of comparing the version |
+| | `c.processedDatagram(rp, wasProcessed)`, or return the error | after the loop. If it returns an error, it released the buffer |
 | `handleShortHeaderPacket` | `mpPathID, newPath, ok := c.receivePath(destConnID, p, countBytes, datagramPayloadChecksum)` | after the connection ID is parsed, before the packet is decrypted. If `ok` is false, return `false, nil` |
 | | `c.unpackShortHeader(mpPathID, p)` | instead of `c.unpacker.UnpackShortHeader` |
 | | `c.unpackedOnPath(mpPathID, newPath, destConnID, p, pn, datagramPayloadChecksum)` | after the error handling of the decryption, instead of the assignment to `largestRcvdAppData`. If it returns false, return `false, nil` |
+| | `local, checkPath := c.isOnOtherPath(p)` | instead of the assignment to `checkPath` |
+| | `c.handledOnPath(...)`, or return `true, err` | after `handleUnpackedShortHeaderPacket`, instead of `handlePathChallengeFrame`. `fromPreferredAddr` is determined before the frames are handled, since they might complete the validation of the preferred address |
+| | `c.queuePathResponses(mpPathID, pathChallenges)` | before returning because `checkPath` is false |
+| | `shouldSwitchPath, err := c.probeClientPath(...)` | instead of `c.pathManager.HandlePacket` and sending the probe packet |
+| | `prev, err := c.switchToClientPath(p, local, mpPathID)` | instead of the calls of `SwitchToPath` and of sending the token, before the RTT statistics are reset |
+| | `c.logPreviousPath(prev)` | after the `TupleAssigned` event of the active path |
+| `handleLongHeaderPacket` | `c.maybeSwitchVersion(hdr.Version)` | after the error handling of the decryption |
+| `handleUnpackError` | `c.dropUnexpectedVersion(p, pt, datagramPayloadChecksum)` | `case handshake.ErrUnexpectedVersion`, which returns `false, nil` |
+| `handleRetryPacket` | `c.destroyOnInvalidRetry(hdr)`, or return `false` | after the integrity tag was checked |
+| `handleUnpackedLongHeaderPacket` | `c.queuePathResponses(0, pathChallenges)` | after `handleFrames` |
+| `handleFrames` | `n, handled, err := c.handleUnknownFrame(frameType, data, encLevel)` | after the PADDING frames, before `IsFrameTypeAckEliciting` |
+| `handleFrame` | `c.handleExtensionFrame(f, encLevel, destConnID, rcvTime)` | `case` with the frames of the extensions |
+| | `HandleImmediateAckFrameForPath(c.lastReceivedPathID())` | instead of `HandleImmediateAckFrame()` |
+| `handleCryptoFrame` | `c.receivedCryptoFrame(encLevel)` | first statement |
+| `handlePathResponseFrame` | `c.handlePathResponse(f, rcvTime)`, or return the error | first statement |
+| `handleAckFrame` | `c.checkAckedPath(frame, frameType, encLevel)`, or return the error | first statement |
+| | `!c.ackedOnMultipath(frame.PathID) &&` | condition of the Path MTU update, before the check of `c.mtuDiscoverer` |
+| | `return c.cryptoStreamHandler.SetLargest1RTTAckedForPath(...)` | before `SetLargest1RTTAcked`, if `c.supportsMultipath()` |
+| `handleCloseError` | `c.replaceWithClosed(e, connClosePacket)` | last statement, instead of `ReplaceWithClosed`. The remote close also applies to a stateless reset |
+| `restoreTransportParameters` | `qlogAddressDiscovery(...)`, `qlogInitialMaxPathID(params)` | fields of the `ParametersRestored` event |
+| `handleTransportParameters` | `c.checkMultipathTransportParameters(params)`, or return the error | after `checkTransportParameters` |
+| | `c.negotiateExtensions(params)`, or return the error | after `SetMaxDatagramFrameSize`, before the parameters are applied |
+| `checkVersionInformation` | `c.expectedChosenVersion()` | instead of `c.version`, when comparing the peer's Chosen Version |
+| `triggerSending` | `return c.triggerSendingMultipath(now)` | first statement, if `c.multipathActive() && c.handshakeConfirmed` |
+| | `c.sendDuePathChallenges(now)`, or return the error | before `SendMode`: probe packets are not congestion controlled |
+| `sendPackets` | `c.observedAddrProbeFrame(...)` | frames of the path probe packet |
+| | `c.writePathProbe(tr, buf, c.conn.RemoteAddr())` | instead of `tr.WriteTo` |
 | `registerPackedShortHeaderPacket` | `c.registerShortHeaderPathPacket(&p, ecn, now)` | first statement. If it returns true, return |
 | `sendPackedCoalescedPacket` | `&& !c.registerPathPacket(p, ecn, now)` | condition of the block that registers `packet.shortHdrPacket` |
 | | `c.connIDSentPacket(packet.shortHdrPacket)` | instead of `c.connIDManager.SentPacket()` |
-| `sendConnectionClose` | `return c.sendMultipathClose(e)` | first statement, if `c.mp != nil && c.mp.active` |
+| `sendConnectionClose` | `return c.sendMultipathClose(e)` | first statement, if `c.multipathActive()` |
 
 `handleShortHeaderPacket` also counts the received bytes in the two cases that `receivePath` can't handle: when the
 connection ID can't be parsed (`countBytes`), and when a packet that would open a new path can't be decrypted
 (`newPath`).
+
+`handlePackets` is the same as in quic-go: `handleReceivedPackets` wraps it. In the same way, quic-go's `AddPath` is called
+`addSinglePath`, and the exported `AddPath` is in `connection_fork.go`. quic-go's `handlePathChallengeFrame` was removed,
+since `handledOnPath` and `probeClientPath` answer the PATH_CHALLENGE frames. Apply changes that quic-go makes to it there.
+
+Hooks that replace quic-go code contain the replaced calls. If quic-go changes that code, change the hook as well:
+`setHandshakeComplete`, `receivedDatagram`, `probeClientPath`, `switchToClientPath`, `replaceWithClosed` and
+`writePathProbe`.
+
+Four changes in `connection.go` still add more than 3 lines in one place:
+
+| Function | Reason |
+|---|---|
+| `handleShortHeaderPacket` (`receivePath`, `unpackShortHeader`) | Two hooks that follow each other. They can't be merged: `receivePath` drops packets without an error, while an error of `unpackShortHeader` goes to quic-go's error handling, which also checks for a stateless reset |
+| `handleFrames` (`handleUnknownFrame`) | The result changes three local variables (`isAckEliciting`, `isNonProbing`, `data`) and continues the loop, which only the function itself can do |
+| `handleAckFrame` (`checkAckedPath`) | The hook has 3 lines. The fourth is the signature above it, which also takes the frame type |
+| `ConnectionStats` (RTT statistics) | One changed line for each of the 4 RTT values, which come from the primary path |
 
 Apart from the hooks and two links in comments, the constructors only differ from quic-go in the `preferredAddr`
 parameter, the pointer type of `VersionInformation` and the key of the token store. `initExtension` replaces the callbacks that quic-go passes to
@@ -152,7 +230,10 @@ Without IETF Multipath QUIC, sent packets are registered by quic-go's code, usin
 `firstAckElicitingPacketAfterIdleSentTime` is set: quic-go considers STREAM frames only for packets that are not
 coalesced. The same applies to `sendConnectionClose` and `packPathConnectionClose`.
 
-Removing a call from the table fails a test of the root package. For a new hook, add a test that does the same.
+Removing a call from the table of hooks fails a test of the root package, with these exceptions: `releaseMultipath`,
+`primaryPath.CompareAndSwap` and `HasConnIDForPath` in `run`, `observedAddrPathSwitched` in `switchToNewPath`, and
+`maybeStartAutoPaths` in `handleHandshakeComplete`. Check these by hand after a conflict. For a new hook, add a test
+that fails without it.
 
 ### internal/ackhandler
 
@@ -297,10 +378,10 @@ The remaining changes to `packet_packer.go` are calls to functions in `packet_pa
   the PTO. The PATH_CHALLENGE frames sent on a path are stored as `pathChallenges`, which the `tupleManager`
   (see below) uses as well.
 
-In `connection.go`, the server's part of `handleShortHeaderPacket` answers every PATH_CHALLENGE frame of a packet,
+In `connection_fork.go`, the server answers every PATH_CHALLENGE frame of a packet (`probeClientPath`),
 limits the probe packets by the anti-amplification limit (`sendPathProbe`), sends the due PATH_CHALLENGE frames
 (`sendDuePathChallenges`, called by `triggerSending`), and switches to the connection ID of the new path
-(`UseConnIDForPath`). Probe packets that only contain PATH_RESPONSE frames are not sent if the outstanding path probe
+(`switchToClientPath`, `UseConnIDForPath`). Probe packets that only contain PATH_RESPONSE frames are not sent if the outstanding path probe
 packets fill the congestion window (`canSendPathProbeFrames`, `MultipathSentPacketHandler.CanSendPathProbe`); the client's
 `respondOnProbedPath` and `respondOnPreferredAddrPath` have the same limit. `queuePathResponses` and
 `pathResponseFrames` answer up to `maxPathResponsesPerPacket` PATH_CHALLENGE frames of a packet, and the framer packs
@@ -347,9 +428,9 @@ implemented in `preferred_address.go`. It changes these core files:
   (`localAddrSelector`).
 - `conn_id_generator.go`: `IssuePreferredAddressConnID` issues the connection ID with sequence number 1.
 - `conn_id_manager.go`: `AddFromPreferredAddressForPath` keeps that connection ID for the client's migration.
-- `connection.go`: the server distinguishes the path from the preferred address in `handleShortHeaderPacket`, and drops
+- `connection.go`: the server distinguishes the path from the preferred address (`isOnOtherPath`), and drops
   packets received on the original address after the migration (`unpackedOnPath`). The client's migration is driven by
-  `handlePreferredAddrTimers` (run loop and `maybeResetTimer`), `handlePathResponseFrame` and
+  `handlePreferredAddrTimers` (run loop, see also `pathValidationDeadline`), `handlePathResponse` and
   `handleHandshakeConfirmed`. `addSinglePath` allows migration after the client migrated to the preferred address,
   even if the server sent `disable_active_migration`.
 
@@ -422,9 +503,9 @@ replace them with quic-go's code if quic-go fixes the same problem:
 - `stateless_reset.go` and `transport.go`: the Transport stores the stateless reset tokens as HMAC values
   (`resetTokenMap`), and also checks long header packets (`maybeHandleStatelessReset`); `conn_id_manager.go`
   compares tokens in constant time; `connection.go` checks long header packets that couldn't be processed
-  (`handleOnePacket`) (section 10.3).
+  (`processedDatagram`) (section 10.3).
 - `connection.go`: the run loop closes the connection without sending when the packer returns `errPacketNumbersExhausted` or
-  `handshake.ErrConfidentialityLimitReached`.
+  `handshake.ErrConfidentialityLimitReached` (`newSendingCloseError`).
 - `packet_packer_fork.go`: `errPacketNumbersExhausted` (section 12.3). `internal/handshake/updatable_aead.go`: the
   confidentiality limit (`ConfidentialityLimitReached`, RFC 9001, section 6.6), checked by `Get1RTTSealer`.
 - `internal/handshake`: `checkPostHandshakeMessages` (post-handshake CertificateRequest and max_early_data_size,
