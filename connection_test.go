@@ -94,7 +94,7 @@ type testConnection struct {
 	remoteAddr *net.UDPAddr
 }
 
-func (tc *testConnection) receivedPacketHandler() *ackhandler.ReceivedPacketHandler {
+func (tc *testConnection) receivedPacketHandler() *ackhandler.MultipathReceivedPacketHandler {
 	return &tc.conn.receivedPacketHandler
 }
 

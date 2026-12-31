@@ -16,8 +16,8 @@ import (
 // These tests cover IETF Multipath QUIC (draft-ietf-quic-multipath):
 // every path has its own packet number space, and its packets are acknowledged using PATH_ACK frames.
 
-func newMultipathReceivedPacketHandler() *ReceivedPacketHandler {
-	h := NewReceivedPacketHandler(utils.DefaultLogger)
+func newMultipathReceivedPacketHandler() *MultipathReceivedPacketHandler {
+	h := NewMultipathReceivedPacketHandler(utils.DefaultLogger)
 	h.EnableMultipath()
 	return h
 }
@@ -356,4 +356,117 @@ func TestReceivedPacketHandlerMultipathIgnoreBelowReorderedPacket(t *testing.T) 
 	require.Equal(t, protocol.PathID(1), ack.PathID)
 	require.Equal(t, []wire.AckRange{{Smallest: 12, Largest: 13}}, ack.AckRanges)
 	require.NotZero(t, ack.Length(protocol.Version1))
+}
+
+// An abandoned path 0 also acknowledges packets immediately that are not registered by path ID, including 0-RTT packets.
+func TestReceivedPacketHandlerMultipathAbandonPath0(t *testing.T) {
+	for _, encLevel := range []protocol.EncryptionLevel{protocol.Encryption0RTT, protocol.Encryption1RTT} {
+		t.Run(encLevel.String(), func(t *testing.T) {
+			handler := newMultipathReceivedPacketHandler()
+			now := monotime.Now()
+			handler.AbandonPath(0)
+			require.Empty(t, handler.AckDuePaths(now))
+			require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, encLevel, now, false))
+			require.Empty(t, handler.AckDuePaths(now))
+			require.NoError(t, handler.ReceivedPacket(1, protocol.ECNNon, encLevel, now, true))
+			require.Equal(t, []protocol.PathID{0}, handler.AckDuePaths(now))
+			require.Zero(t, handler.GetAlarmTimeout())
+			ack := handler.GetAckFrame(protocol.Encryption1RTT, now, true)
+			require.NotNil(t, ack)
+			require.Equal(t, protocol.PacketNumber(1), ack.LargestAcked())
+		})
+	}
+}
+
+// Abandoning a path takes precedence over the values of an ACK_FREQUENCY frame.
+func TestReceivedPacketHandlerMultipathAbandonPathAckFrequency(t *testing.T) {
+	handler := newMultipathReceivedPacketHandler()
+	now := monotime.Now()
+	require.NoError(t, handler.ReceivedPacketForPath(1, 0, protocol.ECNNon, now, false))
+	handler.AbandonPath(1)
+	require.NoError(t, handler.HandleAckFrequencyFrame(&wire.AckFrequencyFrame{
+		AckElicitingThreshold: 10,
+		RequestedMaxAckDelay:  time.Second,
+	}))
+	for pn := range protocol.PacketNumber(3) {
+		require.NoError(t, handler.ReceivedPacketForPath(1, pn+1, protocol.ECNNon, now, true))
+		require.Equal(t, []protocol.PathID{1}, handler.AckDuePaths(now))
+		require.NotNil(t, handler.GetAckFrameForPath(1, now, true))
+	}
+}
+
+// Without IETF Multipath QUIC, path 0 is the only path, and it can't be removed.
+func TestReceivedPacketHandlerWithoutMultipath(t *testing.T) {
+	handler := NewMultipathReceivedPacketHandler(utils.DefaultLogger)
+	now := monotime.Now()
+	require.NoError(t, handler.ReceivedPacketForPath(1, 0, protocol.ECNNon, now, true))
+	handler.HandleImmediateAckFrameForPath(1)
+	require.Empty(t, handler.AckDuePaths(now))
+	require.Nil(t, handler.GetAckFrameForPath(1, now, false))
+	require.False(t, handler.IsPotentiallyDuplicateForPath(1, 0))
+
+	handler.RemovePath(0)
+	require.NoError(t, handler.ReceivedPacketForPath(0, 0, protocol.ECNNon, now, true))
+	require.True(t, handler.IsPotentiallyDuplicate(0, protocol.PacketNumberSpaceAppData))
+	require.Equal(t, now.Add(MaxAckDelay), handler.GetAlarmTimeout())
+	handler.HandleImmediateAckFrameForPath(0)
+	require.Equal(t, []protocol.PathID{0}, handler.AckDuePaths(now))
+	ack := handler.GetAckFrameForPath(0, now, true)
+	require.NotNil(t, ack)
+	require.False(t, ack.HasPathID)
+	require.Zero(t, ack.PathID)
+}
+
+// Initial and Handshake packets don't belong to a path, and are always acknowledged using ACK frames.
+func TestReceivedPacketHandlerMultipathHandshakePackets(t *testing.T) {
+	handler := newMultipathReceivedPacketHandler()
+	now := monotime.Now()
+	handler.AbandonPath(0)
+	handler.RemovePath(0)
+	for _, encLevel := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake} {
+		require.False(t, handler.IsPotentiallyDuplicate(3, encLevel.PacketNumberSpace()))
+		require.NoError(t, handler.ReceivedPacket(3, protocol.ECNNon, encLevel, now, true))
+		require.True(t, handler.IsPotentiallyDuplicate(3, encLevel.PacketNumberSpace()))
+		ack := handler.GetAckFrame(encLevel, now, true)
+		require.NotNil(t, ack)
+		require.False(t, ack.HasPathID)
+		require.Equal(t, []wire.AckRange{{Smallest: 3, Largest: 3}}, ack.AckRanges)
+		handler.DropPackets(encLevel)
+		require.Nil(t, handler.GetAckFrame(encLevel, now, true))
+	}
+}
+
+// New trackers use all values of the last ACK_FREQUENCY frame, including the reordering threshold.
+func TestReceivedPacketHandlerMultipathAckFrequencyReordering(t *testing.T) {
+	handler := newMultipathReceivedPacketHandler()
+	now := monotime.Now()
+	require.NoError(t, handler.HandleAckFrequencyFrame(&wire.AckFrequencyFrame{
+		AckElicitingThreshold: 10,
+		RequestedMaxAckDelay:  MaxAckDelay,
+		ReorderingThreshold:   3,
+	}))
+	require.NoError(t, handler.ReceivedPacketForPath(1, 0, protocol.ECNNon, now, true))
+	// packet 1 is missing, but only reported once packet 4 was received
+	for _, pn := range []protocol.PacketNumber{2, 3} {
+		require.NoError(t, handler.ReceivedPacketForPath(1, pn, protocol.ECNNon, now, true))
+		require.Empty(t, handler.AckDuePaths(now))
+	}
+	require.NoError(t, handler.ReceivedPacketForPath(1, 4, protocol.ECNNon, now, true))
+	require.Equal(t, []protocol.PathID{1}, handler.AckDuePaths(now))
+}
+
+// Packets received on a removed path are not registered. Registering a packet twice would be an error.
+func TestReceivedPacketHandlerMultipathRemovedPathIgnoresPackets(t *testing.T) {
+	handler := newMultipathReceivedPacketHandler()
+	now := monotime.Now()
+	for _, pathID := range []protocol.PathID{0, 1} {
+		handler.RemovePath(pathID)
+		for range 2 {
+			require.NoError(t, handler.ReceivedPacketForPath(pathID, 0, protocol.ECNNon, now, true))
+		}
+	}
+	for range 2 {
+		require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption0RTT, now, true))
+	}
+	require.Empty(t, handler.AckDuePaths(now))
 }

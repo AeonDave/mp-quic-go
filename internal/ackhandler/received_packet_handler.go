@@ -12,21 +12,9 @@ import (
 type ReceivedPacketHandler struct {
 	initialPackets   *receivedPacketTracker
 	handshakePackets *receivedPacketTracker
-	// The application data packets received on path 0.
-	appDataPackets appDataReceivedPacketTracker
-	// IETF Multipath QUIC: the trackers of all other paths, and their path IDs in ascending order.
-	// Every path has its own packet number space.
-	paths   map[protocol.PathID]*appDataReceivedPacketTracker
-	pathIDs []protocol.PathID
-	// IETF Multipath QUIC: paths that were removed
-	closedPaths utils.PathIDSet
-	// Is IETF Multipath QUIC used?
-	multipath bool
-
-	ackDuePaths []protocol.PathID // returned by AckDuePaths
+	appDataPackets   appDataReceivedPacketTracker
 
 	lowest1RTTPacket protocol.PacketNumber
-	logger           utils.Logger
 }
 
 func NewReceivedPacketHandler(logger utils.Logger) *ReceivedPacketHandler {
@@ -35,7 +23,6 @@ func NewReceivedPacketHandler(logger utils.Logger) *ReceivedPacketHandler {
 		handshakePackets: newReceivedPacketTracker(),
 		appDataPackets:   *newAppDataReceivedPacketTracker(logger),
 		lowest1RTTPacket: protocol.InvalidPacketNumber,
-		logger:           logger,
 	}
 }
 
@@ -60,42 +47,27 @@ func (h *ReceivedPacketHandler) ReceivedPacket(
 		if h.lowest1RTTPacket != protocol.InvalidPacketNumber && pn > h.lowest1RTTPacket {
 			return fmt.Errorf("received packet number %d on a 0-RTT packet after receiving %d on a 1-RTT packet", pn, h.lowest1RTTPacket)
 		}
-		// 0-RTT packets are sent on path 0.
-		tracker := h.tracker(0)
-		if tracker == nil {
-			return nil
-		}
-		return tracker.ReceivedPacket(pn, ecn, rcvTime, ackEliciting)
+		return h.appDataPackets.ReceivedPacket(pn, ecn, rcvTime, ackEliciting)
 	case protocol.Encryption1RTT:
-		return h.ReceivedPacketForPath(0, pn, ecn, rcvTime, ackEliciting)
+		if h.lowest1RTTPacket == protocol.InvalidPacketNumber || pn < h.lowest1RTTPacket {
+			h.lowest1RTTPacket = pn
+		}
+		return h.appDataPackets.ReceivedPacket(pn, ecn, rcvTime, ackEliciting)
 	default:
 		panic(fmt.Sprintf("received packet with unknown encryption level: %s", encLevel))
 	}
 }
 
-// IgnorePacketsBelow is called when an ACK frame that acknowledged packets up to pn-1 was acknowledged by the peer.
-// ACK frames acknowledge packets received on path 0.
 func (h *ReceivedPacketHandler) IgnorePacketsBelow(pn protocol.PacketNumber) {
 	h.appDataPackets.IgnoreBelow(pn)
 }
 
-// HandleAckFrequencyFrame applies the values requested by the peer.
-// ACK_FREQUENCY frames don't name a path. The values apply to all paths, including paths that are used later:
-// the tracker of path 0 always processes the frame, and new trackers start with its values.
 func (h *ReceivedPacketHandler) HandleAckFrequencyFrame(f *wire.AckFrequencyFrame) error {
-	if err := h.appDataPackets.HandleAckFrequencyFrame(f); err != nil {
-		return err
-	}
-	for _, pathID := range h.pathIDs {
-		if err := h.paths[pathID].HandleAckFrequencyFrame(f); err != nil {
-			return err
-		}
-	}
-	return nil
+	return h.appDataPackets.HandleAckFrequencyFrame(f)
 }
 
 func (h *ReceivedPacketHandler) HandleImmediateAckFrame() {
-	h.HandleImmediateAckFrameForPath(0)
+	h.appDataPackets.QueueACK()
 }
 
 func (h *ReceivedPacketHandler) DropPackets(encLevel protocol.EncryptionLevel) {
@@ -114,14 +86,7 @@ func (h *ReceivedPacketHandler) DropPackets(encLevel protocol.EncryptionLevel) {
 }
 
 func (h *ReceivedPacketHandler) GetAlarmTimeout() monotime.Time {
-	var alarm monotime.Time
-	for _, tracker := range h.allTrackers() {
-		t := tracker.GetAlarmTimeout()
-		if alarm.IsZero() || (!t.IsZero() && t.Before(alarm)) {
-			alarm = t
-		}
-	}
-	return alarm
+	return h.appDataPackets.GetAlarmTimeout()
 }
 
 func (h *ReceivedPacketHandler) GetAckFrame(encLevel protocol.EncryptionLevel, now monotime.Time, onlyIfQueued bool) *wire.AckFrame {
@@ -138,7 +103,7 @@ func (h *ReceivedPacketHandler) GetAckFrame(encLevel protocol.EncryptionLevel, n
 		}
 		return nil
 	case protocol.Encryption1RTT:
-		return h.GetAckFrameForPath(0, now, onlyIfQueued)
+		return h.appDataPackets.GetAckFrame(now, onlyIfQueued)
 	default:
 		// 0-RTT packets can't contain ACK frames
 		return nil
@@ -156,7 +121,7 @@ func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber,
 			return h.handshakePackets.IsPotentiallyDuplicate(pn)
 		}
 	case protocol.PacketNumberSpaceAppData:
-		return h.IsPotentiallyDuplicateForPath(0, pn)
+		return h.appDataPackets.IsPotentiallyDuplicate(pn)
 	}
 	panic("unexpected packet number space")
 }

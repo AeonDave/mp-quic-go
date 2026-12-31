@@ -253,7 +253,7 @@ type Conn struct {
 
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.MultipathSentPacketHandler
-	receivedPacketHandler ackhandler.ReceivedPacketHandler
+	receivedPacketHandler ackhandler.MultipathReceivedPacketHandler
 	framer                *framer
 	connFlowController    *connectionFlowController
 	tokenStoreKey         string                    // only set for the client
@@ -711,7 +711,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.lastPacketReceivedTime = now
 	c.creationTime = now
 
-	c.receivedPacketHandler = *ackhandler.NewReceivedPacketHandler(c.logger)
+	c.receivedPacketHandler = *ackhandler.NewMultipathReceivedPacketHandler(c.logger)
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
 	c.connState.Version = c.version

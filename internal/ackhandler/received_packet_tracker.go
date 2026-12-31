@@ -118,9 +118,6 @@ type appDataReceivedPacketTracker struct {
 	ackElicitingPacketsReceivedSinceLastAck int
 	ackAlarm                                monotime.Time
 
-	// The path was abandoned (IETF Multipath QUIC): every ack-eliciting packet is acknowledged immediately.
-	abandoned bool
-
 	logger utils.Logger
 }
 
@@ -244,12 +241,6 @@ func (h *appDataReceivedPacketTracker) hasNewMissingPackets() bool {
 }
 
 func (h *appDataReceivedPacketTracker) shouldQueueACK(pn protocol.PacketNumber, ecn protocol.ECN, wasMissing bool) bool {
-	if h.abandoned {
-		if h.logger.Debug() {
-			h.logger.Debugf("\tQueueing ACK because packet %d was received on an abandoned path.", pn)
-		}
-		return true
-	}
 	// Send an ACK if this packet was reported missing in an ACK sent before.
 	// Ack decimation with reordering relies on the timer to send an ACK, but if
 	// missing packets we reported in the previous ACK, send an ACK immediately.
