@@ -1576,6 +1576,59 @@ func TestMultipathSentPacketAcks(t *testing.T) {
 	})
 }
 
+// The 1-RTT packet of a coalesced packet is registered on the path that it was packed for.
+func TestMultipathSentCoalescedPacket(t *testing.T) {
+	now := monotime.Now()
+	mockCtrl := gomock.NewController(t)
+	sph := mockackhandler.NewMockMultipathSentPacketHandler(mockCtrl)
+	tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptSentPacketHandler(sph))
+	tc.conn.mp = newMultipathState(2, 2)
+	tc.conn.mp.active = true
+	frames := []ackhandler.Frame{{Frame: &wire.PingFrame{}}}
+	sph.EXPECT().SentPacketForPath(
+		now, protocol.PacketNumber(5), protocol.InvalidPacketNumber, gomock.Any(), frames, protocol.Encryption1RTT, protocol.ECNNon, protocol.ByteCount(100), false, false, protocol.PathID(1),
+		ackhandler.PathAck{PathID: 1, LargestAcked: 10},
+	)
+	tc.sendConn.EXPECT().Write(gomock.Any(), uint16(0), protocol.ECNNon)
+	require.NoError(t, tc.conn.sendPackedCoalescedPacket(&coalescedPacket{
+		buffer: getTestPacketBuffer(100),
+		shortHdrPacket: &shortHeaderPacket{
+			PacketNumber: 5,
+			Ack:          &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}, PathID: 1, HasPathID: true},
+			Frames:       frames,
+			Length:       100,
+			PathID:       1,
+		},
+	}, protocol.ECNNon, now))
+}
+
+// The size of the short header depends on the length of the next packet number of the path.
+func TestMultipathShortHeaderPacketOverhead(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	sph := mockackhandler.NewMockMultipathSentPacketHandler(mockCtrl)
+	sph.EXPECT().PeekPacketNumberForPath(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(1), protocol.PacketNumberLen2).AnyTimes()
+	sph.EXPECT().PeekPacketNumberForPath(protocol.PathID(1), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(1<<24), protocol.PacketNumberLen4).AnyTimes()
+	tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptSentPacketHandler(sph))
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4})
+	require.Equal(t, protocol.ByteCount(1+4+2+16), tc.conn.shortHeaderPacketOverhead(&mpPath{id: 0}, connID))
+	require.Equal(t, protocol.ByteCount(1+4+4+16), tc.conn.shortHeaderPacketOverhead(&mpPath{id: 1}, connID))
+}
+
+// An IMMEDIATE_ACK frame asks for an acknowledgment of the packets of the path that it was received on.
+func TestMultipathImmediateAckFrame(t *testing.T) {
+	tc := newIETFMultipathTestConnection(t, protocol.PerspectiveServer, 2, 2, true)
+	c := tc.conn.Conn
+	now := monotime.Now()
+	for pathID := range protocol.PathID(2) {
+		require.NoError(t, c.receivedPacketHandler.ReceivedPacketForPath(pathID, 0, protocol.ECNNon, now, true))
+	}
+	require.Empty(t, c.receivedPacketHandler.AckDuePaths(now))
+	c.mp.lastRcvdPathID = 1
+	_, err := c.handleFrame(&wire.ImmediateAckFrame{}, protocol.Encryption1RTT, protocol.ConnectionID{}, now)
+	require.NoError(t, err)
+	require.Equal(t, []protocol.PathID{1}, c.receivedPacketHandler.AckDuePaths(now))
+}
+
 // With IETF Multipath QUIC, the PATH_RESPONSE is sent on the path that the PATH_CHALLENGE was received on.
 func TestMultipathPathResponse(t *testing.T) {
 	for _, pers := range []protocol.Perspective{protocol.PerspectiveClient, protocol.PerspectiveServer} {
