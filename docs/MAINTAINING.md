@@ -147,7 +147,7 @@ such as `c.maxPTO` instead of `c.rttStats.PTO`, additional arguments, or `pathCh
 | | `c.destroyOnError(c.handlePreferredAddrTimers(now))`, or leave the loop | after `RemoveRetiredConnIDs`, before the path changes are applied |
 | | `pm.ApplyPathChanges(c.connIDManager.HasConnIDForPath)` | the argument delays the switch until a connection ID is available for the path |
 | | `newSendingCloseError(err)` | argument of `setCloseError`, if `triggerSending` fails |
-| `ConnectionState` | `c.extendConnectionState()` | after the fields of quic-go. `SupportsQUICBitGreasing.Remote` is set with the other `Remote` fields |
+| `ConnectionState` | `c.extendConnectionState()` | before `RequireStreamCreditRelease`. `SupportsQUICBitGreasing.Remote` is set with the other `Remote` fields |
 | `ConnectionStats` | `rttStats, congestionWindow := c.primaryPathStats()` | first statement. The composite literal uses these variables |
 | `maybeResetTimer` | `deadline = c.pathValidationDeadline(deadline)` | after the ACK and loss detection timers, before the check for a blocked connection |
 | `switchToNewPath` | `c.primaryPath.Store(...)`, `c.observedAddrPathSwitched(...)` | after `c.mtuDiscoverer.Reset` |
@@ -206,16 +206,17 @@ connection ID can't be parsed (`countBytes`), and when a packet that would open 
 since `handledOnPath` and `probeClientPath` answer the PATH_CHALLENGE frames. Apply changes that quic-go makes to it there.
 
 Hooks that replace quic-go code contain the replaced calls. If quic-go changes that code, change the hook as well:
-`setHandshakeComplete`, `receivedDatagram`, `probeClientPath`, `switchToClientPath`, `replaceWithClosed` and
-`writePathProbe`.
+`primaryPathStats`, `setHandshakeComplete`, `receivedDatagram`, `parseLongHeaderPacket`, `probeClientPath`,
+`switchToClientPath`, `replaceWithClosed` and `writePathProbe`.
 
-Four changes in `connection.go` still add more than 3 lines in one place:
+Five changes in `connection.go` still add more than 3 lines in one place:
 
 | Function | Reason |
 |---|---|
 | `handleShortHeaderPacket` (`receivePath`, `unpackShortHeader`) | Two hooks that follow each other. They can't be merged: `receivePath` drops packets without an error, while an error of `unpackShortHeader` goes to quic-go's error handling, which also checks for a stateless reset |
 | `handleFrames` (`handleUnknownFrame`) | The result changes three local variables (`isAckEliciting`, `isNonProbing`, `data`) and continues the loop, which only the function itself can do |
 | `handleAckFrame` (`checkAckedPath`) | The hook has 3 lines. The fourth is the signature above it, which also takes the frame type |
+| `checkVersionInformation` (signature) | Not a hook. The parameter is a pointer, and the comment above it explains why the function accepts a missing parameter |
 | `ConnectionStats` (RTT statistics) | One changed line for each of the 4 RTT values, which come from the primary path |
 
 Apart from the hooks and two links in comments, the constructors only differ from quic-go in the `preferredAddr`
@@ -230,10 +231,10 @@ Without IETF Multipath QUIC, sent packets are registered by quic-go's code, usin
 `firstAckElicitingPacketAfterIdleSentTime` is set: quic-go considers STREAM frames only for packets that are not
 coalesced. The same applies to `sendConnectionClose` and `packPathConnectionClose`.
 
-Removing a call from the table of hooks fails a test of the root package, with these exceptions: `releaseMultipath`,
-`primaryPath.CompareAndSwap` and `HasConnIDForPath` in `run`, `observedAddrPathSwitched` in `switchToNewPath`, and
-`maybeStartAutoPaths` in `handleHandshakeComplete`. Check these by hand after a conflict. For a new hook, add a test
-that fails without it.
+Removing a call from the table of hooks fails a test of the root package, with two exceptions. Without
+`primaryPath.CompareAndSwap` in `run`, the tests only fail with `-race`. No test fails without `maybeStartAutoPaths` in
+`handleHandshakeComplete`: it only opens paths once the handshake is confirmed, and `handleHandshakeConfirmed` calls it
+again. For a new hook, add a test that fails without it.
 
 ### internal/ackhandler
 
