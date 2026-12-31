@@ -174,16 +174,6 @@ func (s *Stream) readTrailer(hf *headersFrame) error {
 	return nil
 }
 
-// closeOnQPACKConnectionError closes the connection if err is a QPACK error that RFC 9204 requires
-// to be treated as a connection error. It reports whether the connection was closed.
-func (s *Stream) closeOnQPACKConnectionError(err error) bool {
-	qpackErr, ok := errors.AsType[*qpackConnectionError](err)
-	if ok {
-		s.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeQPACKDecompressionFailed), qpackErr.Error())
-	}
-	return ok
-}
-
 // nextHeadersFrame parses the frame that starts a request or response, which must be a HEADERS frame.
 // On error, it resets the stream with errCode or closes the connection.
 func (s *Stream) nextHeadersFrame(errCode ErrCode) (*headersFrame, error) {

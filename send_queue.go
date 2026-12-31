@@ -62,13 +62,6 @@ func (h *sendQueue) Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) 
 	h.enqueue(queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn})
 }
 
-// SendOnConn sends out a packet using conn. It's guaranteed to not block.
-// Callers need to make sure that there's actually space in the send queue by calling WouldBlock.
-// Otherwise SendOnConn will panic.
-func (h *sendQueue) SendOnConn(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN, conn sendConn) {
-	h.enqueue(queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn, conn: conn})
-}
-
 func (h *sendQueue) enqueue(e queueEntry) {
 	select {
 	case h.queue <- e:

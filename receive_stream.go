@@ -587,15 +587,6 @@ func (s *ReceiveStream) dropObsoleteControlFrames() {
 	}
 }
 
-// hasLostControlFrame says if a lost STOP_SENDING or MAX_STREAM_DATA frame is queued again.
-func (s *ReceiveStream) hasLostControlFrame() bool {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-
-	s.dropObsoleteControlFrames()
-	return (s.queuedStopSending && s.stopSendingLost) || (s.queuedMaxStreamData && s.maxStreamDataLost)
-}
-
 func (s *ReceiveStream) getControlFrame(maxLen protocol.ByteCount, now monotime.Time, v protocol.Version) (_ ackhandler.Frame, ok, hasMore bool) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()

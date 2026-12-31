@@ -22,10 +22,6 @@ type Settingser interface {
 
 var errTooMuchData = errors.New("peer sent too much data")
 
-// errTooLittleData is returned when the stream ends before the length given by the Content-Length header field
-// (section 4.1.2 of RFC 9114). It is io.ErrUnexpectedEOF, the error returned by net/http in this case.
-var errTooLittleData = io.ErrUnexpectedEOF
-
 // The body is used in the requestBody (for a http.Request) and the responseBody (for a http.Response).
 type body struct {
 	str     *Stream

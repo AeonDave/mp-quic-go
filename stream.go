@@ -224,10 +224,6 @@ func (s *Stream) popStreamFrame(maxBytes protocol.ByteCount, v protocol.Version)
 	return s.sendStr.popStreamFrame(maxBytes, v)
 }
 
-func (s *Stream) hasLostControlFrame() bool {
-	return s.sendStr.hasLostControlFrame() || s.receiveStr.hasLostControlFrame()
-}
-
 func (s *Stream) getControlFrame(maxLen protocol.ByteCount, now monotime.Time, v protocol.Version) (_ ackhandler.Frame, ok, hasMore bool) {
 	f, ok, sendHasMore := s.sendStr.getControlFrame(maxLen, now, v)
 	if ok {

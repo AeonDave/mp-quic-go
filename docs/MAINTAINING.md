@@ -78,8 +78,9 @@ can go into a file of this module, leaving a one-line hook in the quic-go file.
 New code of this module never goes into a quic-go file, except as a one-line call. Declarations that this module adds
 next to the code of `x.go` belong in `x_fork.go` of the same package, and its tests of `x_test.go` in
 `x_fork_test.go`. A declaration stays in the quic-go file when moving it would delete more of quic-go's lines, as with
-a function that wraps a quic-go body. Where this document or [COMPLIANCE.md](COMPLIANCE.md) names `x.go`, look for the
-declaration in `x_fork.go` as well.
+a function that wraps a quic-go body. The additions to `interop/server/main.go` stay in that file as well, because
+`interop/Dockerfile` compiles it on its own. Where this document or [COMPLIANCE.md](COMPLIANCE.md) names `x.go`, look
+for the declaration in `x_fork.go` as well.
 
 `scripts/upstream-base` changes with each sync. The mechanical commit it names is only reachable through the merge
 commit of the sync, so don't squash or rebase a sync.

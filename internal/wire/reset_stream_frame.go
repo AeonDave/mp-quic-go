@@ -74,10 +74,6 @@ func (f *ResetStreamFrame) Append(b []byte, _ protocol.Version) ([]byte, error) 
 	return b, nil
 }
 
-func (f *ResetStreamFrame) isResetStreamAt() bool {
-	return f.IsResetStreamAt || f.ReliableSize > 0
-}
-
 // Length of a written frame
 func (f *ResetStreamFrame) Length(protocol.Version) protocol.ByteCount {
 	size := 1 // the frame type for both RESET_STREAM and RESET_STREAM_AT fits into 1 byte

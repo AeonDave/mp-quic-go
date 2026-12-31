@@ -16,12 +16,6 @@ func ParseShortHeader(data []byte, connIDLen int) (length int, _ protocol.Packet
 	return parseShortHeader(data, connIDLen, false)
 }
 
-// ParseShortHeaderWithGreasedQUICBit is like ParseShortHeader, but also accepts packets with the QUIC Bit set to 0.
-// It is used by endpoints that sent the grease_quic_bit transport parameter (RFC 9287).
-func ParseShortHeaderWithGreasedQUICBit(data []byte, connIDLen int) (length int, _ protocol.PacketNumber, _ protocol.PacketNumberLen, _ protocol.KeyPhaseBit, _ error) {
-	return parseShortHeader(data, connIDLen, true)
-}
-
 func parseShortHeader(data []byte, connIDLen int, allowGreasedQUICBit bool) (length int, _ protocol.PacketNumber, _ protocol.PacketNumberLen, _ protocol.KeyPhaseBit, _ error) {
 	if len(data) == 0 {
 		return 0, 0, 0, 0, io.EOF

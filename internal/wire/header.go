@@ -136,12 +136,6 @@ func ParsePacket(data []byte) (*Header, []byte, []byte, error) {
 	return parsePacket(data, false)
 }
 
-// ParsePacketWithGreasedQUICBit is like ParsePacket, but also accepts packets with the QUIC Bit set to 0.
-// It is used by endpoints that sent the grease_quic_bit transport parameter (RFC 9287).
-func ParsePacketWithGreasedQUICBit(data []byte) (*Header, []byte, []byte, error) {
-	return parsePacket(data, true)
-}
-
 func parsePacket(data []byte, allowGreasedQUICBit bool) (*Header, []byte, []byte, error) {
 	if len(data) == 0 || !IsLongHeaderPacket(data[0]) {
 		return nil, nil, nil, errors.New("not a long header packet")

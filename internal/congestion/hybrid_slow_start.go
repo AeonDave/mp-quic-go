@@ -22,9 +22,6 @@ const (
 	hybridStartDelayMaxThresholdUs = int64(16000)
 )
 
-// HybridSlowStart is exported for the OLIA congestion controller.
-type HybridSlowStart = hybridSlowStart
-
 // hybridSlowStart implements the TCP hybrid slow start algorithm
 type hybridSlowStart struct {
 	endPacketNumber      protocol.PacketNumber
