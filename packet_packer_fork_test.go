@@ -1457,6 +1457,37 @@ func TestPackMultipathProbePacket(t *testing.T) {
 	require.Equal(t, appendFrames(t, response), payload)
 }
 
+// Without IETF Multipath QUIC, the packet is packed for path 0.
+func TestPackMultipathProbePacketWithoutMultipath(t *testing.T) {
+	tp := newMultipathTestPacker(t)
+	packer := newPacketPacker(
+		protocol.ParseConnectionID([]byte{9, 9, 9, 9}),
+		func() protocol.ConnectionID { return multipathTestDestConnIDs[0] },
+		newCryptoStreamManager(protocol.PerspectiveServer),
+		tp.pnManager,
+		tp.sealingManager,
+		tp.framer,
+		tp.acks,
+		newDatagramQueue(func() {}, utils.DefaultLogger, nil),
+		protocol.PerspectiveServer,
+		nil,
+	)
+	connID := protocol.ParseConnectionID([]byte{0, 0, 0, 1})
+	response := &wire.PathResponseFrame{Data: [8]byte{4, 5, 6}}
+	p, buf, err := packer.PackMultipathProbePacket(0, connID, []ackhandler.Frame{{Frame: response}}, 1500, 0, monotime.Now(), protocol.Version1)
+	require.NoError(t, err)
+	require.True(t, p.IsPathProbePacket)
+	require.Zero(t, p.PathID)
+	require.Equal(t, protocol.PacketNumber(0x100), p.PacketNumber)
+	require.Equal(t, connID, p.DestConnID)
+	sentTo, err := wire.ParseConnectionID(buf.Data, 4)
+	require.NoError(t, err)
+	require.Equal(t, connID, sentTo)
+	pn, payload := openGoldenShortHeaderPacket(t, tp.sealer, buf.Data, 4, 0)
+	require.Equal(t, protocol.PacketNumber(0x100), pn)
+	require.Equal(t, appendFrames(t, response), payload)
+}
+
 // The PTO probe packets of every path ask for an immediate acknowledgment.
 func TestPackMultipathPTOProbePacketWithImmediateAck(t *testing.T) {
 	for pathID := range protocol.PathID(2) {

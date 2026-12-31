@@ -389,12 +389,18 @@ func (p *packetPacker) PackMultipathProbePacket(
 ) (shortHeaderPacket, *udp.PacketBuffer, error) {
 	p.selectPath(pathID)
 	defer p.selectPath(0)
-	// The connection ID is given, so this doesn't ask for the one that the path uses.
-	sealer, err := p.paths.sealingManager.Get1RTTSealer()
+	sealingManager := p.cryptoSetup
+	if p.paths != nil {
+		// The connection ID is given, so this doesn't ask for the one that the path uses.
+		sealingManager = p.paths.sealingManager
+	}
+	s, err := sealingManager.Get1RTTSealer()
 	if err != nil {
 		return shortHeaderPacket{}, nil, err
 	}
-	s := p.paths.bind(sealer, connID)
+	if p.paths != nil {
+		s = p.paths.bind(s, connID)
+	}
 	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	maxPayloadSize := maxPacketSize - wire.ShortHeaderLen(connID, pnLen) - protocol.ByteCount(s.Overhead())
 	var pl payload
