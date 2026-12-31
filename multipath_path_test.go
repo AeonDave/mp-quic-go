@@ -109,7 +109,7 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 		conn := newMockPathConn(mockCtrl, tc.remoteAddr, opts.capabilities)
 		c.conn = conn
 		tc.sendConn = conn
-		c.sentPacketHandler = ackhandler.NewSentPacketHandler(
+		c.sentPacketHandler = ackhandler.NewMultipathSentPacketHandler(
 			0,
 			c.config.initialPacketSize(),
 			c.rttStats,

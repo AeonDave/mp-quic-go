@@ -328,7 +328,7 @@ var newConnection = func(
 	)
 	s.preSetup(&w.pathReceiver)
 	s.rttStats.SetInitialRTT(rtt)
-	s.sentPacketHandler = ackhandler.NewSentPacketHandler(
+	s.sentPacketHandler = ackhandler.NewMultipathSentPacketHandler(
 		0,
 		s.config.initialPacketSize(),
 		s.rttStats,
@@ -473,7 +473,7 @@ var newClientConnection = func(
 			s.rttStats.SetInitialRTT(token.rtt)
 		}
 	}
-	s.sentPacketHandler = ackhandler.NewSentPacketHandler(
+	s.sentPacketHandler = ackhandler.NewMultipathSentPacketHandler(
 		initialPacketNumber,
 		s.config.initialPacketSize(),
 		s.rttStats,

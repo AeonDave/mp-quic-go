@@ -31,11 +31,11 @@ const (
 
 // newPersistentCongestionTestHandler returns the sent packet handler of a server whose handshake is confirmed.
 // If rttSample is set, an RTT sample of pcTestRTT is taken 1ms before the time returned.
-func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger qlogwriter.Recorder) (*sentPacketHandler, *packetTracker, monotime.Time) {
+func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger qlogwriter.Recorder) (*testSentPacketHandler, *packetTracker, monotime.Time) {
 	t.Helper()
 	rttStats := utils.NewRTTStats()
 	rttStats.SetMaxAckDelay(pcTestMaxAckDelay)
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		pcTestPacketSize,
 		rttStats,
@@ -47,7 +47,7 @@ func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger ql
 		protocol.PerspectiveServer,
 		qlogger,
 		utils.DefaultLogger,
-	).(*sentPacketHandler)
+	).(*testSentPacketHandler)
 	now := monotime.Now()
 	confirmHandshake(sph, now)
 	var packets packetTracker
@@ -56,14 +56,14 @@ func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger ql
 		now = now.Add(pcTestRTT)
 		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, now)
 		require.NoError(t, err)
-		require.Equal(t, now, sph.appData.firstRTTSampleTime)
+		require.Equal(t, now, pathFirstRTTSampleTime(sph, 0))
 		packets.Reset()
 		now = now.Add(time.Millisecond)
 	}
 	return sph, &packets, now
 }
 
-func sendPCTestPacket(sph *sentPacketHandler, packets *packetTracker, t monotime.Time) protocol.PacketNumber {
+func sendPCTestPacket(sph *testSentPacketHandler, packets *packetTracker, t monotime.Time) protocol.PacketNumber {
 	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
 	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, pcTestPacketSize, false, false)
 	return pn
@@ -176,10 +176,10 @@ func TestSentPacketHandlerPersistentCongestion(t *testing.T) {
 			_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(acked...)}, protocol.Encryption1RTT, sendTime.Add(pcTestRTT))
 			require.NoError(t, err)
 			require.NotEmpty(t, packets.Lost)
-			requirePersistentCongestion(t, sph.appData.congestion, tc.established)
+			requirePersistentCongestion(t, pathCongestion(sph, 0), tc.established)
 			if tc.established {
 				// slow start begins again, up to the slow start threshold of the congestion event
-				require.True(t, inSlowStart(sph.appData.congestion))
+				require.True(t, inSlowStart(pathCongestion(sph, 0)))
 			}
 		})
 	}
@@ -209,7 +209,7 @@ func testSentPacketHandlerPersistentCongestionDuration(t *testing.T, span time.D
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, t3.Add(pcTestRTT))
 	require.NoError(t, err)
 	require.Len(t, packets.Lost, 2)
-	requirePersistentCongestion(t, sph.appData.congestion, established)
+	requirePersistentCongestion(t, pathCongestion(sph, 0), established)
 }
 
 // A packet sent between the two lost packets, acknowledged by an earlier ACK frame,
@@ -244,7 +244,7 @@ func testSentPacketHandlerPersistentCongestionAckedEarlier(t *testing.T, ackEarl
 	} else {
 		require.Equal(t, []protocol.PacketNumber{pn0, pn1, pn2, pn3}, packets.Lost)
 	}
-	requirePersistentCongestion(t, sph.appData.congestion, !ackEarlier)
+	requirePersistentCongestion(t, pathCongestion(sph, 0), !ackEarlier)
 }
 
 // Only packets sent after the first RTT sample are taken into account.
@@ -258,8 +258,8 @@ func TestSentPacketHandlerPersistentCongestionRTTSample(t *testing.T) {
 		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, start.Add(1300*time.Millisecond+pcTestRTT))
 		require.NoError(t, err)
 		require.Len(t, packets.Lost, 2)
-		require.False(t, sph.appData.firstRTTSampleTime.IsZero())
-		requirePersistentCongestion(t, sph.appData.congestion, false)
+		require.False(t, pathFirstRTTSampleTime(sph, 0).IsZero())
+		requirePersistentCongestion(t, pathCongestion(sph, 0), false)
 	})
 
 	t.Run("ACK without RTT sample", func(t *testing.T) {
@@ -269,8 +269,8 @@ func TestSentPacketHandlerPersistentCongestionRTTSample(t *testing.T) {
 		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, start)
 		require.NoError(t, err)
 		require.Equal(t, []protocol.PacketNumber{pn}, packets.Acked)
-		require.False(t, sph.rttStats.HasMeasurement())
-		require.Zero(t, sph.appData.firstRTTSampleTime)
+		require.False(t, pathRTTStats(sph, 0).HasMeasurement())
+		require.Zero(t, pathFirstRTTSampleTime(sph, 0))
 	})
 
 	t.Run("first packet sent before the RTT sample", func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestSentPacketHandlerPersistentCongestionRTTSample(t *testing.T) {
 		sampleTime := start.Add(10*time.Millisecond + pcTestRTT)
 		_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn1)}, protocol.Encryption1RTT, sampleTime)
 		require.NoError(t, err)
-		require.Equal(t, sampleTime, sph.appData.firstRTTSampleTime)
+		require.Equal(t, sampleTime, pathFirstRTTSampleTime(sph, 0))
 		require.Empty(t, packets.Lost)
 		// The packet sent at the time of the sample doesn't count either.
 		// Only the packets sent after it are taken into account.
@@ -294,7 +294,7 @@ func TestSentPacketHandlerPersistentCongestionRTTSample(t *testing.T) {
 		_, err = sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, lastLost.Add(100*time.Millisecond+pcTestRTT))
 		require.NoError(t, err)
 		require.Len(t, packets.Lost, 4)
-		requirePersistentCongestion(t, sph.appData.congestion, false)
+		requirePersistentCongestion(t, pathCongestion(sph, 0), false)
 	})
 }
 
@@ -304,12 +304,12 @@ func TestSentPacketHandlerPersistentCongestionProbedPackets(t *testing.T) {
 	sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
 	pn0 := sendPCTestPacket(sph, packets, start)
 	pn1 := sendPCTestPacket(sph, packets, start.Add(500*time.Millisecond))
-	require.Equal(t, 2, sph.appData.hist.NumOutstanding())
+	require.Equal(t, 2, pathHistory(sph, 0).NumOutstanding())
 
 	// the PTO expires, and the frames of the first packet are retransmitted
 	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
 	require.Equal(t, []protocol.PacketNumber{pn0}, packets.Lost)
-	require.Equal(t, 1, sph.appData.hist.NumOutstanding())
+	require.Equal(t, 1, pathHistory(sph, 0).NumOutstanding())
 	require.Equal(t, pcTestPacketSize, sph.BytesInFlight())
 
 	pn2 := sendPCTestPacket(sph, packets, start.Add(1100*time.Millisecond))
@@ -319,8 +319,8 @@ func TestSentPacketHandlerPersistentCongestionProbedPackets(t *testing.T) {
 	// the frames of the probed packet are not declared lost again
 	require.Equal(t, []protocol.PacketNumber{pn0, pn1, pn2}, packets.Lost)
 	require.Zero(t, sph.BytesInFlight())
-	require.Zero(t, sph.appData.hist.Len())
-	requirePersistentCongestion(t, sph.appData.congestion, true)
+	require.Zero(t, pathHistory(sph, 0).Len())
+	requirePersistentCongestion(t, pathCongestion(sph, 0), true)
 }
 
 // An acknowledged probed packet is an acknowledged packet: it prevents persistent congestion.
@@ -332,7 +332,7 @@ func TestSentPacketHandlerPersistentCongestionProbedPacketAcked(t *testing.T) {
 	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
 	require.Equal(t, []protocol.PacketNumber{pn0, pn1}, packets.Lost)
 	require.Zero(t, sph.BytesInFlight())
-	require.False(t, sph.appData.hist.HasOutstandingPackets())
+	require.False(t, pathHistory(sph, 0).HasOutstandingPackets())
 
 	pn2 := sendPCTestPacket(sph, packets, start.Add(1100*time.Millisecond))
 	pn3 := sendPCTestPacket(sph, packets, start.Add(1200*time.Millisecond))
@@ -341,8 +341,8 @@ func TestSentPacketHandlerPersistentCongestionProbedPacketAcked(t *testing.T) {
 	// the frames of the probed packet were already declared lost
 	require.Equal(t, []protocol.PacketNumber{pn3}, packets.Acked)
 	require.Equal(t, []protocol.PacketNumber{pn0, pn1, pn2}, packets.Lost)
-	require.Zero(t, sph.appData.hist.Len())
-	requirePersistentCongestion(t, sph.appData.congestion, false)
+	require.Zero(t, pathHistory(sph, 0).Len())
+	requirePersistentCongestion(t, pathCongestion(sph, 0), false)
 }
 
 // When persistent congestion is established, the congestion controller is told after the congestion event,
@@ -350,7 +350,7 @@ func TestSentPacketHandlerPersistentCongestionProbedPacketAcked(t *testing.T) {
 func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T) {
 	var eventRecorder events.Recorder
 	sph, packets, start := newPersistentCongestionTestHandler(t, true, &eventRecorder)
-	cwnd := sph.appData.congestion.GetCongestionWindow()
+	cwnd := pathCongestion(sph, 0).GetCongestionWindow()
 	for i := range 4 {
 		sendPCTestPacket(sph, packets, start.Add(time.Duration(i)*400*time.Millisecond))
 	}
@@ -358,8 +358,8 @@ func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T)
 
 	mockCtrl := gomock.NewController(t)
 	cong := mocks.NewMockSendAlgorithm(mockCtrl)
-	realCong := sph.appData.congestion
-	sph.appData.congestion = cong
+	realCong := pathCongestion(sph, 0)
+	setPathCongestion(sph, 0, cong)
 	var calls []string
 	cong.EXPECT().MaybeExitSlowStart().AnyTimes()
 	cong.EXPECT().GetCongestionWindow().Return(cwnd).AnyTimes()
@@ -400,7 +400,7 @@ func TestSentPacketHandlerPersistentCongestionCongestionController(t *testing.T)
 // Persistent congestion is established in the Initial and Handshake packet number spaces as well.
 func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 	rttStats := utils.NewRTTStats()
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		pcTestPacketSize,
 		rttStats,
@@ -412,7 +412,7 @@ func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 		protocol.PerspectiveServer,
 		nil,
 		utils.DefaultLogger,
-	).(*sentPacketHandler)
+	).(*testSentPacketHandler)
 	var packets packetTracker
 	sendHandshakePacket := func(t monotime.Time) protocol.PacketNumber {
 		pn := sph.PopPacketNumber(protocol.PacketNumberSpaceHandshake)
@@ -435,14 +435,14 @@ func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 	_, err = sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionHandshake, start.Add(1300*time.Millisecond+pcTestRTT))
 	require.NoError(t, err)
 	require.Len(t, packets.Lost, 2)
-	requirePersistentCongestion(t, sph.appData.congestion, true)
+	requirePersistentCongestion(t, pathCongestion(sph, 0), true)
 }
 
 // After a migration, the RTT estimate starts again, and so does the RTT sample requirement.
 func TestSentPacketHandlerPersistentCongestionMigration(t *testing.T) {
 	sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
 	sph.MigratedPath(start, pcTestPacketSize, false)
-	require.Zero(t, sph.appData.firstRTTSampleTime)
+	require.Zero(t, pathFirstRTTSampleTime(sph, 0))
 
 	sendPCTestPacket(sph, packets, start)
 	sendPCTestPacket(sph, packets, start.Add(1200*time.Millisecond))
@@ -450,14 +450,14 @@ func TestSentPacketHandlerPersistentCongestionMigration(t *testing.T) {
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.Encryption1RTT, start.Add(1300*time.Millisecond+pcTestRTT))
 	require.NoError(t, err)
 	require.Len(t, packets.Lost, 2)
-	requirePersistentCongestion(t, sph.appData.congestion, false)
+	requirePersistentCongestion(t, pathCongestion(sph, 0), false)
 }
 
 // With IETF Multipath QUIC, persistent congestion is established per path,
 // using the RTT sample and the congestion controller of the path.
 func TestSentPacketHandlerMultipathPersistentCongestion(t *testing.T) {
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
-	sph.rttStats.SetMaxAckDelay(pcTestMaxAckDelay)
+	pathRTTStats(sph, 0).SetMaxAckDelay(pcTestMaxAckDelay)
 	start := monotime.Now()
 	confirmHandshake(sph, start)
 	sph.AddPath(1, true)
@@ -471,10 +471,10 @@ func TestSentPacketHandlerMultipathPersistentCongestion(t *testing.T) {
 		require.NoError(t, err)
 	}
 	start = start.Add(pcTestRTT)
-	require.Equal(t, start, sph.appData.firstRTTSampleTime)
-	require.Equal(t, start, sph.paths[1].firstRTTSampleTime)
-	require.Zero(t, sph.paths[2].firstRTTSampleTime)
-	cwnd := sph.appData.congestion.GetCongestionWindow()
+	require.Equal(t, start, pathFirstRTTSampleTime(sph, 0))
+	require.Equal(t, start, pathFirstRTTSampleTime(sph, 1))
+	require.Zero(t, pathFirstRTTSampleTime(sph, 2))
+	cwnd := pathCongestion(sph, 0).GetCongestionWindow()
 
 	// packets are lost on all paths during the same period
 	last := make(map[protocol.PathID]protocol.PacketNumber)
@@ -489,33 +489,33 @@ func TestSentPacketHandlerMultipathPersistentCongestion(t *testing.T) {
 	_, err := sph.ReceivedAck(pathAck(1, last[1]), protocol.Encryption1RTT, ackTime)
 	require.NoError(t, err)
 	require.Len(t, tracker.Lost(1), 2)
-	requirePersistentCongestion(t, sph.paths[1].congestion, true)
-	require.Equal(t, cwnd, sph.appData.congestion.GetCongestionWindow())
-	require.Equal(t, cwnd, sph.paths[2].congestion.GetCongestionWindow())
+	requirePersistentCongestion(t, pathCongestion(sph, 1), true)
+	require.Equal(t, cwnd, pathCongestion(sph, 0).GetCongestionWindow())
+	require.Equal(t, cwnd, pathCongestion(sph, 2).GetCongestionWindow())
 
 	// Path 2 doesn't, since it has no RTT sample.
 	// The RTT sample of the other paths doesn't count.
 	_, err = sph.ReceivedAck(pathAck(2, last[2]), protocol.Encryption1RTT, ackTime)
 	require.NoError(t, err)
 	require.Len(t, tracker.Lost(2), 2)
-	requirePersistentCongestion(t, sph.paths[2].congestion, false)
-	require.Equal(t, cwnd, sph.appData.congestion.GetCongestionWindow())
+	requirePersistentCongestion(t, pathCongestion(sph, 2), false)
+	require.Equal(t, cwnd, pathCongestion(sph, 0).GetCongestionWindow())
 
 	// path 0 establishes persistent congestion as well
 	_, err = sph.ReceivedAck(pathAck(0, last[0]), protocol.Encryption1RTT, ackTime)
 	require.NoError(t, err)
 	require.Len(t, tracker.Lost(0), 2)
-	requirePersistentCongestion(t, sph.appData.congestion, true)
+	requirePersistentCongestion(t, pathCongestion(sph, 0), true)
 
 	// when the peer address of a path changes, the RTT sample requirement applies again
 	sph.MigratedPathForPath(1, ackTime, pcTestPacketSize)
-	require.Zero(t, sph.paths[1].firstRTTSampleTime)
-	require.Equal(t, start, sph.appData.firstRTTSampleTime)
+	require.Zero(t, pathFirstRTTSampleTime(sph, 1))
+	require.Equal(t, start, pathFirstRTTSampleTime(sph, 0))
 }
 
 // The RTT estimate derived from a Retry is not an RTT sample.
 func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		pcTestPacketSize,
 		utils.NewRTTStats(),
@@ -527,14 +527,14 @@ func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
 		protocol.PerspectiveClient,
 		nil,
 		utils.DefaultLogger,
-	).(*sentPacketHandler)
+	).(*testSentPacketHandler)
 	var packets packetTracker
 	start := monotime.Now()
 	pn := sph.PopPacketNumber(protocol.PacketNumberSpaceInitial)
 	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
 	sph.ResetForRetry(start.Add(pcTestRTT))
-	require.True(t, sph.rttStats.HasMeasurement())
-	require.Zero(t, sph.appData.firstRTTSampleTime)
+	require.True(t, pathRTTStats(sph, 0).HasMeasurement())
+	require.Zero(t, pathFirstRTTSampleTime(sph, 0))
 
 	// the first acknowledgment provides the first RTT sample
 	now := start.Add(pcTestRTT)
@@ -542,5 +542,72 @@ func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
 	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, now.Add(pcTestRTT))
 	require.NoError(t, err)
-	require.Equal(t, now.Add(pcTestRTT), sph.appData.firstRTTSampleTime)
+	require.Equal(t, now.Add(pcTestRTT), pathFirstRTTSampleTime(sph, 0))
+}
+
+// newHandshakePersistentCongestionTestHandler creates the handler of a server that didn't confirm the handshake yet.
+// It took an RTT sample at the returned time.
+func newHandshakePersistentCongestionTestHandler(t *testing.T) (_ *testSentPacketHandler, send func(protocol.EncryptionLevel, monotime.Time) protocol.PacketNumber, _ monotime.Time) {
+	sph := NewMultipathSentPacketHandler(0, pcTestPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger).(*testSentPacketHandler)
+	disableSkipping(sph, 0)
+	send = func(encLevel protocol.EncryptionLevel, t monotime.Time) protocol.PacketNumber {
+		pn := sph.PopPacketNumber(encLevel.PacketNumberSpace())
+		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, encLevel, protocol.ECNNon, pcTestPacketSize, false, false)
+		return pn
+	}
+	start := monotime.Now()
+	pn := send(protocol.EncryptionInitial, start)
+	start = start.Add(pcTestRTT)
+	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, start)
+	require.NoError(t, err)
+	sph.DropPackets(protocol.EncryptionInitial, start)
+	return sph, send, start.Add(time.Millisecond)
+}
+
+// An ACK for a packet that was already declared lost doesn't prevent persistent congestion.
+// The Handshake packet is sent between two 1-RTT packets, and uses a packet number between theirs.
+func TestSentPacketHandlerPersistentCongestionLateACK(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late: %t", late), func(t *testing.T) {
+			sph, send, start := newHandshakePersistentCongestionTestHandler(t)
+			send(protocol.Encryption1RTT, start)
+			hs1 := send(protocol.EncryptionHandshake, start.Add(100*time.Millisecond))
+			send(protocol.Encryption1RTT, start.Add(1200*time.Millisecond))
+			hs2 := send(protocol.EncryptionHandshake, start.Add(1210*time.Millisecond))
+			last := send(protocol.Encryption1RTT, start.Add(1400*time.Millisecond))
+
+			ackTime := start.Add(1400*time.Millisecond + pcTestRTT)
+			receiveAck := func(encLevel protocol.EncryptionLevel, pns ...protocol.PacketNumber) {
+				_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pns...)}, encLevel, ackTime)
+				require.NoError(t, err)
+			}
+			if late {
+				receiveAck(protocol.EncryptionHandshake, hs2) // the first Handshake packet is lost
+				require.Zero(t, sph.path0.handshakePackets.numOutstanding)
+			}
+			receiveAck(protocol.EncryptionHandshake, hs1, hs2)
+			receiveAck(protocol.Encryption1RTT, last)
+			require.Zero(t, sph.BytesInFlight())
+			requirePersistentCongestion(t, pathCongestion(sph, 0), late)
+		})
+	}
+}
+
+// Path 0 can be abandoned before the handshake is confirmed.
+// The Handshake packets whose frames were retransmitted in PTO probe packets still count.
+func TestSentPacketHandlerPersistentCongestionAbandonedPath0(t *testing.T) {
+	sph, send, start := newHandshakePersistentCongestionTestHandler(t)
+	sph.EnableMultipath(nil)
+	sph.AddPath(1, true)
+	send(protocol.EncryptionHandshake, start)
+	send(protocol.EncryptionHandshake, start.Add(1200*time.Millisecond))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceHandshake))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceHandshake))
+	sph.AbandonPath(0, start.Add(1250*time.Millisecond))
+
+	pn := send(protocol.EncryptionHandshake, start.Add(1400*time.Millisecond))
+	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionHandshake, start.Add(1400*time.Millisecond+pcTestRTT))
+	require.NoError(t, err)
+	// Persistent congestion reduces the window to 2 packets. Without another loss, slow start continues from there.
+	require.Equal(t, 3*pcTestPacketSize, pathCongestion(sph, 0).GetCongestionWindow())
 }
