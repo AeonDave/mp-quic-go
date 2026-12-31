@@ -16,6 +16,7 @@ package ackdiff
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -53,6 +54,10 @@ func packetName(id protocol.PathID, pn protocol.PacketNumber) string {
 // rec records what one handler reports.
 type rec struct {
 	ev, ql, obs []string
+	// The congestion controllers created by the factory, and the state they took over.
+	cc []string
+	// The controllers that are coupled with each other, by path.
+	registered map[protocol.PathID]*coupledController
 	// The ack-eliciting packets that were neither acknowledged nor declared lost, by their frame handlers.
 	// Path probe and path MTU probe packets are not tracked.
 	outstanding map[string]key
@@ -69,6 +74,39 @@ func (h hdl) OnLost(wire.Frame)  { h.report("lost ") }
 func (h hdl) report(what string) {
 	h.r.ev = append(h.r.ev, what+h.s)
 	delete(h.r.outstanding, h.s)
+}
+
+// A coupledController is a congestion controller created by a factory, like the ones used for OLIA.
+type coupledController struct {
+	congestion.SendAlgorithm
+	r  *rec
+	id protocol.PathID
+}
+
+// Unregister can be called more than once, and after another controller was created for the path.
+func (c *coupledController) Unregister() {
+	if c.r.registered[c.id] == c {
+		delete(c.r.registered, c.id)
+	}
+}
+
+// An importingController can also replace the controller that path 0 used during the handshake.
+type importingController struct{ *coupledController }
+
+func (c importingController) TakeOverState(s congestion.State) {
+	c.r.cc = append(c.r.cc, fmt.Sprintf("path %d takes over %+v", c.id, s))
+}
+
+func controllerFactory(r *rec, importState bool) func(protocol.PathID, *utils.RTTStats, protocol.ByteCount) congestion.SendAlgorithm {
+	return func(id protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
+		r.cc = append(r.cc, fmt.Sprintf("path %d created with size %d", id, size))
+		c := &coupledController{congestion.NewRenoSender(rttStats, size, false, nil), r, id}
+		r.registered[id] = c
+		if importState {
+			return importingController{c}
+		}
+		return c
+	}
 }
 
 type qrec struct {
@@ -124,15 +162,15 @@ type generator struct {
 type stats struct {
 	runs, fails, minWindow, skips, skippedAcked, abandoned, retries, ecnCapable int
 
-	zeroRTTAccepted, zeroRTTRejected int
+	zeroRTTAccepted, zeroRTTRejected, factories int
 }
 
 func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handshake bool, st *stats) {
 	r := rand.New(rand.NewPCG(seed, 42))
 	skipRand := rand.New(rand.NewPCG(seed, 43))
 	extra := rand.New(rand.NewPCG(seed, 44))
-	a := rec{outstanding: map[string]key{}}
-	b := rec{outstanding: map[string]key{}}
+	a := rec{outstanding: map[string]key{}, registered: map[protocol.PathID]*coupledController{}}
+	b := rec{outstanding: map[string]key{}, registered: map[protocol.PathID]*coupledController{}}
 	enabled := false
 	sa, sb := &utils.ConnectionStats{}, &utils.ConnectionStats{}
 	ra, rb := utils.NewRTTStats(), utils.NewRTTStats()
@@ -195,6 +233,9 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		a.ev, b.ev = a.ev[:0], b.ev[:0]
 		require.Equal(t, a.obs, b.obs, op)
 		a.obs, b.obs = a.obs[:0], b.obs[:0]
+		require.Equal(t, a.cc, b.cc, op)
+		a.cc, b.cc = a.cc[:0], b.cc[:0]
+		require.Equal(t, slices.Sorted(maps.Keys(a.registered)), slices.Sorted(maps.Keys(b.registered)), "registered congestion controllers "+op)
 		if enabled {
 			slices.Sort(a.ql)
 			slices.Sort(b.ql)
@@ -469,6 +510,13 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			return
 		}
 		enabled = true
+		// The connection sets a factory right before it enables multipath, if OLIA is used.
+		if extra.IntN(2) == 0 {
+			importState := extra.IntN(4) > 0
+			o.SetCongestionControlFactory(controllerFactory(&a, importState))
+			n.SetCongestionControlFactory(controllerFactory(&b, importState))
+			st.factories++
+		}
 		o.EnableMultipath(func(id protocol.PathID, pn protocol.PacketNumber) { a.ev = append(a.ev, fmt.Sprint("belowp ", id, pn)) })
 		n.EnableMultipath(func(id protocol.PathID, pn protocol.PacketNumber) { b.ev = append(b.ev, fmt.Sprint("belowp ", id, pn)) })
 		for id := protocol.PathID(1); id < 4; id++ {
@@ -668,11 +716,14 @@ func TestDiff(t *testing.T) {
 						}
 					}
 					t.Logf("limit=%q spurious=%q: %d of %d runs equal; path steps at the minimum window %d, with ECN marking %d; "+
-						"skipped packet numbers %d, ACKs of them %d; abandoned paths %d, retries %d; 0-RTT accepted %d, rejected %d",
+						"skipped packet numbers %d, ACKs of them %d; abandoned paths %d, retries %d; 0-RTT accepted %d, rejected %d; congestion controller factories %d",
 						os.Getenv("LIMIT"), os.Getenv("SPURIOUS"), st.runs-st.fails, st.runs,
 						st.minWindow, st.ecnCapable, st.skips, st.skippedAcked, st.abandoned, st.retries,
-						st.zeroRTTAccepted, st.zeroRTTRejected)
+						st.zeroRTTAccepted, st.zeroRTTRejected, st.factories)
 					require.NotZero(t, st.skips, "packet number skipping was not exercised")
+					if mp {
+						require.NotZero(t, st.factories, "the congestion controller factory was not exercised")
+					}
 					if hs && pers == protocol.PerspectiveClient {
 						require.NotZero(t, st.zeroRTTAccepted, "accepted 0-RTT was not exercised")
 						require.NotZero(t, st.zeroRTTRejected, "rejected 0-RTT was not exercised")
