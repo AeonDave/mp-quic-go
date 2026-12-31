@@ -2441,3 +2441,79 @@ func TestSentPacketHandlerPathProbeLimit(t *testing.T) {
 		require.False(t, sph.CanSendPathProbe(1))
 	})
 }
+
+type stateImportingCongestionController struct{ congestion.SendAlgorithm }
+
+func (*stateImportingCongestionController) TakeOverState(congestion.State) {}
+
+// ECT(1) is only used on paths whose congestion controller responds to ECN like Prague.
+func TestSentPacketHandlerMultipathPragueECN(t *testing.T) {
+	t.Run("Prague on all paths", func(t *testing.T) {
+		testSentPacketHandlerMultipathPragueECN(t, false, protocol.ECT1)
+	})
+	t.Run("congestion control factory", func(t *testing.T) {
+		testSentPacketHandlerMultipathPragueECN(t, true, protocol.ECT0)
+	})
+}
+
+func testSentPacketHandlerMultipathPragueECN(t *testing.T, useFactory bool, expected protocol.ECN) {
+	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, true, congestion.AlgorithmPrague, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
+	if useFactory {
+		sph.SetCongestionControlFactory(func(_ protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
+			return &stateImportingCongestionController{SendAlgorithm: congestion.NewRenoSender(rttStats, size, false, nil)}
+		})
+	}
+	sph.EnableMultipath(nil)
+	now := monotime.Now()
+	sph.DropPackets(protocol.EncryptionInitial, now)
+	sph.DropPackets(protocol.EncryptionHandshake, now)
+	sph.AddPath(1, true)
+	for _, pathID := range []protocol.PathID{0, 1} {
+		require.Equal(t, expected, sph.ECNModeForPath(pathID))
+	}
+	// the marking doesn't change when a path migrates
+	sph.MigratedPathForPath(1, now, 1200)
+	drainTime := now.Add(3 * sph.GetPathRTTStats(1).PTO(true))
+	require.Equal(t, protocol.ECNNon, sph.ECNModeForPath(1))
+	pn := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+	sph.SentPacketForPath(drainTime, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, 1)
+	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn), PathID: 1, HasPathID: true}, protocol.Encryption1RTT, drainTime.Add(time.Millisecond))
+	require.NoError(t, err)
+	require.Equal(t, expected, sph.ECNModeForPath(1))
+}
+
+// ACK-only packets aren't outstanding, but the loss detection timer is set for them on every path.
+func TestSentPacketHandlerMultipathLossTimeWithoutOutstandingPackets(t *testing.T) {
+	for _, pathID := range []protocol.PathID{0, 1} {
+		t.Run(fmt.Sprintf("path %d", pathID), func(t *testing.T) {
+			var eventRecorder events.Recorder
+			sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger)
+			sph.EnableMultipath(nil)
+			now := monotime.Now()
+			sph.DropPackets(protocol.EncryptionInitial, now)
+			sph.DropPackets(protocol.EncryptionHandshake, now)
+			sph.AddPath(1, true)
+
+			ackOnly := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			sph.SentPacketForPath(now, ackOnly, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
+			pn := sph.PopPacketNumberForPath(pathID, protocol.PacketNumberSpaceAppData)
+			sph.SentPacketForPath(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, pathID)
+			ackTime := now.Add(100 * time.Millisecond)
+			_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn), PathID: pathID, HasPathID: true}, protocol.Encryption1RTT, ackTime)
+			require.NoError(t, err)
+
+			lossTime := now.Add(100 * time.Millisecond * 9 / 8)
+			require.Equal(t, lossTime, sph.GetLossDetectionTimeout())
+			eventRecorder.Clear()
+			require.NoError(t, sph.OnLossDetectionTimeout(lossTime))
+			require.Equal(t,
+				[]qlogwriter.Event{qlog.PacketLost{
+					Header:  qlog.PacketHeader{PacketType: qlog.PacketType1RTT, PacketNumber: ackOnly, PathID: pathID, HasPathID: true},
+					Trigger: qlog.PacketLossTimeThreshold,
+				}},
+				eventRecorder.Events(qlog.PacketLost{}),
+			)
+			require.Zero(t, sph.GetLossDetectionTimeout())
+		})
+	}
+}
