@@ -453,10 +453,11 @@ For a release, check that the commit in `scripts/upstream-commit` is the one tha
      still break the multipath code, so read the quic-go release notes and the diff of the core files
      (`connection.go`, `packet_packer.go`, `framer.go`, `send_queue.go`, `send_conn.go`,
      `internal/ackhandler`, `internal/wire`).
-   - If `packet_packer.go` changed, check that every function that packs a 1-RTT packet still requests the 1-RTT sealer
-     before it peeks the packet number, and before it asks for the connection ID and the ACK frame, and that long
-     header packets are built before that request. The adapters of the packer rely on this order (see
-     [Packer and unpacker](#packer-and-unpacker)). `TestPackMultipath*`, `TestPathPackerCursorDoesNotLeak` and
+   - If `packet_packer.go` changed, check that every function that packs a 1-RTT packet for a `...ForPath` method still
+     requests the 1-RTT sealer before it peeks the packet number, and before it asks for the connection ID and the ACK
+     frame, and that long header packets are built before that request. The adapters of the packer rely on this order
+     (see [Packer and unpacker](#packer-and-unpacker)). quic-go's `PackPathProbePacket` peeks the packet number first,
+     which is fine since it only packs packets for path 0. `TestPackMultipath*`, `TestPathPackerCursorDoesNotLeak` and
      `TestPackSinglePathGolden` fail if it changes for the existing functions. A new function needs a `...ForPath`
      method and a test.
    - Use the upstream version of fixes that were backported, and remove duplicate code that git merged twice.
