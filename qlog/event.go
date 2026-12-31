@@ -1074,10 +1074,6 @@ type CongestionStateUpdated struct {
 	Trigger string
 }
 
-// CongestionStateTriggerPersistentCongestion is the trigger of a CongestionStateUpdated event
-// logged when persistent congestion is established (section 7.6 of RFC 9002).
-const CongestionStateTriggerPersistentCongestion = "persistent_congestion"
-
 func (e CongestionStateUpdated) Name() string { return "quic:congestion_state_updated" }
 
 func (e CongestionStateUpdated) Encode(enc *jsontext.Encoder, _ time.Time) error {
