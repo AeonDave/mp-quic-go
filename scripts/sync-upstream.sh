@@ -135,11 +135,12 @@ main() {
 
 	git read-tree -m -u HEAD "$tree"
 	# Replace the merged entries of the conflicted files by their stages, so that "git commit" refuses to run
-	# until they are resolved.
+	# until they are resolved. This is plain git too: g would mark the files that were just written with CRLF line
+	# endings as modified, and "git merge --abort" would refuse to reset them.
 	{
 		awk '{ print "0 0000000000000000000000000000000000000000\t" $0 }' "$tmp/conflicts"
 		cat "$tmp/stages"
-	} | g update-index --index-info
+	} | git update-index --index-info
 
 	g rev-parse --short=12 "$theirs" >scripts/upstream-base
 	g rev-parse --short=12 "$new" >scripts/upstream-commit
