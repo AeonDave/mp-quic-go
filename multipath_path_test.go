@@ -1370,9 +1370,19 @@ func TestMultipathAddPath(t *testing.T) {
 
 // PTO probe packets are sent on the path whose PTO expired (section 5.7 of draft-ietf-quic-multipath-21).
 func TestMultipathPTOProbesOnExpiringPath(t *testing.T) {
+	t.Run("without ACK frequency", func(t *testing.T) { testMultipathPTOProbesOnExpiringPath(t, false) })
+	t.Run("peer supports ACK frequency", func(t *testing.T) { testMultipathPTOProbesOnExpiringPath(t, true) })
+}
+
+// The packets that probe a path ask for an immediate acknowledgment if the peer supports the ACK frequency extension.
+func testMultipathPTOProbesOnExpiringPath(t *testing.T, immediateAck bool) {
+	t.Setenv(enableAckFrequencyEnv, "true")
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveClient, 3, 3)
 		c := tc.conn.Conn
+		if immediateAck {
+			c.peerParams.Load().MinAckDelay = new(time.Millisecond)
+		}
 		require.NoError(t, c.peerConnIDs.Add(newTestPathNewConnectionIDFrame(1, 0)))
 		pathConn := newMockPathConn(tc.mockCtrl, tc.remoteAddr, udp.Capabilities{})
 		tc.openTestPath(t, tc.newTestPath(pathConn))
@@ -1387,7 +1397,7 @@ func TestMultipathPTOProbesOnExpiringPath(t *testing.T) {
 		require.Equal(t, ackhandler.SendAny, c.sentPacketHandler.SendModeForPath(0, monotime.Now()))
 
 		var probePaths []protocol.PathID
-		tc.packer.EXPECT().PackPTOProbePacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), protocol.Version1).DoAndReturn(
+		tc.packer.EXPECT().PackPTOProbePacketForPath(gomock.Any(), gomock.Any(), gomock.Any(), immediateAck, gomock.Any(), protocol.Version1).DoAndReturn(
 			func(pathID protocol.PathID, maxSize protocol.ByteCount, _, _ bool, _ monotime.Time, _ protocol.Version) (*coalescedPacket, error) {
 				probePaths = append(probePaths, pathID)
 				p := tc.packPacket(pathID, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, 100, false)
@@ -1402,6 +1412,19 @@ func TestMultipathPTOProbesOnExpiringPath(t *testing.T) {
 			require.Equal(t, sendConn(pathConn), p.conn)
 		}
 		require.Equal(t, ackhandler.SendAny, c.sentPacketHandler.SendModeForPath(1, monotime.Now()))
+
+		require.NoError(t, c.sendMultipathPing(c.mp.paths[1], monotime.Now()))
+		require.Len(t, tc.pathPackets, 1)
+		require.Equal(t, protocol.PathID(1), tc.pathPackets[0].pathID)
+		frames := []wire.Frame{&wire.PingFrame{}}
+		if immediateAck {
+			frames = append(frames, &wire.ImmediateAckFrame{})
+		}
+		var sent []wire.Frame
+		for _, f := range tc.pathPackets[0].frames {
+			sent = append(sent, f.Frame)
+		}
+		require.Equal(t, frames, sent)
 	})
 }
 

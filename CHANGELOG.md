@@ -3,7 +3,7 @@
 ## Unreleased
 
 This version is based on the master branch of quic-go at
-[20b2c26e](https://github.com/quic-go/quic-go/commit/20b2c26e) (2026-12-30), after
+[479ebeee](https://github.com/quic-go/quic-go/commit/479ebeee) (2026-12-31), after
 [v0.67.0](https://github.com/quic-go/quic-go/releases/tag/v0.67.0). The IETF Multipath QUIC implementation is by
 Relihan Myburgh ([qoke](https://github.com/qoke)).
 
@@ -75,10 +75,12 @@ Incompatible changes from quic-go:
 
 ### Changes from quic-go after v0.67.0
 
-Merged from the quic-go master branch up to 20b2c26e:
+Merged from the quic-go master branch up to 479ebeee:
 
 - ACK Frequency: quic-go added the code that sends ACK_FREQUENCY and IMMEDIATE_ACK frames, and applies the values of
-  received ones. With IETF Multipath QUIC, this applies to every path. As in quic-go, the extension is not enabled yet.
+  received ones. The extension is disabled by default. As in quic-go, setting the environment variable
+  `QUIC_GO_ENABLE_ACK_FREQUENCY` to `true` enables it. With IETF Multipath QUIC, it applies to every path
+  ([docs/MP_QUIC_README.md](docs/MP_QUIC_README.md#loss-recovery-and-congestion-control)).
 - The exponential backoff of the PTO is limited, on every path, and very large handshake and idle timeouts are clamped,
   so that they don't overflow.
 - Without an RTT sample, the PTO includes max_ack_delay. Anti-deadlock probes are also sent while 0-RTT packets are in

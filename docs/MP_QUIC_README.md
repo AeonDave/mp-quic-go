@@ -166,6 +166,12 @@ can be used are answered with a `CONNECTION_CLOSE` on that path.
   its RTT estimate, and reduces the congestion window of that path only (see [LOSS_RECOVERY.md](LOSS_RECOVERY.md)).
 - Path MTU discovery runs per path. The maximum DATAGRAM frame size is the minimum over all active paths.
 - Generic segmentation offload (GSO) is only used while a single path can be used.
+- The ACK frequency extension (draft-ietf-quic-ack-frequency) is enabled by setting the environment variable
+  `QUIC_GO_ENABLE_ACK_FREQUENCY` to `true`, as in quic-go. `ACK_FREQUENCY` frames don't name a path, so the values
+  apply to all paths of the peer, including paths opened later. An endpoint requests the smallest Ack-Eliciting
+  Threshold that the congestion controllers of its paths ask for. A path in slow start asks for an ACK for every
+  second packet. This includes a backup path that isn't used, so the number of ACKs is only reduced once every open path
+  left slow start. `IMMEDIATE_ACK` applies to the path that it is received on, and is sent when a path is probed.
 - A path is potentially failed if no acknowledgment arrived for a packet sent longer than
   `max(500ms, 4 x smoothed RTT)` ago. Data moves to the other paths. If all available paths potentially failed and a
   backup path works, the endpoint signals the failed paths as backup paths (section 3.3 of RFC 10069), and as

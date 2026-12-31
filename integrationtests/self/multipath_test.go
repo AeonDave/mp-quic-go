@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quic "github.com/AeonDave/mp-quic-go"
@@ -20,6 +23,7 @@ import (
 	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
 	"github.com/AeonDave/mp-quic-go/testutils/events"
+	"github.com/AeonDave/mp-quic-go/testutils/simnet"
 
 	"github.com/stretchr/testify/require"
 )
@@ -133,7 +137,7 @@ type multipathRecorder struct {
 	packets, dataPackets map[pathPacketKey]int
 	// the position of the last 1-RTT packet sent on a path
 	lastSent map[quic.PathID]int
-	// PATH_CHALLENGE, PATH_RESPONSE, PATH_ABANDON and PATH_STATUS frames
+	// PATH_CHALLENGE, PATH_RESPONSE, PATH_ABANDON, PATH_STATUS and ACK_FREQUENCY frames
 	pathFrames []recordedPathFrame
 	// number of frames of the multipath extension sent and received, including PATH_ACK frames
 	multipathFrames int
@@ -189,7 +193,8 @@ func (r *multipathRecorder) recordPacket(sent bool, hdr qlog.PacketHeader, frame
 		switch f.Frame.(type) {
 		case *qlog.StreamFrame:
 			r.dataPackets[key]++
-		case *qlog.PathChallengeFrame, *qlog.PathResponseFrame, *qlog.PathAbandonFrame, *qlog.PathStatusFrame:
+		case *qlog.PathChallengeFrame, *qlog.PathResponseFrame, *qlog.PathAbandonFrame, *qlog.PathStatusFrame,
+			*qlog.AckFrequencyFrame:
 			r.pathFrames = append(r.pathFrames, recordedPathFrame{seq: r.seq, sent: sent, pathID: hdr.PathID, frame: f})
 		}
 	}
@@ -496,6 +501,92 @@ func testMultipathTransferWithLoss(t *testing.T, path1IP net.IP, size int) {
 // on every path in each direction.
 func TestMultipathTransferWithLoss(t *testing.T) {
 	testMultipathTransferWithLoss(t, net.IPv4(127, 0, 0, 1), 4<<20)
+}
+
+// With the ACK frequency extension, the ACK_FREQUENCY frames apply to the packets of all paths.
+func TestMultipathAckFrequency(t *testing.T) {
+	t.Setenv("QUIC_GO_ENABLE_ACK_FREQUENCY", "false")
+	received, _ := measureMultipathBulkTransfer(t)
+	t.Setenv("QUIC_GO_ENABLE_ACK_FREQUENCY", "true")
+	receivedAckFreq, thresholds := measureMultipathBulkTransfer(t)
+	t.Logf("ACKs received: %d, with the ACK frequency extension: %d, thresholds: %v", received, receivedAckFreq, thresholds)
+
+	// the sender only receives ACKs
+	require.Less(t, 3*receivedAckFreq, 2*received)
+	require.NotEmpty(t, thresholds)
+	require.Greater(t, slices.Max(thresholds), uint64(1))
+}
+
+// measureMultipathBulkTransfer sends 10 MB over two paths of 50 Mbit/s each.
+// It returns the number of packets that the sender received, and the thresholds that it requested.
+func measureMultipathBulkTransfer(t *testing.T) (received uint64, thresholds []uint64) {
+	const size = 10 << 20
+	synctest.Test(t, func(t *testing.T) {
+		n := &simnet.Simnet{Router: &simnet.PerfectRouter{}}
+		defer n.Close()
+		newEndpoint := func(ip string, bandwidth int) net.PacketConn {
+			return n.NewEndpoint(
+				&net.UDPAddr{IP: net.ParseIP(ip), Port: 9001},
+				simnet.NodeBiDiLinkSettings{Latency: 20 * time.Millisecond, Uplink: simnet.LinkSettings{Bandwidth: bandwidth}},
+			)
+		}
+		serverConn := newEndpoint("1.0.0.1", 0)
+		defer serverConn.Close()
+		clientConn0 := newEndpoint("1.0.0.2", 50_000_000)
+		defer clientConn0.Close()
+		clientConn1 := newEndpoint("1.0.0.3", 50_000_000)
+		defer clientConn1.Close()
+
+		ln, err := quic.Listen(serverConn, getTLSConfig(), getQuicConfig(&quic.Config{MultipathControllerFactory: newMultipathControllerFactory()}))
+		require.NoError(t, err)
+		defer ln.Close()
+		tr0 := &quic.Transport{Conn: clientConn0}
+		defer tr0.Close()
+		tr1 := &quic.Transport{Conn: clientConn1}
+		defer tr1.Close()
+		recorder := newMultipathRecorder()
+		conn, err := tr0.Dial(context.Background(), ln.Addr(), getTLSClientConfig(), getQuicConfig(&quic.Config{
+			MultipathController: newMultipathController(),
+			Tracer:              recorder.tracer(),
+		}))
+		require.NoError(t, err)
+		defer conn.CloseWithError(0, "")
+		sconn, err := ln.Accept(context.Background())
+		require.NoError(t, err)
+		path, err := conn.AddPath(tr1)
+		require.NoError(t, err)
+		require.NoError(t, path.Probe(context.Background()))
+
+		errChan := make(chan error, 1)
+		go func() {
+			str, err := conn.OpenUniStream()
+			if err != nil {
+				errChan <- err
+				return
+			}
+			_, err = str.Write(make([]byte, size))
+			errChan <- errors.Join(err, str.Close())
+		}()
+		str, err := sconn.AcceptUniStream(context.Background())
+		require.NoError(t, err)
+		copied, err := io.Copy(io.Discard, str)
+		require.NoError(t, err)
+		require.EqualValues(t, size, copied)
+		require.NoError(t, <-errChan)
+
+		for _, id := range []quic.PathID{0, 1} {
+			require.Greater(t, recorder.packetCount(true, id, true), 1000)
+		}
+		received = conn.ConnectionStats().PacketsReceived
+		recorder.mx.Lock()
+		defer recorder.mx.Unlock()
+		for _, f := range recorder.pathFrames {
+			if af, ok := f.frame.Frame.(*qlog.AckFrequencyFrame); ok && f.sent {
+				thresholds = append(thresholds, af.AckElicitingThreshold)
+			}
+		}
+	})
+	return received, thresholds
 }
 
 // multipathInteropRecorders keeps the recorders of all connections of an endpoint.

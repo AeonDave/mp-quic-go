@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -28,6 +29,8 @@ import (
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
 	"github.com/AeonDave/mp-quic-go/quicvarint"
 )
+
+const enableAckFrequencyEnv = "QUIC_GO_ENABLE_ACK_FREQUENCY"
 
 type unpacker interface {
 	UnpackLongHeader(hdr *wire.Header, data []byte) (*unpackedPacket, error)
@@ -375,6 +378,9 @@ var newConnection = func(
 	} else {
 		params.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
+	if isAckFrequencyEnabledUsingEnv() {
+		params.MinAckDelay = new(ackhandler.MinAckDelay)
+	}
 	s.extendTransportParameters(params, srcConnID, destConnID, preferredAddr)
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveServer)
@@ -517,6 +523,9 @@ var newClientConnection = func(
 	} else {
 		params.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
+	if isAckFrequencyEnabledUsingEnv() {
+		params.MinAckDelay = new(ackhandler.MinAckDelay)
+	}
 	s.extendTransportParameters(params, srcConnID, destConnID, nil)
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveClient)
@@ -543,6 +552,11 @@ var newClientConnection = func(
 	return w
 }
 
+func isAckFrequencyEnabledUsingEnv() bool {
+	enabled, err := strconv.ParseBool(os.Getenv(enableAckFrequencyEnv))
+	return err == nil && enabled
+}
+
 // r is the pathReceiver for the Transport that the connection was dialed or accepted on.
 func (c *Conn) preSetup(r *pathReceiver) {
 	c.largestRcvdAppData = protocol.InvalidPacketNumber
@@ -551,7 +565,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.frameParser = *wire.NewFrameParser(
 		c.config.EnableDatagrams,
 		c.config.EnableStreamResetPartialDelivery,
-		false, // ACK_FREQUENCY is not supported yet
+		isAckFrequencyEnabledUsingEnv(),
 	)
 	c.allowExtensionFrames()
 	c.rttStats = utils.NewRTTStats()
@@ -2661,9 +2675,6 @@ func (c *Conn) checkVersionInformation(vi *wire.VersionInformation) error {
 	return nil
 }
 
-// the ACK frequency extension is not enabled yet
-const enableAckFrequency = false
-
 func (c *Conn) applyTransportParameters() {
 	params := c.peerParams.Load()
 	// Our local idle timeout will always be > 0.
@@ -2677,7 +2688,7 @@ func (c *Conn) applyTransportParameters() {
 	c.frameParser.SetAckDelayExponent(params.AckDelayExponent)
 	c.framer.UpdateSendWindow(params.InitialMaxData)
 	c.rttStats.SetMaxAckDelay(params.MaxAckDelay)
-	if enableAckFrequency && params.MinAckDelay != nil {
+	if isAckFrequencyEnabledUsingEnv() && params.MinAckDelay != nil {
 		c.sentPacketHandler.EnableAckFrequency()
 	}
 	c.connIDGenerator.SetMaxActiveConnIDs(params.ActiveConnectionIDLimit)
@@ -2969,7 +2980,8 @@ func (c *Conn) sendProbePacket(sendMode ackhandler.SendMode, now monotime.Time) 
 		encLevel = protocol.EncryptionHandshake
 	case ackhandler.SendPTOAppData:
 		encLevel = protocol.Encryption1RTT
-		immediateAck = c.requestsImmediateAck()
+		// the peer sends the min_ack_delay transport parameter if it supports the ACK frequency extension
+		immediateAck = isAckFrequencyEnabledUsingEnv() && c.peerParams.Load().MinAckDelay != nil
 	default:
 		return fmt.Errorf("connection BUG: unexpected send mode: %d", sendMode)
 	}

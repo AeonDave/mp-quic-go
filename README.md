@@ -36,7 +36,7 @@ import (
 ```
 
 This module is based on the master branch of quic-go at
-[20b2c26e](https://github.com/quic-go/quic-go/commit/20b2c26e) (2026-12-30), after v0.67.0.
+[479ebeee](https://github.com/quic-go/quic-go/commit/479ebeee) (2026-12-31), after v0.67.0.
 Its API is that of quic-go, extended with multipath configuration fields and types. To switch from quic-go, replace the import paths.
 
 Go 1.26 or later is required.

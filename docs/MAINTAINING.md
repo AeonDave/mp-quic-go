@@ -20,14 +20,15 @@ merged quic-go commit, with the module path rewritten, as the merge base. That c
 
 Each row of the table lists the parent of the sync's mechanical commit, which is the merge base of the next sync:
 
-| quic-go release | Merge base for the next sync            | Mechanical commit | Merge commit |
-|-----------------|-----------------------------------------|-------------------|--------------|
-| v0.63.0         | 29cb6ff5 (between v0.58.0 and v0.59.0)  | -                 | 8de27086     |
-| v0.64.1         | ed905167                                | bf71c28f          | f6acadbc     |
-| v0.65.0         | aa265c3f                                | 83a3d86f          | ea78ddb1     |
-| v0.66.0         | d08d8667                                | a9d0c403          | 837fe79e     |
-| v0.67.0         | a5535ff8                                | cd506cb6          | bb6aa3c3     |
-| master 20b2c26e | 20b2c26e                                | 38756a9a          | 9e5c12e1     |
+| quic-go release | Merge base for the next sync            | Mechanical commit |
+|-----------------|-----------------------------------------|-------------------|
+| v0.63.0         | 29cb6ff5 (between v0.58.0 and v0.59.0)  | -                 |
+| v0.64.1         | ed905167                                | bf71c28f          |
+| v0.65.0         | aa265c3f                                | 83a3d86f          |
+| v0.66.0         | d08d8667                                | a9d0c403          |
+| v0.67.0         | a5535ff8                                | cd506cb6          |
+| master 20b2c26e | 20b2c26e                                | 38756a9a          |
+| master 479ebeee | 479ebeee                                | 5371e20f          |
 
 v0.63.0 was merged in Relihan Myburgh's fork, and is in this repository as the single commit 8de27086. Add a row for
 every sync.
@@ -316,8 +317,8 @@ Other files:
   embedded handler is used, and only sees path 0.
 - `received_packet_tracker.go`: the only changes are those to `GetAckFrame` and `IgnoreBelow`, which fix ACK frames
   without ACK ranges (see [Changes for standards compliance](#changes-for-standards-compliance)).
-- ACK frequency (not enabled yet in quic-go, see `enableAckFrequency`): ACK_FREQUENCY frames don't name a path. The
-  `MultipathReceivedPacketHandler` applies them to the trackers of all paths, and new trackers start with the values of
+- ACK frequency (enabled by the environment variable `QUIC_GO_ENABLE_ACK_FREQUENCY`): ACK_FREQUENCY frames
+  don't name a path. The `MultipathReceivedPacketHandler` applies them to the trackers of all paths, and new trackers start with the values of
   path 0 (`newTracker`, which copies every field that quic-go's `HandleAckFrequencyFrame` sets).
   `HandleImmediateAckFrameForPath` takes the path ID that the frame was received on. `GetAckFrequencyFrame` requests
   the smallest `AckElicitingThreshold` of all paths.
@@ -554,11 +555,6 @@ and test names in it valid; a renamed function is easy to miss.
 Other files that name the module path (the CI workflows, the `go.mod` files of the integration tests, the Dockerfile
 of the interop tests, the fuzzing scripts) were changed by hand. A merge keeps those changes, but a module path that
 quic-go adds to such a file needs to be rewritten in the merge commit.
-
-The mechanical commits up to 38756a9a followed different rules: they also rewrote the links, and didn't name the
-imports of the root package. Both were corrected afterwards, so against 38756a9a these corrections count as changes to
-quic-go files. Expect the footprint to drop with the first sync done with the script: when the script was added, 91
-quic-go non-test files differed from 38756a9a, and 73 from 20b2c26e rewritten by the current rules. Until that sync, the script notes that the rules changed since 38756a9a.
 
 To backport a single quic-go commit between syncs:
 

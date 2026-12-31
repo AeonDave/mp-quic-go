@@ -279,7 +279,7 @@ func (c *Conn) sendMultipathPing(path *mpPath, now monotime.Time) error {
 // requestsImmediateAck says if the PTO probe packets contain an IMMEDIATE_ACK frame, as in sendProbePacket.
 // The peer sends the min_ack_delay transport parameter if it supports the ACK frequency extension.
 func (c *Conn) requestsImmediateAck() bool {
-	return enableAckFrequency && c.peerParams.Load().MinAckDelay != nil
+	return isAckFrequencyEnabledUsingEnv() && c.peerParams.Load().MinAckDelay != nil
 }
 
 func (c *Conn) sendMultipathPTOProbe(path *mpPath, now monotime.Time) error {
