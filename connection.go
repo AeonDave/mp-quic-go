@@ -2631,7 +2631,8 @@ func (c *Conn) checkTransportParameters(params *wire.TransportParameters) error 
 }
 
 // checkVersionInformation implements the downgrade prevention of RFC 9368, Section 4.
-// The crypto setup validated the transport parameter before, and closes the connection in the cases that are accepted here.
+// The crypto setup already validated the version_information transport parameter when it processed the ClientHello or
+// the EncryptedExtensions, and closes the connection in the cases that are accepted here.
 func (c *Conn) checkVersionInformation(vi *wire.VersionInformation) error {
 	if vi == nil {
 		// A client that reacted to a Version Negotiation packet must close the connection,

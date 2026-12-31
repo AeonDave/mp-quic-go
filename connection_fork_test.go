@@ -2574,7 +2574,13 @@ func (q *startedSendQueue) Run() error {
 }
 
 // When the run loop switches to a new path, it uses the connection ID that the path was probed with.
+// The switch is delayed as long as no connection ID is available for the path.
 func TestConnectionRunLoopPathSwitchConnectionID(t *testing.T) {
+	t.Run("connection ID available", func(t *testing.T) { testConnectionRunLoopPathSwitchConnectionID(t, true) })
+	t.Run("no connection ID available", func(t *testing.T) { testConnectionRunLoopPathSwitchConnectionID(t, false) })
+}
+
+func testConnectionRunLoopPathSwitchConnectionID(t *testing.T, hasConnID bool) {
 	sendQueue := &startedSendQueue{started: make(chan struct{})}
 	tc := newClientTestConnection(t, nil, nil, false, connectionOptHandshakeConfirmed(), connectionOptSender(sendQueue))
 	c := tc.conn.Conn
@@ -2586,7 +2592,18 @@ func TestConnectionRunLoopPathSwitchConnectionID(t *testing.T) {
 	tc.connRunner.EXPECT().AddResetToken(gomock.Any(), gomock.Any()).AnyTimes()
 	tc.connRunner.EXPECT().RemoveResetToken(gomock.Any()).AnyTimes()
 	tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
-	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(shortHeaderPacket{}, errNothingToPack).AnyTimes()
+	// The packer is called in every iteration of the run loop, after switching to a new path.
+	iterations := make(chan struct{})
+	stopped := make(chan struct{})
+	tc.packer.EXPECT().AppendPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(*udp.PacketBuffer, protocol.ByteCount, monotime.Time, protocol.Version) (shortHeaderPacket, error) {
+			select {
+			case iterations <- struct{}{}:
+			case <-stopped:
+			}
+			return shortHeaderPacket{}, errNothingToPack
+		},
+	).AnyTimes()
 	connID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
 	require.NoError(t, c.peerConnIDs.AddNewConnectionID(&wire.NewConnectionIDFrame{SequenceNumber: 1, ConnectionID: connID}))
 
@@ -2602,16 +2619,29 @@ func TestConnectionRunLoopPathSwitchConnectionID(t *testing.T) {
 	_, f, _, ok := pm.NextPathToProbe()
 	require.True(t, ok)
 	pm.HandlePathResponseFrame(&wire.PathResponseFrame{Data: f.Frame.(*wire.PathChallengeFrame).Data})
+	if !hasConnID {
+		c.connIDManager.RetireConnIDForPath(path.id)
+	}
 
 	errChan := make(chan error, 1)
 	go func() { errChan <- c.run() }()
 	<-sendQueue.started
 	require.NoError(t, path.Switch())
-	c.scheduleSending()
-	require.Eventually(t, func() bool { return c.LocalAddr().String() == tr.Conn.LocalAddr().String() }, 5*time.Second, time.Millisecond)
+	// The first iteration might have started before the call to Switch, the second one didn't.
+	for range 2 {
+		c.scheduleSending()
+		<-iterations
+	}
+	close(stopped)
 	tc.conn.destroy(nil)
 	require.NoError(t, <-errChan)
-	require.Equal(t, connID, c.connIDManager.activeConnectionID)
+	if hasConnID {
+		require.Equal(t, tr.Conn.LocalAddr(), c.LocalAddr())
+		require.Equal(t, connID, c.connIDManager.activeConnectionID)
+	} else {
+		require.NotEqual(t, tr.Conn.LocalAddr(), c.LocalAddr())
+		require.Equal(t, tc.destConnID, c.connIDManager.activeConnectionID)
+	}
 }
 
 // If the packer returns one of these errors, the server doesn't send a CONNECTION_CLOSE either:
@@ -2881,4 +2911,46 @@ func TestMultipathActivationError(t *testing.T) {
 	c.connIDGenerator.generator = &failingConnIDGenerator{ConnectionIDGenerator: c.connIDGenerator.generator, fail: true}
 	tc.packer.EXPECT().EnableMultipath(gomock.Any(), gomock.Any())
 	require.EqualError(t, c.handleHandshakeComplete(monotime.Now()), "no connection ID")
+}
+
+// A controller set in the Config can be used by another connection once the connection was closed.
+func TestMultipathControllerReleasedOnClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := &Config{MultipathController: NewDefaultMultipathController(NewRoundRobinScheduler()), DisablePathMTUDiscovery: true}
+		tc := newServerTestConnection(t, nil, config, false)
+		require.Same(t, config.MultipathController, tc.conn.MultipathController())
+		tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
+		errChan := make(chan error, 1)
+		go func() { errChan <- tc.conn.run() }()
+		synctest.Wait()
+		tc.conn.destroy(nil)
+		synctest.Wait()
+		require.NoError(t, <-errChan)
+
+		tc2 := newServerTestConnection(t, nil, config, false)
+		defer tc2.conn.releaseMultipath()
+		require.Same(t, config.MultipathController, tc2.conn.MultipathController())
+	})
+}
+
+// When the client switches to a new path, it sends an OBSERVED_ADDRESS frame on that path.
+func TestConnectionPathSwitchSendsObservedAddress(t *testing.T) {
+	tc := newClientTestConnection(t, nil, nil, false, connectionOptHandshakeConfirmed(), connectionOptSender(&recordingSendQueue{}))
+	c := tc.conn.Conn
+	require.NoError(t, c.handleTransportParameters(&wire.TransportParameters{
+		InitialSourceConnectionID:       tc.destConnID,
+		OriginalDestinationConnectionID: tc.destConnID,
+	}))
+	c.addrDisc, _ = newTestAddressDiscovery(map[protocol.PathID]netip.AddrPort{0: netip.MustParseAddrPort("192.0.2.1:443")})
+	c.addrDisc.addPath(0)
+	_, ok := appendObservedAddress(t, c.addrDisc, 0)
+	require.True(t, ok)
+	require.False(t, c.addrDisc.HasObservedAddress(0))
+
+	tr := &Transport{Conn: newUDPConnLocalhost(t)}
+	require.NoError(t, tr.init(false))
+	defer tr.Close()
+	c.switchToNewPath(tr, monotime.Now())
+	defer c.sendQueue.Close()
+	require.True(t, c.addrDisc.HasObservedAddress(0))
 }
