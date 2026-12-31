@@ -2388,3 +2388,28 @@ func TestMultipathConnectionClosePacketSize(t *testing.T) {
 		})
 	}
 }
+
+// The peer's stateless reset tokens are registered with, and removed from, all Transports of the connection.
+func TestConnectionResetTokensOnAllTransports(t *testing.T) {
+	for _, pers := range []protocol.Perspective{protocol.PerspectiveClient, protocol.PerspectiveServer} {
+		t.Run(pers.String(), func(t *testing.T) {
+			var tc *testConnection
+			if pers == protocol.PerspectiveClient {
+				tc = newClientTestConnection(t, nil, nil, false)
+			} else {
+				tc = newServerTestConnection(t, nil, nil, false)
+			}
+			c := tc.conn.Conn
+			otherRunner := NewMockConnRunner(gomock.NewController(t))
+			c.resetTokenRunners.AddRunner(otherRunner, c.receiver)
+
+			token := protocol.StatelessResetToken{1, 2, 3}
+			tc.connRunner.EXPECT().AddResetToken(token, gomock.Any())
+			otherRunner.EXPECT().AddResetToken(token, gomock.Any())
+			c.connIDManager.SetStatelessResetToken(token)
+			tc.connRunner.EXPECT().RemoveResetToken(token)
+			otherRunner.EXPECT().RemoveResetToken(token)
+			c.connIDManager.Close()
+		})
+	}
+}
