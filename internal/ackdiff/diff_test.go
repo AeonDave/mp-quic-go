@@ -7,11 +7,17 @@
 //	go test -count=1 ./internal/ackdiff
 //	LIMIT=1 go test -count=1 ./internal/ackdiff     # with addresses that aren't validated
 //	SPURIOUS=1 go test -count=1 ./internal/ackdiff  # with late ACKs of packets already declared lost
+//	OLD_TIMER_ORDER=1 go test -count=1 ./internal/ackdiff  # without the exception for equal timers, see below
+//	SEEDS=5000 go test -count=1 ./internal/ackdiff  # more runs per combination than the default of 1000
 //
 // The comparison tolerates these differences between the two handlers:
-//   - the ACK of ACK callback can be called before or after the frame handlers,
-//   - with multipath, the order of the qlog events of one step doesn't matter, and timer events are ignored,
-//   - the loss of a path probe packet placeholder (length 0) is not reported to the observer.
+//   - With multipath, the order of the qlog events of one step doesn't matter.
+//   - The loss of a path probe packet placeholder (length 0) is not compared: the old handler reports it to the
+//     observer for path 0, the new one for the path the packet was sent on.
+//   - With multipath, the path probe timer of a path can expire at the same time as its PTO or loss timer.
+//     The old handler handled the PTO or loss timer first. The new one handles the path probe timer first, as quic-go
+//     does, and the other timer right after it. The old handler is switched to the new order
+//     (ackold.PathProbeTimerFirst), such that no other difference can hide behind this one.
 package ackdiff
 
 import (
@@ -20,6 +26,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,15 +38,11 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/protocol"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
-	"github.com/AeonDave/mp-quic-go/qlog"
 	"github.com/AeonDave/mp-quic-go/qlogwriter"
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	seeds = 1000
-	steps = 600
-)
+const steps = 600
 
 type key struct {
 	path protocol.PathID
@@ -109,16 +112,10 @@ func controllerFactory(r *rec, importState bool) func(protocol.PathID, *utils.RT
 	}
 }
 
-type qrec struct {
-	r  *rec
-	mp *bool
-}
+type qrec struct{ r *rec }
 
 func (q qrec) Close() error { return nil }
 func (q qrec) RecordEvent(e qlogwriter.Event) {
-	if _, ok := e.(qlog.TimerUpdated); ok && *q.mp {
-		return
-	}
 	q.r.ql = append(q.r.ql, fmt.Sprintf("%T %+v", e, e))
 }
 
@@ -184,8 +181,8 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 	if seed%4 == 0 {
 		cc = congestion.AlgorithmPrague
 	}
-	o := oldh.NewSentPacketHandler(0, 1200, ra, sa, validated, true, cc, func(pn protocol.PacketNumber) { a.ev = append(a.ev, fmt.Sprint("below ", pn)) }, pers, qrec{&a, &enabled}, utils.DefaultLogger)
-	n := newh.NewSentPacketHandler(0, 1200, rb, sb, validated, true, cc, func(pn protocol.PacketNumber) { b.ev = append(b.ev, fmt.Sprint("below ", pn)) }, pers, qrec{&b, &enabled}, utils.DefaultLogger)
+	o := oldh.NewSentPacketHandler(0, 1200, ra, sa, validated, true, cc, func(pn protocol.PacketNumber) { a.ev = append(a.ev, fmt.Sprint("below ", pn)) }, pers, qrec{&a}, utils.DefaultLogger)
+	n := newh.NewMultipathSentPacketHandler(0, 1200, rb, sb, validated, true, cc, func(pn protocol.PacketNumber) { b.ev = append(b.ev, fmt.Sprint("below ", pn)) }, pers, qrec{&b}, utils.DefaultLogger)
 	o.SetPacketObserver(obsOld{&a})
 	n.SetPacketObserver(obsNew{&b})
 	now := monotime.Now()
@@ -218,19 +215,6 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 				lost[l] = true
 			}
 		}
-		// the order of the ACK of ACK callback relative to the frame handlers doesn't matter
-		below := func(x, y string) int {
-			bx, by := strings.HasPrefix(x, "below"), strings.HasPrefix(y, "below")
-			switch {
-			case bx && !by:
-				return -1
-			case by && !bx:
-				return 1
-			}
-			return 0
-		}
-		slices.SortStableFunc(a.ev, below)
-		slices.SortStableFunc(b.ev, below)
 		require.Equal(t, a.ev, b.ev, op)
 		a.ev, b.ev = a.ev[:0], b.ev[:0]
 		require.Equal(t, a.obs, b.obs, op)
@@ -746,13 +730,18 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 }
 
 func TestDiff(t *testing.T) {
+	oldh.PathProbeTimerFirst = os.Getenv("OLD_TIMER_ORDER") == ""
+	seeds := uint64(1000)
+	if s, err := strconv.ParseUint(os.Getenv("SEEDS"), 10, 64); err == nil {
+		seeds = s
+	}
 	for _, mp := range []bool{false, true} {
 		for _, hs := range []bool{false, true} {
 			for _, pers := range []protocol.Perspective{protocol.PerspectiveClient, protocol.PerspectiveServer} {
 				t.Run(fmt.Sprintf("multipath=%t handshake=%t %s", mp, hs, pers), func(t *testing.T) {
 					t.Parallel()
 					var st stats
-					for seed := range uint64(seeds) {
+					for seed := range seeds {
 						st.runs++
 						if !t.Run(fmt.Sprint(seed), func(t *testing.T) { run(t, seed, pers, mp, hs, &st) }) {
 							st.fails++

@@ -121,7 +121,7 @@ type pathState struct {
 }
 
 func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
 	require.Equal(t, protocol.PacketNumber(0), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData))
 	require.Equal(t, protocol.PacketNumber(1), sph.PopPacketNumber(protocol.PacketNumberSpaceAppData))
 	sph.EnableMultipath(nil)
@@ -990,7 +990,7 @@ func TestSentPacketHandlerMultipathAntiDeadlockPTO(t *testing.T) {
 // The metrics and the PTO count logged to qlog don't name a path. They are those of path 0.
 func TestSentPacketHandlerMultipathQlog(t *testing.T) {
 	var eventRecorder events.Recorder
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		1200,
 		utils.NewRTTStats(),
@@ -1157,7 +1157,7 @@ func TestSentPacketHandlerMultipathAmplificationLimit(t *testing.T) {
 	})
 
 	t.Run("without IETF Multipath QUIC", func(t *testing.T) {
-		sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, false, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
+		sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, false, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
 		sph.AddPath(1, false)
 		require.Equal(t, protocol.MaxByteCount, sph.AmplificationBudgetForPath(1))
 	})
@@ -1281,7 +1281,7 @@ func TestSentPacketHandlerMultipathMaxPTO(t *testing.T) {
 		rttStats := utils.NewRTTStats()
 		rttStats.SetMaxAckDelay(25 * time.Millisecond)
 		rttStats.UpdateRTT(30*time.Millisecond, 0)
-		sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
+		sph := NewMultipathSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
 		require.Equal(t, rttStats.PTO(true), sph.MaxPTO(true))
 		require.Equal(t, rttStats.PTO(false), sph.MaxPTO(false))
 	})
@@ -1289,7 +1289,7 @@ func TestSentPacketHandlerMultipathMaxPTO(t *testing.T) {
 	t.Run("with multipath", func(t *testing.T) {
 		rttStats := utils.NewRTTStats()
 		rttStats.SetMaxAckDelay(25 * time.Millisecond)
-		sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
+		sph := NewMultipathSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
 		sph.EnableMultipath(nil)
 		now := monotime.Now()
 		rttStats.UpdateRTT(10*time.Millisecond, 0)
@@ -1378,15 +1378,13 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 	pn4 := send(2, protocol.InvalidPacketNumber)
 	// only an ACK frame
 	pn5 := send(0, 70)
-	// The first ACK or PATH_ACK frame is stored inline.
+	// LargestAcked is only used for the ACK frame.
 	p1 := pathHistory(sph, 1).packets[0]
 	require.Equal(t, protocol.PacketNumber(10), p1.LargestAcked)
-	require.Equal(t, protocol.PathID(0), p1.AckPathID)
-	require.Equal(t, []PathAck{{PathID: 1, LargestAcked: 20}, {PathID: 2, LargestAcked: 30}}, p1.extraAcks)
+	require.Equal(t, []PathAck{{PathID: 1, LargestAcked: 20}, {PathID: 2, LargestAcked: 30}}, p1.pathAcks)
 	p2 := pathHistory(sph, 2).packets[0]
-	require.Equal(t, protocol.PacketNumber(40), p2.LargestAcked)
-	require.Equal(t, protocol.PathID(2), p2.AckPathID)
-	require.Nil(t, p2.extraAcks)
+	require.Equal(t, protocol.InvalidPacketNumber, p2.LargestAcked)
+	require.Equal(t, []PathAck{{PathID: 2, LargestAcked: 40}}, p2.pathAcks)
 
 	_, err := sph.ReceivedAck(pathAck(1, pn1), protocol.Encryption1RTT, now)
 	require.NoError(t, err)
@@ -1411,7 +1409,7 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 
 func TestSentPacketHandlerMultipathIgnorePacketsBelowPath0(t *testing.T) {
 	var ignored []protocol.PacketNumber
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, func(pn protocol.PacketNumber) {
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, func(pn protocol.PacketNumber) {
 		ignored = append(ignored, pn)
 	}, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
 	sph.EnableMultipath(nil)
@@ -1587,8 +1585,9 @@ func TestSentPacketHandlerMultipathRandomized(t *testing.T) {
 		for _, pathID := range pathIDs {
 			var inFlight protocol.ByteCount
 			for pn, pkt := range pathHistory(sph, pathID).Packets() {
-				require.Equal(t, pathID, pkt.PathID)
 				pp := pathPacketNumber{PathID: pathID, PacketNumber: pn}
+				require.Contains(t, sendTimes, pp, "packet in the history of a path it wasn't sent on")
+				require.Equal(t, sendTimes[pp], pkt.SendTime)
 				require.Zero(t, tracker.acked[pp], "acknowledged packet still in history")
 				if pkt.IncludedInBytesInFlight {
 					inFlight += pkt.Length
@@ -1930,7 +1929,7 @@ func (c *unregisteringCongestionController) TakeOverState(s congestion.State) { 
 // including path 0. A coupled congestion controller is removed from the state it shares with the other paths
 // when its path is abandoned, or migrates to another 4-tuple.
 func TestSentPacketHandlerMultipathCongestionControlFactory(t *testing.T) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
 	var created []protocol.PathID
 	unregistered := make(map[protocol.PathID]int)
 	controllers := make(map[protocol.PathID]*unregisteringCongestionController)
@@ -1989,7 +1988,7 @@ type renoCongestionController struct {
 func (c *renoCongestionController) Unregister() { c.unregistered = true }
 
 func testSentPacketHandlerMultipathCongestionControlFactoryKeepsState(t *testing.T, takesOverState bool) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*testSentPacketHandler)
 	now := monotime.Now()
 	confirmHandshake(sph, now)
 	tracker := newPathPacketTracker()
@@ -2082,6 +2081,7 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLost(t *testing.T) {
 	cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	cc.EXPECT().CanSend(gomock.Any()).Return(true).AnyTimes()
 	cc.EXPECT().HasPacingBudget(gomock.Any()).Return(true).AnyTimes()
+	cc.EXPECT().GetCongestionWindow().Return(protocol.ByteCount(12000)).AnyTimes()
 	setPathCongestion(sph, 1, cc)
 	tracker := newPathPacketTracker()
 	var pns []protocol.PacketNumber
@@ -2409,7 +2409,7 @@ func TestSentPacketHandlerPathProbeLimit(t *testing.T) {
 		// lost path probe packets don't count
 		require.NoError(t, sph.OnLossDetectionTimeout(now.Add(pathProbePacketLossTimeout)))
 		require.True(t, sph.CanSendPathProbe(0))
-		require.Zero(t, pathHistory(sph, 0).PathProbeBytes())
+		require.False(t, pathHistory(sph, 0).HasOutstandingPathProbes())
 	})
 
 	t.Run("tracked packets", func(t *testing.T) {
@@ -2457,7 +2457,7 @@ func TestSentPacketHandlerMultipathPragueECN(t *testing.T) {
 }
 
 func testSentPacketHandlerMultipathPragueECN(t *testing.T, useFactory bool, expected protocol.ECN) {
-	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, true, congestion.AlgorithmPrague, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, true, congestion.AlgorithmPrague, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
 	if useFactory {
 		sph.SetCongestionControlFactory(func(_ protocol.PathID, rttStats *utils.RTTStats, size protocol.ByteCount) congestion.SendAlgorithm {
 			return &stateImportingCongestionController{SendAlgorithm: congestion.NewRenoSender(rttStats, size, false, nil)}
@@ -2487,7 +2487,7 @@ func TestSentPacketHandlerMultipathLossTimeWithoutOutstandingPackets(t *testing.
 	for _, pathID := range []protocol.PathID{0, 1} {
 		t.Run(fmt.Sprintf("path %d", pathID), func(t *testing.T) {
 			var eventRecorder events.Recorder
-			sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger)
+			sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger)
 			sph.EnableMultipath(nil)
 			now := monotime.Now()
 			sph.DropPackets(protocol.EncryptionInitial, now)
@@ -2516,4 +2516,303 @@ func TestSentPacketHandlerMultipathLossTimeWithoutOutstandingPackets(t *testing.
 			require.Zero(t, sph.GetLossDetectionTimeout())
 		})
 	}
+}
+
+// A connection has a single alarm. A timer event is only logged when the earliest alarm of all paths changes.
+func TestSentPacketHandlerMultipathSingleAlarmQlog(t *testing.T) {
+	var eventRecorder events.Recorder
+	sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger).(*testSentPacketHandler)
+	sph.EnableMultipath(nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	pathRTTStats(sph, 0).UpdateRTT(time.Second, 0)
+	pathRTTStats(sph, 1).UpdateRTT(10*time.Millisecond, 0)
+	tracker := newPathPacketTracker()
+	timerEvents := func() []qlogwriter.Event {
+		defer eventRecorder.Clear()
+		return eventRecorder.Events(qlog.TimerUpdated{})
+	}
+	ptoSet := func(pto monotime.Time) qlog.TimerUpdated {
+		return qlog.TimerUpdated{
+			Type:      qlog.TimerEventTypeSet,
+			TimerType: qlog.TimerTypePTO,
+			EncLevel:  protocol.Encryption1RTT,
+			Time:      pto.ToTime(),
+		}
+	}
+	pto0, pto1 := now.Add(pathRTTStats(sph, 0).PTO(true)), now.Add(pathRTTStats(sph, 1).PTO(true))
+	timerEvents()
+
+	pn1 := sendPathPacket(sph, tracker, 1, now, 1000)
+	require.Equal(t, []qlogwriter.Event{ptoSet(pto1)}, timerEvents())
+	// path 0 sets its alarm for a later time
+	pn0 := sendPathPacket(sph, tracker, 0, now, 1000)
+	require.Empty(t, timerEvents())
+	// once path 1 doesn't need its alarm anymore, path 0 has the earliest one
+	_, err := sph.ReceivedAck(pathAck(1, pn1), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+	require.NoError(t, err)
+	require.Equal(t, []qlogwriter.Event{ptoSet(pto0)}, timerEvents())
+	_, err = sph.ReceivedAck(pathAck(0, pn0), protocol.Encryption1RTT, now.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, []qlogwriter.Event{qlog.TimerUpdated{Type: qlog.TimerEventTypeCancelled}}, timerEvents())
+}
+
+// Expired path probe packets of all paths are declared lost when an ACK for any path is received,
+// and when the timer of any path expires.
+func TestSentPacketHandlerMultipathExpiredPathProbesOnAllPaths(t *testing.T) {
+	for _, trigger := range []string{"1-RTT ACK", "timeout"} {
+		t.Run(trigger, func(t *testing.T) {
+			sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+			now := monotime.Now()
+			confirmHandshake(sph, now)
+			tracker := newPathPacketTracker()
+			for _, pathID := range []protocol.PathID{1, 2, 3} {
+				sph.AddPath(pathID, true)
+				sendPathProbePacket(sph, tracker, pathID, now)
+			}
+			// this path probe packet didn't expire yet
+			sendPathProbePacket(sph, tracker, 3, now.Add(time.Millisecond))
+			pn := sendPathPacket(sph, tracker, 0, now.Add(pathProbePacketLossTimeout-10*time.Millisecond), 1000)
+
+			expired := now.Add(pathProbePacketLossTimeout)
+			if trigger == "timeout" {
+				require.NoError(t, sph.OnLossDetectionTimeout(expired))
+			} else {
+				_, err := sph.ReceivedAck(pathAck(0, pn), protocol.Encryption1RTT, expired)
+				require.NoError(t, err)
+			}
+			for _, pathID := range []protocol.PathID{1, 2, 3} {
+				require.Len(t, tracker.Lost(pathID), 1, "path %d", pathID)
+			}
+			requireAlarm(t, sph, 3, alarmTimer{
+				Time:            expired.Add(time.Millisecond),
+				TimerType:       qlog.TimerTypePathProbe,
+				EncryptionLevel: protocol.Encryption1RTT,
+			})
+		})
+	}
+}
+
+// If the path probe timer and the PTO of a path expire at the same time, the path probe timer is handled first,
+// as in quic-go. The PTO fires right after it.
+func TestSentPacketHandlerMultipathPathProbeAndPTOTie(t *testing.T) {
+	for _, pathID := range []protocol.PathID{0, 1} {
+		t.Run(fmt.Sprintf("path %d", pathID), func(t *testing.T) {
+			sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+			now := monotime.Now()
+			confirmHandshake(sph, now)
+			sph.AddPath(1, true)
+			tracker := newPathPacketTracker()
+			probe := sendPathProbePacket(sph, tracker, pathID, now)
+			expiry := now.Add(pathProbePacketLossTimeout)
+			sendPathPacket(sph, tracker, pathID, expiry.Add(-pathRTTStats(sph, pathID).PTO(true)), 1000)
+
+			requireAlarm(t, sph, pathID, alarmTimer{Time: expiry, TimerType: qlog.TimerTypePathProbe, EncryptionLevel: protocol.Encryption1RTT})
+			require.NoError(t, sph.OnLossDetectionTimeout(expiry))
+			require.Equal(t, []protocol.PacketNumber{probe}, tracker.Lost(pathID))
+			require.Zero(t, pathPTOCount(sph, pathID))
+
+			requireAlarm(t, sph, pathID, alarmTimer{Time: expiry, TimerType: qlog.TimerTypePTO, EncryptionLevel: protocol.Encryption1RTT})
+			require.NoError(t, sph.OnLossDetectionTimeout(expiry))
+			require.Equal(t, uint32(1), pathPTOCount(sph, pathID))
+			require.Equal(t, 2, pathNumProbes(sph, pathID))
+		})
+	}
+}
+
+// A path probe packet leaves a placeholder in the history. When it is declared lost by loss detection,
+// it is reported with the path it was sent on. It has no length and no frames.
+func TestSentPacketHandlerMultipathLostPathProbeObserver(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	var observer recordingPacketObserver
+	sph.SetPacketObserver(&observer)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	tracker := newPathPacketTracker()
+	probe := sendPathProbePacket(sph, tracker, 1, now)
+	var pns []protocol.PacketNumber
+	for range 3 {
+		pns = append(pns, sendPathPacket(sph, tracker, 1, now, 1000))
+	}
+	_, err := sph.ReceivedAck(pathAck(1, pns...), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+	require.NoError(t, err)
+	require.Len(t, observer.lost, 1)
+	placeholder := observer.lost[0]
+	require.Equal(t, protocol.PathID(1), placeholder.PathID)
+	require.Equal(t, probe, placeholder.PacketNumber)
+	require.True(t, placeholder.IsPathProbePacket)
+	require.Zero(t, placeholder.Length)
+	require.Empty(t, placeholder.Frames)
+	require.Empty(t, tracker.Lost(1))
+
+	// the packet itself is reported when it expires
+	observer.lost = nil
+	require.NoError(t, sph.OnLossDetectionTimeout(now.Add(pathProbePacketLossTimeout)))
+	require.Equal(t, []protocol.PacketNumber{probe}, tracker.Lost(1))
+	require.Len(t, observer.lost, 1)
+	require.Equal(t, protocol.PathID(1), observer.lost[0].PathID)
+	require.Equal(t, probe, observer.lost[0].PacketNumber)
+	require.Equal(t, protocol.ByteCount(1200), observer.lost[0].Length)
+}
+
+// A path that is blocked by the anti-amplification limit can't send probe packets, so its PTO must not fire.
+func TestSentPacketHandlerMultipathAmplificationLimitTimers(t *testing.T) {
+	newHandler := func(received protocol.ByteCount) (*testSentPacketHandler, *pathPacketTracker, monotime.Time) {
+		sph := newMultipathSentPacketHandler(protocol.PerspectiveServer, false, nil)
+		now := monotime.Now()
+		confirmHandshake(sph, now)
+		sph.AddPath(1, false)
+		sph.AddPath(2, true)
+		sph.ReceivedBytesForPath(1, received, now)
+		return sph, newPathPacketTracker(), now
+	}
+	sendAckOnly := func(sph *testSentPacketHandler, now monotime.Time, size protocol.ByteCount) {
+		pn := sph.PopPacketNumberForPath(1, protocol.PacketNumberSpaceAppData)
+		sph.SentPacketForPath(now, pn, 1, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, size, false, false, 1)
+	}
+
+	// The alarm isn't updated when a packet is sent that isn't ack-eliciting, as in quic-go.
+	t.Run("limit reached by an ACK", func(t *testing.T) {
+		sph, tracker, now := newHandler(400)
+		sendPathPacket(sph, tracker, 1, now, 1000)
+		pto := now.Add(pathRTTStats(sph, 1).PTO(true))
+		sendAckOnly(sph, now, 200)
+		require.Equal(t, SendNone, sph.SendModeForPath(1, now))
+		requireAlarm(t, sph, 1, alarmTimer{Time: pto, TimerType: qlog.TimerTypePTO, EncryptionLevel: protocol.Encryption1RTT})
+		// ... but the PTO doesn't fire
+		require.NoError(t, sph.OnLossDetectionTimeout(pto))
+		require.Zero(t, pathPTOCount(sph, 1))
+		require.Zero(t, pathNumProbes(sph, 1))
+		require.Zero(t, sph.GetLossDetectionTimeout())
+
+		// the PTO fires as soon as the client unblocks the path
+		later := pto.Add(time.Second)
+		sph.ReceivedBytesForPath(1, 1, later)
+		require.Equal(t, pto, sph.GetLossDetectionTimeout())
+		require.NoError(t, sph.OnLossDetectionTimeout(later))
+		require.Equal(t, uint32(1), pathPTOCount(sph, 1))
+	})
+
+	t.Run("alarm updated by another path", func(t *testing.T) {
+		sph, tracker, now := newHandler(400)
+		sendPathPacket(sph, tracker, 1, now, 1000)
+		sendAckOnly(sph, now, 200)
+		later := now.Add(10 * time.Millisecond)
+		sendPathPacket(sph, tracker, 2, later, 1000)
+		requireAlarm(t, sph, 2, alarmTimer{
+			Time:            later.Add(pathRTTStats(sph, 2).PTO(true)),
+			TimerType:       qlog.TimerTypePTO,
+			EncryptionLevel: protocol.Encryption1RTT,
+		})
+	})
+
+	// The server probes the client's address before it is validated, so a path probe packet can reach the limit.
+	t.Run("path probe packet", func(t *testing.T) {
+		sph, tracker, now := newHandler(400)
+		probe := sendPathProbePacket(sph, tracker, 1, now)
+		require.Equal(t, SendNone, sph.SendModeForPath(1, now))
+		requireAlarm(t, sph, 1, alarmTimer{
+			Time:            now.Add(pathProbePacketLossTimeout),
+			TimerType:       qlog.TimerTypePathProbe,
+			EncryptionLevel: protocol.Encryption1RTT,
+		})
+		require.NoError(t, sph.OnLossDetectionTimeout(now.Add(pathProbePacketLossTimeout)))
+		require.Equal(t, []protocol.PacketNumber{probe}, tracker.Lost(1))
+		require.Zero(t, sph.GetLossDetectionTimeout())
+	})
+}
+
+// The PTO is only armed once the handshake is confirmed. This applies to all paths:
+// those that were added before, and those that are added later.
+func TestSentPacketHandlerMultipathHandshakeConfirmation(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveServer, false, nil)
+	now := monotime.Now()
+	sph.DropPackets(protocol.EncryptionInitial, now)
+	sph.AddPath(1, true)
+	tracker := newPathPacketTracker()
+	sendPathPacket(sph, tracker, 1, now, 1000)
+	require.Zero(t, sph.GetLossDetectionTimeout())
+
+	sph.DropPackets(protocol.EncryptionHandshake, now.Add(time.Millisecond))
+	requireAlarm(t, sph, 1, alarmTimer{
+		Time:            now.Add(pathRTTStats(sph, 1).PTO(true)),
+		TimerType:       qlog.TimerTypePTO,
+		EncryptionLevel: protocol.Encryption1RTT,
+	})
+	sph.AbandonPath(1, now)
+	require.Zero(t, sph.GetLossDetectionTimeout())
+
+	sph.AddPath(2, true)
+	sendPathPacket(sph, tracker, 2, now, 1000)
+	requireAlarm(t, sph, 2, alarmTimer{
+		Time:            now.Add(pathRTTStats(sph, 2).PTO(true)),
+		TimerType:       qlog.TimerTypePTO,
+		EncryptionLevel: protocol.Encryption1RTT,
+	})
+}
+
+// A 1-RTT ACK shows the client that the server validated its address, no matter which path it acknowledges.
+func TestSentPacketHandlerMultipathAddressValidationByACK(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	sph.DropPackets(protocol.EncryptionInitial, now)
+	sph.AddPath(1, true)
+	pn := sendPathPacket(sph, newPathPacketTracker(), 1, now, 1000)
+	// the anti-deadlock PTO of path 0
+	require.Equal(t, protocol.EncryptionHandshake, handlerAlarm(sph).EncryptionLevel)
+
+	_, err := sph.ReceivedAck(pathAck(1, pn), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+	require.NoError(t, err)
+	require.Zero(t, sph.GetLossDetectionTimeout())
+}
+
+// CongestionWindow in the connection statistics is the window of the primary path, even after the path was removed.
+func TestSentPacketHandlerMultipathCongestionWindowStats(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	sph.SetPrimaryPath(1)
+	tracker := newPathPacketTracker()
+	reported := func() protocol.ByteCount { return protocol.ByteCount(handlerConnStats(sph).CongestionWindow.Load()) }
+	window := func(pathID protocol.PathID) protocol.ByteCount {
+		cwnd, _, _ := sph.PathCongestionState(pathID)
+		return cwnd
+	}
+	// loseOne reduces the congestion window of a path
+	loseOne := func(pathID protocol.PathID) {
+		var last protocol.PacketNumber
+		for range 4 {
+			last = sendPathPacket(sph, tracker, pathID, now, 1000)
+		}
+		_, err := sph.ReceivedAck(pathAck(pathID, last), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+		require.NoError(t, err)
+	}
+	initialWindow := window(1)
+	require.Equal(t, initialWindow, reported())
+
+	loseOne(0)
+	require.Less(t, window(0), initialWindow)
+	require.Equal(t, initialWindow, reported())
+	sph.SetMaxDatagramSize(1300)
+	require.Equal(t, initialWindow, reported())
+	sph.AddPath(2, true)
+	require.Equal(t, initialWindow, reported())
+	// the window of a path is not reported when an ACK for it can't be processed
+	_, err := sph.ReceivedAck(pathAck(0, 1000), protocol.Encryption1RTT, now)
+	require.Error(t, err)
+	require.Equal(t, initialWindow, reported())
+
+	loseOne(1)
+	reducedWindow := window(1)
+	require.Less(t, reducedWindow, initialWindow)
+	require.Equal(t, reducedWindow, reported())
+	sph.RemovePath(1, now)
+	loseOne(2)
+	sph.MigratedPathForPath(0, now, 1200)
+	require.Equal(t, initialWindow, window(0))
+	require.Equal(t, reducedWindow, reported())
+	require.Equal(t, uint64(reducedWindow), handlerConnStats(sph).PrimaryPathCongestionWindow.Load())
 }

@@ -27,12 +27,12 @@ type PacketObserver interface {
 	OnPacketLost(PacketEvent)
 }
 
-func newPacketEvent(pn protocol.PacketNumber, p *packet, eventTime monotime.Time) PacketEvent {
+func newPacketEvent(pathID protocol.PathID, pn protocol.PacketNumber, p *packet, eventTime monotime.Time) PacketEvent {
 	return PacketEvent{
 		PacketNumber:         pn,
 		Length:               p.Length,
 		EncryptionLevel:      p.EncryptionLevel,
-		PathID:               p.PathID,
+		PathID:               pathID,
 		IsAckEliciting:       p.IsAckEliciting(),
 		IsPathProbePacket:    p.IsPathProbePacket,
 		IsPathMTUProbePacket: p.IsPathMTUProbePacket,

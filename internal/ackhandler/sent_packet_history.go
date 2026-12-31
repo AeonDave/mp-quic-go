@@ -16,14 +16,9 @@ type sentPacketHistory struct {
 	skippedPackets   []protocol.PacketNumber
 
 	numOutstanding int
-	pathProbeBytes protocol.ByteCount // the size of the packets in pathProbePackets
 
 	firstPacketNumber   protocol.PacketNumber
 	highestPacketNumber protocol.PacketNumber
-
-	// The largest packet number of the acknowledged packets sent after the last packet in the history,
-	// or InvalidPacketNumber. It becomes the precedingAcked value of the next packet.
-	ackedAfterLast protocol.PacketNumber
 }
 
 func newSentPacketHistory() *sentPacketHistory {
@@ -32,7 +27,6 @@ func newSentPacketHistory() *sentPacketHistory {
 		skippedPackets:      make([]protocol.PacketNumber, 0, maxSkippedPackets),
 		highestPacketNumber: protocol.InvalidPacketNumber,
 		firstPacketNumber:   protocol.InvalidPacketNumber,
-		ackedAfterLast:      protocol.InvalidPacketNumber,
 	}
 }
 
@@ -60,8 +54,6 @@ func (h *sentPacketHistory) SkippedPacket(pn protocol.PacketNumber) {
 
 func (h *sentPacketHistory) SentPacket(pn protocol.PacketNumber, p *packet) {
 	h.checkPacketNumberUse(pn)
-	p.precedingAcked = h.ackedAfterLast
-	h.ackedAfterLast = protocol.InvalidPacketNumber
 	h.packets = append(h.packets, p)
 	if p.Outstanding() {
 		h.numOutstanding++
@@ -70,10 +62,8 @@ func (h *sentPacketHistory) SentPacket(pn protocol.PacketNumber, p *packet) {
 
 func (h *sentPacketHistory) SentPathProbePacket(pn protocol.PacketNumber, p *packet) {
 	h.checkPacketNumberUse(pn)
-	h.packets = append(h.packets, &packet{EncryptionLevel: p.EncryptionLevel, IsPathProbePacket: true, precedingAcked: h.ackedAfterLast})
-	h.ackedAfterLast = protocol.InvalidPacketNumber
+	h.packets = append(h.packets, &packet{EncryptionLevel: p.EncryptionLevel, IsPathProbePacket: true})
 	h.pathProbePackets = append(h.pathProbePackets, packetWithPacketNumber{PacketNumber: pn, packet: p})
-	h.pathProbeBytes += p.Length
 }
 
 func (h *sentPacketHistory) Packets() iter.Seq2[protocol.PacketNumber, *packet] {
@@ -141,14 +131,13 @@ func (h *sentPacketHistory) NumOutstanding() int {
 	return h.numOutstanding
 }
 
-// Remove removes a packet from the sent packet history, because it was acknowledged.
+// Remove removes a packet from the sent packet history.
 // It must not be used for skipped packet numbers.
 func (h *sentPacketHistory) Remove(pn protocol.PacketNumber) error {
 	idx, ok := h.getIndex(pn)
 	if !ok {
 		return fmt.Errorf("packet %d not found in sent packet history", pn)
 	}
-	h.setPrecedingAcked(idx, pn)
 	p := h.packets[idx]
 	if p.Outstanding() {
 		h.numOutstanding--
@@ -183,7 +172,6 @@ func (h *sentPacketHistory) RemovePathProbe(pn protocol.PacketNumber) *packet {
 		// don't use slices.Delete, because it zeros the deleted element
 		copy(h.pathProbePackets[idx:], h.pathProbePackets[idx+1:])
 		h.pathProbePackets = h.pathProbePackets[:len(h.pathProbePackets)-1]
-		h.pathProbeBytes -= packetToDelete.Length
 	}
 	return packetToDelete
 }
@@ -215,11 +203,6 @@ func (h *sentPacketHistory) HasOutstandingPathProbes() bool {
 	return len(h.pathProbePackets) > 0
 }
 
-// PathProbeBytes returns the size of all outstanding path probe packets.
-func (h *sentPacketHistory) PathProbeBytes() protocol.ByteCount {
-	return h.pathProbeBytes
-}
-
 // delete all nil entries at the beginning of the packets slice
 func (h *sentPacketHistory) cleanupStart() {
 	for i, p := range h.packets {
@@ -233,8 +216,6 @@ func (h *sentPacketHistory) cleanupStart() {
 	h.firstPacketNumber = protocol.InvalidPacketNumber
 }
 
-// DeclareLost removes a packet from the sent packet history that was not acknowledged:
-// it was lost, or its packet number space was dropped.
 func (h *sentPacketHistory) DeclareLost(pn protocol.PacketNumber) {
 	idx, ok := h.getIndex(pn)
 	if !ok {
@@ -247,43 +228,10 @@ func (h *sentPacketHistory) DeclareLost(pn protocol.PacketNumber) {
 			panic("negative number of outstanding packets")
 		}
 	}
-	// An acknowledged packet sent before p now precedes the packet following p.
-	if p.precedingAcked != protocol.InvalidPacketNumber {
-		h.setPrecedingAcked(idx, p.precedingAcked)
-	}
 	h.packets[idx] = nil
 	if idx == 0 {
 		h.cleanupStart()
 	}
-}
-
-// DeclareProbed is called when the frames of a packet are retransmitted in a PTO probe packet.
-// The packet is no longer outstanding, but it stays in the history until it is removed or declared lost.
-func (h *sentPacketHistory) DeclareProbed(pn protocol.PacketNumber) {
-	idx, ok := h.getIndex(pn)
-	if !ok {
-		return
-	}
-	p := h.packets[idx]
-	if p.Outstanding() {
-		h.numOutstanding--
-		if h.numOutstanding < 0 {
-			panic("negative number of outstanding packets")
-		}
-	}
-	p.probed = true
-}
-
-// setPrecedingAcked records that the acknowledged packet ackedPN was sent before the packet following the
-// packet at index idx: it sets the precedingAcked value of that packet, or of the next packet sent.
-func (h *sentPacketHistory) setPrecedingAcked(idx int, ackedPN protocol.PacketNumber) {
-	for _, p := range h.packets[idx+1:] {
-		if p != nil {
-			p.precedingAcked = max(p.precedingAcked, ackedPN)
-			return
-		}
-	}
-	h.ackedAfterLast = max(h.ackedAfterLast, ackedPN)
 }
 
 // Difference returns the difference between two packet numbers a and b (a - b),

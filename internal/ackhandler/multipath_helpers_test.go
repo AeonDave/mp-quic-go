@@ -16,14 +16,14 @@ import (
 )
 
 // testSentPacketHandler is the handler under test.
-type testSentPacketHandler = sentPacketHandler
+type testSentPacketHandler = multipathSentPacketHandler
 
 func newMultipathSentPacketHandler(
 	pers protocol.Perspective,
 	enableECN bool,
 	ignorePacketsBelow func(protocol.PathID, protocol.PacketNumber),
 ) *testSentPacketHandler {
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		1200,
 		utils.NewRTTStats(),
@@ -43,11 +43,11 @@ func newMultipathSentPacketHandler(
 func getPathState(sph *testSentPacketHandler, pathID protocol.PathID) pathState {
 	r := sph.path(pathID)
 	s := pathState{
-		LargestAcked:      r.space.largestAcked,
-		LargestSent:       r.space.largestSent,
+		LargestAcked:      r.appDataPackets.largestAcked,
+		LargestSent:       r.appDataPackets.largestSent,
 		HistoryLen:        r.hist.Len(),
 		NumOutstanding:    r.hist.NumOutstanding(),
-		LossTime:          r.space.lossTime,
+		LossTime:          r.appDataPackets.lossTime,
 		BytesInFlight:     r.bytesInFlight,
 		CongestionWindow:  r.congestion.GetCongestionWindow(),
 		InSlowStart:       inSlowStart(r.congestion),
@@ -71,11 +71,14 @@ func getPathState(sph *testSentPacketHandler, pathID protocol.PathID) pathState 
 func handlerAlarm(sph *testSentPacketHandler) alarmTimer                 { return sph.alarm }
 func alarmPath(sph *testSentPacketHandler) protocol.PathID               { return sph.alarmPathID }
 func handlerConnStats(sph *testSentPacketHandler) *utils.ConnectionStats { return sph.connStats }
-func ecnEnabled(sph *testSentPacketHandler) bool                         { return sph.enableECN }
-func initialLossTime(sph *testSentPacketHandler) monotime.Time           { return sph.initialPackets.lossTime }
+func ecnEnabled(sph *testSentPacketHandler) bool                         { return sph.path0.enableECN }
+
+func initialLossTime(sph *testSentPacketHandler) monotime.Time {
+	return sph.path0.initialPackets.lossTime
+}
 
 func handshakeLossTime(sph *testSentPacketHandler) monotime.Time {
-	return sph.handshakePackets.lossTime
+	return sph.path0.handshakePackets.lossTime
 }
 
 // additionalPathIDs returns the IDs of the paths other than path 0, as the handler lists them.
@@ -127,24 +130,24 @@ func pathBytesInFlight(sph *testSentPacketHandler, id protocol.PathID) protocol.
 }
 
 func pathLargestAcked(sph *testSentPacketHandler, id protocol.PathID) protocol.PacketNumber {
-	return sph.path(id).space.largestAcked
+	return sph.path(id).appDataPackets.largestAcked
 }
 
 func pathLargestSent(sph *testSentPacketHandler, id protocol.PathID) protocol.PacketNumber {
-	return sph.path(id).space.largestSent
+	return sph.path(id).appDataPackets.largestSent
 }
 
 // pathLossTimeOf returns the loss time of the application data packets of a path.
 func pathLossTimeOf(sph *testSentPacketHandler, id protocol.PathID) monotime.Time {
-	return sph.path(id).space.lossTime
+	return sph.path(id).appDataPackets.lossTime
 }
 
 func pathLastAckElicitingTime(sph *testSentPacketHandler, id protocol.PathID) monotime.Time {
-	return sph.path(id).space.lastAckElicitingPacketTime
+	return sph.path(id).appDataPackets.lastAckElicitingPacketTime
 }
 
 func pathFirstRTTSampleTime(sph *testSentPacketHandler, id protocol.PathID) monotime.Time {
-	return sph.path(id).firstRTTSampleTime
+	return sph.path(id).persistentCongestion.firstRTTSampleTime
 }
 
 func pathPacketThresholdDisabled(sph *testSentPacketHandler, id protocol.PathID) bool {
@@ -177,14 +180,26 @@ func setPathNumProbes(sph *testSentPacketHandler, id protocol.PathID, n int) {
 
 // Timers.
 
+// scalePTO applies the exponential backoff to a PTO, independently of the sentPacketHandler.
+func scalePTO(pto time.Duration, ptoCount uint32) time.Duration {
+	if pto > maxPTODuration>>ptoCount {
+		return maxPTODuration
+	}
+	return pto << ptoCount
+}
+
 func scaledPathPTO(sph *testSentPacketHandler, id protocol.PathID) time.Duration {
-	return sph.getScaledPathPTO(sph.path(id))
+	return sph.path(id).getScaledPTO(true)
 }
 
+// pathTimerAt updates the alarm of a path, and returns it.
 func pathTimerAt(sph *testSentPacketHandler, id protocol.PathID, now monotime.Time) alarmTimer {
-	return sph.pathLossDetectionTime(now, sph.path(id))
+	sph.path(id).updateTimer(now)
+	return sph.path(id).alarm
 }
 
+// pathPTOTimer returns the PTO time of a path other than path 0.
 func pathPTOTimer(sph *testSentPacketHandler, id protocol.PathID) monotime.Time {
-	return sph.pathPTOTime(sph.path(id))
+	t, _ := sph.path(id).getPTOTimeAndSpace(0)
+	return t
 }

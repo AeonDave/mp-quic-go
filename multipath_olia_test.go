@@ -914,7 +914,7 @@ func TestOLIA_TakeOverState(t *testing.T) {
 // It continues with the state of the controller used until then: the response to a loss detected before is kept
 // (section 7.3.2 of RFC 9002).
 func TestOLIA_Path0KeepsCongestionStateWhenMultipathBecomesActive(t *testing.T) {
-	sph := ackhandler.NewSentPacketHandler(0, protocol.InitialPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
+	sph := ackhandler.NewMultipathSentPacketHandler(0, protocol.InitialPacketSize, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
 	now := monotime.Now()
 	sph.DropPackets(protocol.EncryptionInitial, now)
 	sph.DropPackets(protocol.EncryptionHandshake, now)

@@ -141,7 +141,7 @@ func testSentPacketHandlerSendAndAcknowledge(t *testing.T, encLevel protocol.Enc
 		highest = pns[len(pns)-1]
 	}
 	require.Equal(t, highest, sph.(*sentPacketHandler).handshakePNs.Highest())
-	require.Equal(t, pns[0], sph.(*sentPacketHandler).appData.hist.FirstPacketNumber())
+	require.Equal(t, pns[0], sph.(*sentPacketHandler).hist.FirstPacketNumber())
 
 	_, err := sph.ReceivedAck(
 		&wire.AckFrame{AckRanges: ackRanges(pns[0], pns[1], pns[2], pns[3], pns[4], pns[7], pns[8], pns[9])},
@@ -1316,7 +1316,7 @@ func TestSentPacketHandlerPacketNumberSpacesPTO(t *testing.T) {
 	require.NotNil(t, sph.(*sentPacketHandler).handshakePNs)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(oldAppPN)}, protocol.Encryption1RTT, now)
 	require.NoError(t, err)
-	require.NotZero(t, sph.(*sentPacketHandler).appData.hist.Len())
+	require.NotZero(t, sph.(*sentPacketHandler).hist.Len())
 	require.Nil(t, sph.(*sentPacketHandler).handshakePNs)
 }
 
@@ -1399,7 +1399,7 @@ func TestSentPacketHandlerCongestion(t *testing.T) {
 		nil,
 		utils.DefaultLogger,
 	)
-	sph.(*sentPacketHandler).appData.congestion = cong
+	sph.(*sentPacketHandler).congestion = cong
 
 	var packets packetTracker
 	// Send the first 5 packets: not congestion-limited, not pacing-limited.
@@ -1480,7 +1480,7 @@ func TestSentPacketHandlerAckFrequency(t *testing.T) {
 	rttStats.SetMaxAckDelay(maxAckDelay)
 	sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger)
 	cong := mocks.NewMockSendAlgorithm(gomock.NewController(t))
-	sph.(*sentPacketHandler).appData.congestion = cong
+	sph.(*sentPacketHandler).congestion = cong
 	getFrame := func(threshold uint64) (Frame, bool) {
 		cong.EXPECT().AckElicitingThreshold().Return(threshold)
 		return sph.GetAckFrequencyFrame(protocol.MaxByteCount, protocol.Version1)
@@ -1650,8 +1650,8 @@ func TestSentPacketHandlerECN(t *testing.T) {
 		nil,
 		utils.DefaultLogger,
 	)
-	sph.(*sentPacketHandler).appData.ecnTracker = ecnHandler
-	sph.(*sentPacketHandler).appData.congestion = cong
+	sph.(*sentPacketHandler).ecnTracker = ecnHandler
+	sph.(*sentPacketHandler).congestion = cong
 
 	// ECN marks on non-1-RTT packets are ignored
 	sph.SentPacket(monotime.Now(), sph.PopPacketNumber(protocol.PacketNumberSpaceInitial), protocol.InvalidPacketNumber, nil, nil, protocol.EncryptionInitial, protocol.ECT1, 1200, false, false)

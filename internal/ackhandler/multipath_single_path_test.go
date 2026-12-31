@@ -24,7 +24,7 @@ import (
 func TestSentPacketHandlerECNAfterMigration(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	rttStats := utils.NewRTTStats()
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		1200,
 		rttStats,
@@ -41,7 +41,7 @@ func TestSentPacketHandlerECNAfterMigration(t *testing.T) {
 	sph.DropPackets(protocol.EncryptionHandshake, monotime.Now())
 	require.Equal(t, protocol.ECT0, sph.ECNMode(true))
 	ecnHandler := NewMockECNHandler(mockCtrl)
-	sph.(*sentPacketHandler).appData.ecnTracker = ecnHandler
+	sph.(*testSentPacketHandler).path0.ecnTracker = ecnHandler
 
 	now := monotime.Now()
 	ecnHandler.EXPECT().MigratedPath(now.Add(3 * rttStats.PTO(true)))
@@ -81,7 +81,7 @@ func TestSentPacketHandlerECNEnabledByMigration(t *testing.T) {
 func testSentPacketHandlerECNEnabledByMigration(t *testing.T, cc congestion.Algorithm, expectedECN protocol.ECN, expectedCC string) {
 	rttStats := utils.NewRTTStats()
 	var eventRecorder events.Recorder
-	sph := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, cc, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger)
+	sph := NewMultipathSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, cc, nil, protocol.PerspectiveClient, &eventRecorder, utils.DefaultLogger)
 	now := monotime.Now()
 	sph.DropPackets(protocol.EncryptionInitial, now)
 	sph.DropPackets(protocol.EncryptionHandshake, now)
@@ -107,7 +107,7 @@ func testSentPacketHandlerECNEnabledByMigration(t *testing.T, cc congestion.Algo
 }
 
 func TestSentPacketHandlerMigratedPathWithPathProbes(t *testing.T) {
-	sph := NewSentPacketHandler(
+	sph := NewMultipathSentPacketHandler(
 		0,
 		1200,
 		utils.NewRTTStats(),
@@ -119,7 +119,7 @@ func TestSentPacketHandlerMigratedPathWithPathProbes(t *testing.T) {
 		protocol.PerspectiveClient,
 		nil,
 		utils.DefaultLogger,
-	).(*sentPacketHandler)
+	).(*testSentPacketHandler)
 	now := monotime.Now()
 	sph.DropPackets(protocol.EncryptionInitial, now)
 	sph.DropPackets(protocol.EncryptionHandshake, now)
@@ -133,7 +133,7 @@ func TestSentPacketHandlerMigratedPathWithPathProbes(t *testing.T) {
 
 	// all path probe packets are dropped, without declaring them lost
 	sph.MigratedPath(now, 1200, false)
-	require.False(t, sph.appData.hist.HasOutstandingPathProbes())
+	require.False(t, pathHistory(sph, 0).HasOutstandingPathProbes())
 	require.Zero(t, sph.GetLossDetectionTimeout())
 	require.NoError(t, sph.OnLossDetectionTimeout(now.Add(2*pathProbePacketLossTimeout)))
 	require.Empty(t, packets.Lost)
@@ -142,12 +142,12 @@ func TestSentPacketHandlerMigratedPathWithPathProbes(t *testing.T) {
 // The budget of path 0 is what is left of the anti-amplification limit of the handshake.
 func TestSentPacketHandlerAmplificationBudgetServer(t *testing.T) {
 	t.Run("address validated", func(t *testing.T) {
-		sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
+		sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
 		require.Equal(t, protocol.MaxByteCount, sph.AmplificationBudgetForPath(0))
 	})
 
 	t.Run("address not validated", func(t *testing.T) {
-		sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, false, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
+		sph := NewMultipathSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, false, false, congestion.AlgorithmNewReno, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger)
 		require.Zero(t, sph.AmplificationBudgetForPath(0))
 
 		sph.ReceivedBytes(1000, monotime.Now())

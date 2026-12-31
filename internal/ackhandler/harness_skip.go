@@ -9,11 +9,11 @@ import "github.com/AeonDave/mp-quic-go/internal/protocol"
 
 // SetPacketsUntilSkip sets the number of packet numbers that are used on a path before one is skipped.
 func SetPacketsUntilSkip(h MultipathSentPacketHandler, pathID protocol.PathID, n uint32) {
-	h.(*sentPacketHandler).path(pathID).pns.packetsUntilSkip = n
+	h.(*multipathSentPacketHandler).path(pathID).pns.packetsUntilSkip = n
 }
 
 // NextPacketNumber returns the next packet number of a path, ignoring a skip that might be due.
 // The handler uses a packet number itself when a probe timeout fires.
 func NextPacketNumber(h MultipathSentPacketHandler, pathID protocol.PathID) protocol.PacketNumber {
-	return h.(*sentPacketHandler).path(pathID).pns.next
+	return h.(*multipathSentPacketHandler).path(pathID).pns.next
 }
