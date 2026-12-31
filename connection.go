@@ -1366,44 +1366,9 @@ func (c *Conn) handleShortHeaderPacket(
 		}
 		return false, nil
 	}
-	// With IETF Multipath QUIC, the destination connection ID determines the path.
-	// Without it, this is always path 0.
-	var mpPathID protocol.PathID
-	var newPath bool
-	if c.mp != nil {
-		var dropReason qlog.PacketDropReason
-		mpPathID, newPath, dropReason = c.multipathReceivePathID(destConnID, p.remoteAddr)
-		if countBytes {
-			switch {
-			case newPath:
-				// The path is created after the packet was decrypted.
-			case dropReason != "" || mpPathID == 0:
-				c.sentPacketHandler.ReceivedBytes(p.Size(), p.rcvTime)
-			case !pathUsesAddrs(c.pathSendConn(c.mp.paths[mpPathID]), p.remoteAddr, p.info):
-				// Only datagrams received from the path's peer address increase the anti-amplification limit
-				// for sending to that address (section 8 of RFC 9000).
-				// Datagrams received from other 4-tuples only count for the connection statistics.
-				c.sentPacketHandler.ReceivedBytes(p.Size(), p.rcvTime)
-			default:
-				c.sentPacketHandler.ReceivedBytesForPath(mpPathID, p.Size(), p.rcvTime)
-			}
-		}
-		if dropReason != "" {
-			if c.qlogger != nil {
-				c.qlogger.RecordEvent(qlog.PacketDropped{
-					Header: qlog.PacketHeader{
-						PacketType:       qlog.PacketType1RTT,
-						DestConnectionID: destConnID,
-						PacketNumber:     protocol.InvalidPacketNumber,
-					},
-					Raw:                     qlog.RawInfo{Length: len(p.data), PayloadLength: qlog.OmitLength},
-					DatagramPayloadChecksum: datagramPayloadChecksum,
-					Trigger:                 dropReason,
-				})
-			}
-			c.logger.Debugf("Dropping 1-RTT packet (%d bytes) with destination connection ID %s from %s: %s", p.Size(), destConnID, p.remoteAddr, dropReason)
-			return false, nil
-		}
+	mpPathID, newPath, ok := c.receivePath(destConnID, p, countBytes, datagramPayloadChecksum)
+	if !ok {
+		return false, nil
 	}
 	pn, pnLen, keyPhase, data, err := c.unpackShortHeader(mpPathID, p)
 	if err != nil {
@@ -1425,37 +1390,8 @@ func (c *Conn) handleShortHeaderPacket(
 		wasQueued, err = c.handleUnpackError(err, p, qlog.PacketType1RTT, datagramPayloadChecksum)
 		return false, err
 	}
-	if newPath {
-		c.newServerPath(mpPathID, p)
-		c.sentPacketHandler.ReceivedBytesForPath(mpPathID, p.Size(), p.rcvTime)
-	}
-	// Section 9.6.2 of RFC 9000: once the connection migrated to the server's preferred address,
-	// packets received on the original address are dropped.
-	if c.prefAddr.dropsPacket(mpPathID, p.info) {
-		if c.qlogger != nil {
-			c.qlogger.RecordEvent(qlog.PacketDropped{
-				Header: qlog.PacketHeader{
-					PacketType:       qlog.PacketType1RTT,
-					DestConnectionID: destConnID,
-					PacketNumber:     pn,
-				},
-				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
-				DatagramPayloadChecksum: datagramPayloadChecksum,
-				Trigger:                 qlog.PacketDropUnexpectedPacket,
-			})
-		}
-		c.logger.Debugf("Dropping packet %d received on the original address after migrating to the preferred address.", pn)
+	if !c.unpackedOnPath(mpPathID, newPath, destConnID, p, pn, datagramPayloadChecksum) {
 		return false, nil
-	}
-	// RFC 9000 connection migration only applies to path 0.
-	if mpPathID == 0 {
-		c.largestRcvdAppData = max(c.largestRcvdAppData, pn)
-	}
-	if c.mp != nil {
-		c.mp.lastRcvdPathID = mpPathID
-		if path := c.mp.paths[mpPathID]; pn > path.largestRcvdPN {
-			path.largestRcvdPN = pn
-		}
 	}
 
 	if c.logger.Debug() {

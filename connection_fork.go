@@ -272,6 +272,101 @@ func pathResponseFrames(challenges []*wire.PathChallengeFrame) []ackhandler.Fram
 	return frames
 }
 
+// receivePath returns the path that a 1-RTT packet was received on. It is called before the packet is decrypted.
+// isNew says that the packet opens a new path, which is created by unpackedOnPath once the packet was decrypted.
+// ok is false if the packet is dropped. Without IETF Multipath QUIC, the path is always path 0.
+// If countBytes is set, the bytes of the datagram weren't counted yet. If isNew is set, the caller counts them if the
+// packet can't be decrypted.
+func (c *Conn) receivePath(
+	destConnID protocol.ConnectionID,
+	p receivedPacket,
+	countBytes bool,
+	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
+) (_ protocol.PathID, isNew, ok bool) {
+	if c.mp == nil {
+		return 0, false, true
+	}
+	// The destination connection ID determines the path.
+	id, isNew, dropReason := c.multipathReceivePathID(destConnID, p.remoteAddr)
+	if countBytes {
+		switch {
+		case isNew:
+			// The path is created after the packet was decrypted.
+		case dropReason != "" || id == 0:
+			c.sentPacketHandler.ReceivedBytes(p.Size(), p.rcvTime)
+		case !pathUsesAddrs(c.pathSendConn(c.mp.paths[id]), p.remoteAddr, p.info):
+			// Only datagrams received from the path's peer address increase the anti-amplification limit
+			// for sending to that address (section 8 of RFC 9000).
+			// Datagrams received from other 4-tuples only count for the connection statistics.
+			c.sentPacketHandler.ReceivedBytes(p.Size(), p.rcvTime)
+		default:
+			c.sentPacketHandler.ReceivedBytesForPath(id, p.Size(), p.rcvTime)
+		}
+	}
+	if dropReason != "" {
+		if c.qlogger != nil {
+			c.qlogger.RecordEvent(qlog.PacketDropped{
+				Header: qlog.PacketHeader{
+					PacketType:       qlog.PacketType1RTT,
+					DestConnectionID: destConnID,
+					PacketNumber:     protocol.InvalidPacketNumber,
+				},
+				Raw:                     qlog.RawInfo{Length: len(p.data), PayloadLength: qlog.OmitLength},
+				DatagramPayloadChecksum: datagramPayloadChecksum,
+				Trigger:                 dropReason,
+			})
+		}
+		c.logger.Debugf("Dropping 1-RTT packet (%d bytes) with destination connection ID %s from %s: %s", p.Size(), destConnID, p.remoteAddr, dropReason)
+		return 0, false, false
+	}
+	return id, isNew, true
+}
+
+// unpackedOnPath is called for every 1-RTT packet that was decrypted, before its frames are handled.
+// It returns false if the packet is dropped.
+func (c *Conn) unpackedOnPath(
+	id protocol.PathID,
+	isNew bool,
+	destConnID protocol.ConnectionID,
+	p receivedPacket,
+	pn protocol.PacketNumber,
+	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
+) bool {
+	if isNew {
+		c.newServerPath(id, p)
+		c.sentPacketHandler.ReceivedBytesForPath(id, p.Size(), p.rcvTime)
+	}
+	// Section 9.6.2 of RFC 9000: once the connection migrated to the server's preferred address,
+	// packets received on the original address are dropped.
+	if c.prefAddr.dropsPacket(id, p.info) {
+		if c.qlogger != nil {
+			c.qlogger.RecordEvent(qlog.PacketDropped{
+				Header: qlog.PacketHeader{
+					PacketType:       qlog.PacketType1RTT,
+					DestConnectionID: destConnID,
+					PacketNumber:     pn,
+				},
+				Raw:                     qlog.RawInfo{Length: int(p.Size()), PayloadLength: qlog.OmitLength},
+				DatagramPayloadChecksum: datagramPayloadChecksum,
+				Trigger:                 qlog.PacketDropUnexpectedPacket,
+			})
+		}
+		c.logger.Debugf("Dropping packet %d received on the original address after migrating to the preferred address.", pn)
+		return false
+	}
+	// RFC 9000 connection migration only applies to path 0.
+	if id == 0 {
+		c.largestRcvdAppData = max(c.largestRcvdAppData, pn)
+	}
+	if c.mp != nil {
+		c.mp.lastRcvdPathID = id
+		if path := c.mp.paths[id]; pn > path.largestRcvdPN {
+			path.largestRcvdPN = pn
+		}
+	}
+	return true
+}
+
 // isKnownServerAddr0 says if the client accepts packets from a server address on the path used for the handshake
 // (section 9 of RFC 9000): the address that the client sent the handshake to, and the server's preferred address,
 // once the client started validating it (section 9.6 of RFC 9000).
