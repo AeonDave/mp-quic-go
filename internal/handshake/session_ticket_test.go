@@ -216,6 +216,10 @@ func TestRestrictSessionTicketsToVersionGetConfigForClient(t *testing.T) {
 // keys that crypto/tls uses: the keys set on the returned config, or otherwise the keys of the original config.
 func TestSessionTicketVersionGetConfigForClientWithoutUnwrapSession(t *testing.T) {
 	key1, key2 := [32]byte{1}, [32]byte{2}
+	setSessionTicketKey := func(key [32]byte) func(*tls.Config) {
+		//nolint:staticcheck // SA1019: the deprecated field still takes effect
+		return func(c *tls.Config) { c.SessionTicketKey = key }
+	}
 	// The ticket is issued using the original config.
 	for _, tc := range []struct {
 		name string
@@ -226,12 +230,12 @@ func TestSessionTicketVersionGetConfigForClientWithoutUnwrapSession(t *testing.T
 	}{
 		{name: "automatic keys", configure: func(*tls.Config) {}, resumes: true},
 		{name: "keys of the original config", originalKeys: [][32]byte{key1}, configure: func(*tls.Config) {}, resumes: true},
-		{name: "same SessionTicketKey", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SessionTicketKey = key1 }, resumes: true},
+		{name: "same SessionTicketKey", originalKeys: [][32]byte{key1}, configure: setSessionTicketKey(key1), resumes: true},
 		{name: "same key, using SetSessionTicketKeys", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SetSessionTicketKeys([][32]byte{key2, key1}) }, resumes: true},
 		// the config has its own keys: tickets of the original config must not be accepted
-		{name: "other SessionTicketKey", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SessionTicketKey = key2 }},
+		{name: "other SessionTicketKey", originalKeys: [][32]byte{key1}, configure: setSessionTicketKey(key2)},
 		{name: "other key, using SetSessionTicketKeys", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SetSessionTicketKeys([][32]byte{key2}) }},
-		{name: "other SessionTicketKey, automatic keys", configure: func(c *tls.Config) { c.SessionTicketKey = key2 }},
+		{name: "other SessionTicketKey, automatic keys", configure: setSessionTicketKey(key2)},
 		{name: "other key, using SetSessionTicketKeys, automatic keys", configure: func(c *tls.Config) { c.SetSessionTicketKeys([][32]byte{key2}) }},
 		{name: "session tickets disabled", originalKeys: [][32]byte{key1}, configure: func(c *tls.Config) { c.SessionTicketsDisabled = true }},
 	} {
