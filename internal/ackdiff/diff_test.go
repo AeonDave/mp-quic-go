@@ -123,11 +123,17 @@ type stats struct {
 func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handshake bool, st *stats) {
 	r := rand.New(rand.NewPCG(seed, 42))
 	skipRand := rand.New(rand.NewPCG(seed, 43))
+	extra := rand.New(rand.NewPCG(seed, 44))
 	a := rec{outstanding: map[string]key{}}
 	b := rec{outstanding: map[string]key{}}
 	enabled := false
 	sa, sb := &utils.ConnectionStats{}, &utils.ConnectionStats{}
 	ra, rb := utils.NewRTTStats(), utils.NewRTTStats()
+	// The connection sets the peer's max_ack_delay on the RTT stats of path 0. The other paths take it from there.
+	// Some ACK delays are larger.
+	maxAckDelay := time.Duration(1+extra.IntN(25)) * time.Millisecond
+	ra.SetMaxAckDelay(maxAckDelay)
+	rb.SetMaxAckDelay(maxAckDelay)
 	validated := r.IntN(2) == 0 || os.Getenv("LIMIT") == ""
 	cc := congestion.AlgorithmNewReno
 	if seed%4 == 0 {
@@ -205,6 +211,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			require.Equal(t, c[0], c[1], "%s connection stat %d", op, i)
 		}
 		require.Equal(t, o.MaxPTO(true), n.MaxPTO(true), op)
+		require.Equal(t, o.MaxPTO(false), n.MaxPTO(false), op)
 		for _, id := range paths {
 			c1, f1, ok1 := o.PathCongestionState(id)
 			c2, f2, ok2 := n.PathCongestionState(id)
