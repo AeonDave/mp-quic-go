@@ -2312,7 +2312,7 @@ func TestConnectionRegisterSentShortHeaderPacket(t *testing.T) {
 				if multipath {
 					sph.EXPECT().SentPacketForPath(now, p.PacketNumber, protocol.InvalidPacketNumber, p.StreamFrames, p.Frames, protocol.Encryption1RTT, protocol.ECT0, p.Length, p.IsPathMTUProbePacket, p.IsPathProbePacket, pathID)
 				} else {
-					sph.EXPECT().SentPacketForPath(now, p.PacketNumber, protocol.InvalidPacketNumber, p.StreamFrames, p.Frames, protocol.Encryption1RTT, protocol.ECT0, p.Length, p.IsPathMTUProbePacket, p.IsPathProbePacket, protocol.PathID(0))
+					sph.EXPECT().SentPacket(now, p.PacketNumber, protocol.InvalidPacketNumber, p.StreamFrames, p.Frames, protocol.Encryption1RTT, protocol.ECT0, p.Length, p.IsPathMTUProbePacket, p.IsPathProbePacket)
 				}
 				if tc.coalesced {
 					conn.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), protocol.ECT0)

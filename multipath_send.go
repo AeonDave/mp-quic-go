@@ -738,7 +738,7 @@ func (c *Conn) sendMultipathConnectionCloseOnOtherPaths(e error, sent []byte) ma
 		if id == closePathID || !path.usable() {
 			continue
 		}
-		packet, err := c.packConnectionClose(e, c.pathMaxPacketSize(path), id)
+		packet, err := c.packPathConnectionClose(e, c.pathMaxPacketSize(path), id)
 		if err != nil {
 			c.logger.Debugf("Error packing CONNECTION_CLOSE for path %d: %s", id, err)
 			continue

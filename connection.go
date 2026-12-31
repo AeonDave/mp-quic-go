@@ -3380,8 +3380,11 @@ func (c *Conn) appendOneShortHeaderPacket(buf *udp.PacketBuffer, maxSize protoco
 }
 
 func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol.ECN, now monotime.Time) {
+	if c.registerShortHeaderPathPacket(&p, ecn, now) {
+		return
+	}
 	if p.IsPathProbePacket {
-		c.sentPacketHandler.SentPacketForPath(
+		c.sentPacketHandler.SentPacket(
 			now,
 			p.PacketNumber,
 			protocol.InvalidPacketNumber,
@@ -3392,7 +3395,6 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 			p.Length,
 			p.IsPathMTUProbePacket,
 			true,
-			protocol.PathID(p.PathID),
 		)
 		return
 	}
@@ -3400,8 +3402,11 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 		c.firstAckElicitingPacketAfterIdleSentTime = now
 	}
 
-	largestAcked, pathAcks := c.sentPacketAcks(&p)
-	c.sentPacketHandler.SentPacketForPath(
+	largestAcked := protocol.InvalidPacketNumber
+	if p.Ack != nil {
+		largestAcked = p.Ack.LargestAcked()
+	}
+	c.sentPacketHandler.SentPacket(
 		now,
 		p.PacketNumber,
 		largestAcked,
@@ -3412,22 +3417,7 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 		p.Length,
 		p.IsPathMTUProbePacket,
 		false,
-		protocol.PathID(p.PathID),
-		pathAcks...,
 	)
-	c.connIDSentPacket(&p)
-	if c.mp != nil && c.mp.active && !p.IsPathMTUProbePacket && (len(p.StreamFrames) > 0 || p.IsAckEliciting()) {
-		c.multipathSentPacket(protocol.PathID(p.PathID), now)
-	}
-}
-
-// connIDSentPacket is called for every 1-RTT packet sent,
-// such that the connection ID used on the path is changed from time to time.
-func (c *Conn) connIDSentPacket(p *shortHeaderPacket) {
-	if c.mp != nil && c.mp.active {
-		c.peerConnIDs.SentPacket(protocol.PathID(p.PathID))
-		return
-	}
 	c.connIDManager.SentPacket()
 }
 
@@ -3460,12 +3450,15 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			c.dropEncryptionLevel(protocol.EncryptionInitial, now)
 		}
 	}
-	if p := packet.shortHdrPacket; p != nil {
+	if p := packet.shortHdrPacket; p != nil && !c.registerPathPacket(p, ecn, now) {
 		if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && p.IsAckEliciting() {
 			c.firstAckElicitingPacketAfterIdleSentTime = now
 		}
-		largestAcked, pathAcks := c.sentPacketAcks(p)
-		c.sentPacketHandler.SentPacketForPath(
+		largestAcked := protocol.InvalidPacketNumber
+		if p.Ack != nil {
+			largestAcked = p.Ack.LargestAcked()
+		}
+		c.sentPacketHandler.SentPacket(
 			now,
 			p.PacketNumber,
 			largestAcked,
@@ -3476,13 +3469,9 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			p.Length,
 			p.IsPathMTUProbePacket,
 			false,
-			protocol.PathID(p.PathID),
-			pathAcks...,
 		)
-		c.connIDSentPacket(p)
-	} else {
-		c.connIDManager.SentPacket()
 	}
+	c.connIDSentPacket(packet.shortHdrPacket)
 	if c.mtuDiscoverer != nil {
 		c.sendQueue.Send(packet.buffer, 0, ecn)
 		return nil
@@ -3512,24 +3501,23 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 }
 
 func (c *Conn) sendConnectionClose(e error) ([]byte, error) {
-	// With IETF Multipath QUIC, this is the path that the last packet was received on.
-	// The CONNECTION_CLOSE is sent on the other paths as well, see sendMultipathConnectionCloseOnOtherPaths.
-	var pathID protocol.PathID
-	maxPacketSize := c.maxPacketSize()
 	if c.mp != nil && c.mp.active {
-		id, ok := c.mp.closePathID()
-		if !ok {
-			return nil, errors.New("no path to send the CONNECTION_CLOSE on")
-		}
-		pathID = id
-		maxPacketSize = c.pathMaxPacketSize(c.mp.paths[id])
+		return c.sendMultipathClose(e)
 	}
-	packet, err := c.packConnectionClose(e, maxPacketSize, pathID)
+	var packet *coalescedPacket
+	var err error
+	if transportErr, ok := errors.AsType[*qerr.TransportError](e); ok {
+		packet, err = c.packer.PackConnectionClose(transportErr, c.maxPacketSize(), c.version)
+	} else if applicationErr, ok := errors.AsType[*qerr.ApplicationError](e); ok {
+		packet, err = c.packer.PackApplicationClose(applicationErr, c.maxPacketSize(), c.version)
+	} else {
+		packet, err = c.packer.PackConnectionClose(&qerr.TransportError{
+			ErrorCode:    qerr.InternalError,
+			ErrorMessage: fmt.Sprintf("connection BUG: unspecified error type (msg: %s)", e.Error()),
+		}, c.maxPacketSize(), c.version)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if c.mp != nil && c.mp.active {
-		return packet.buffer.Data, c.sendMultipathConnectionClose(c.mp.paths[pathID], packet)
 	}
 	ecn := c.sentPacketHandler.ECNMode(packet.IsOnlyShortHeaderPacket())
 	c.logCoalescedPacket(packet, ecn)

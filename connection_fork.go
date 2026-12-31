@@ -695,27 +695,97 @@ func (c *Conn) sentPacketAcks(p *shortHeaderPacket) (protocol.PacketNumber, []ac
 	return protocol.InvalidPacketNumber, acks
 }
 
-// packConnectionClose packs a packet containing a CONNECTION_CLOSE frame for the error.
-// Without IETF Multipath QUIC, the path ID is 0.
-func (c *Conn) packConnectionClose(e error, maxPacketSize protocol.ByteCount, pathID protocol.PathID) (*coalescedPacket, error) {
-	multipath := c.mp != nil && c.mp.active
-	transportErr, ok := errors.AsType[*qerr.TransportError](e)
-	if !ok {
-		if applicationErr, ok := errors.AsType[*qerr.ApplicationError](e); ok {
-			if multipath {
-				return c.packer.PackApplicationCloseForPath(pathID, applicationErr, maxPacketSize, c.version)
-			}
-			return c.packer.PackApplicationClose(applicationErr, maxPacketSize, c.version)
-		}
-		transportErr = &qerr.TransportError{
-			ErrorCode:    qerr.InternalError,
-			ErrorMessage: fmt.Sprintf("connection BUG: unspecified error type (msg: %s)", e.Error()),
-		}
+// registerShortHeaderPathPacket registers a 1-RTT packet that isn't coalesced with other packets, if IETF Multipath
+// QUIC is active. Otherwise, it returns false, and the packet is registered by quic-go's code.
+func (c *Conn) registerShortHeaderPathPacket(p *shortHeaderPacket, ecn protocol.ECN, now monotime.Time) bool {
+	if c.mp == nil || !c.mp.active {
+		return false
 	}
-	if multipath {
+	// As in quic-go, STREAM frames are only considered for packets that are not coalesced.
+	if !p.IsPathProbePacket && c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && len(p.StreamFrames) > 0 {
+		c.firstAckElicitingPacketAfterIdleSentTime = now
+	}
+	c.registerPathPacket(p, ecn, now)
+	if p.IsPathProbePacket {
+		return true
+	}
+	c.connIDSentPacket(p)
+	if !p.IsPathMTUProbePacket && (len(p.StreamFrames) > 0 || p.IsAckEliciting()) {
+		c.multipathSentPacket(protocol.PathID(p.PathID), now)
+	}
+	return true
+}
+
+// registerPathPacket registers a 1-RTT packet with the sent packet handler, if IETF Multipath QUIC is active.
+// Otherwise, it returns false, and the packet is registered by quic-go's code.
+func (c *Conn) registerPathPacket(p *shortHeaderPacket, ecn protocol.ECN, now monotime.Time) bool {
+	if c.mp == nil || !c.mp.active {
+		return false
+	}
+	largestAcked := protocol.InvalidPacketNumber
+	var pathAcks []ackhandler.PathAck
+	if !p.IsPathProbePacket {
+		if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && p.IsAckEliciting() {
+			c.firstAckElicitingPacketAfterIdleSentTime = now
+		}
+		largestAcked, pathAcks = c.sentPacketAcks(p)
+	}
+	c.sentPacketHandler.SentPacketForPath(
+		now,
+		p.PacketNumber,
+		largestAcked,
+		p.StreamFrames,
+		p.Frames,
+		protocol.Encryption1RTT,
+		ecn,
+		p.Length,
+		p.IsPathMTUProbePacket,
+		p.IsPathProbePacket,
+		protocol.PathID(p.PathID),
+		pathAcks...,
+	)
+	return true
+}
+
+// connIDSentPacket is called for every datagram sent, except for path probe packets,
+// such that the connection ID used on the path is changed from time to time.
+// p is the 1-RTT packet of the datagram, or nil if it only contains long header packets, which belong to path 0.
+func (c *Conn) connIDSentPacket(p *shortHeaderPacket) {
+	if p != nil && c.mp != nil && c.mp.active {
+		c.peerConnIDs.SentPacket(protocol.PathID(p.PathID))
+		return
+	}
+	c.connIDManager.SentPacket()
+}
+
+// sendMultipathClose sends the CONNECTION_CLOSE on the path that the last packet was received on.
+// It is sent on the other paths as well, see sendMultipathConnectionCloseOnOtherPaths.
+func (c *Conn) sendMultipathClose(e error) ([]byte, error) {
+	id, ok := c.mp.closePathID()
+	if !ok {
+		return nil, errors.New("no path to send the CONNECTION_CLOSE on")
+	}
+	path := c.mp.paths[id]
+	packet, err := c.packPathConnectionClose(e, c.pathMaxPacketSize(path), id)
+	if err != nil {
+		return nil, err
+	}
+	return packet.buffer.Data, c.sendMultipathConnectionClose(path, packet)
+}
+
+// packPathConnectionClose packs a packet containing a CONNECTION_CLOSE frame for the error on a path of
+// IETF Multipath QUIC.
+func (c *Conn) packPathConnectionClose(e error, maxPacketSize protocol.ByteCount, pathID protocol.PathID) (*coalescedPacket, error) {
+	if transportErr, ok := errors.AsType[*qerr.TransportError](e); ok {
 		return c.packer.PackConnectionCloseForPath(pathID, transportErr, maxPacketSize, c.version)
 	}
-	return c.packer.PackConnectionClose(transportErr, maxPacketSize, c.version)
+	if applicationErr, ok := errors.AsType[*qerr.ApplicationError](e); ok {
+		return c.packer.PackApplicationCloseForPath(pathID, applicationErr, maxPacketSize, c.version)
+	}
+	return c.packer.PackConnectionCloseForPath(pathID, &qerr.TransportError{
+		ErrorCode:    qerr.InternalError,
+		ErrorMessage: fmt.Sprintf("connection BUG: unspecified error type (msg: %s)", e.Error()),
+	}, maxPacketSize, c.version)
 }
 
 func (c *Conn) addPath(t *Transport) (*Path, error) {
