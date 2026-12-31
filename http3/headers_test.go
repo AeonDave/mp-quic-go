@@ -10,11 +10,11 @@ import (
 	"slices"
 	"testing"
 
+	quic "github.com/AeonDave/mp-quic-go"
+	"github.com/AeonDave/mp-quic-go/http3/qlog"
+	"github.com/AeonDave/mp-quic-go/testutils/events"
 	ossfuzzseeds "github.com/quic-go/go-ossfuzz-seeds"
 	"github.com/quic-go/qpack"
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3/qlog"
-	"github.com/quic-go/quic-go/testutils/events"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
