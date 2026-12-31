@@ -297,6 +297,7 @@ Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY
 - `sent_packet_handler.go`: `pathRecovery.firstRTTSampleTime`, set in `ReceivedAck` and reset on migration;
   `detectLostPackets` establishes persistent congestion (`updatePersistentCongestion`); `queueProbePacket` calls
   `DeclareProbed`; `detectAndRemoveAckedPackets` removes acknowledged probed packets without processing them.
+
 When quic-go changes the sent packet history, check that the `precedingAcked` value still reaches the next packet
 whenever a packet leaves the history (acknowledged, declared lost or removed). If quic-go implements persistent
 congestion, replace this code with quic-go's, and keep the per-path state.
