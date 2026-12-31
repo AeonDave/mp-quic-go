@@ -2491,12 +2491,8 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 		c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateClosed})
 	}
 
-	// With IETF Multipath QUIC, the closing and draining states last for 3 times the largest PTO among all paths
-	// (section 2.6 of draft-ietf-quic-multipath-21).
-
-	// If this is a remote close we're done here.
-	// After receiving a stateless reset, the endpoint enters the draining period
-	// and doesn't send any further packets (section 10.3.1 of RFC 9000).
+	// If this is a remote close we're done here
+	// The same applies to a stateless reset, which starts the draining period (section 10.3.1 of RFC 9000).
 	if isRemoteClose || (isStatelessReset && !closeErr.immediate) {
 		c.connIDGenerator.ReplaceWithClosed(nil, 3*c.maxPTO(true))
 		return
@@ -2515,11 +2511,7 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 	if err != nil {
 		c.logger.Debugf("Error sending CONNECTION_CLOSE: %s", err)
 	}
-	if c.mp != nil && c.mp.active {
-		c.connIDGenerator.ReplaceWithClosedPaths(c.sendMultipathConnectionCloseOnOtherPaths(e, connClosePacket), 3*c.maxPTO(true))
-		return
-	}
-	c.connIDGenerator.ReplaceWithClosed(connClosePacket, 3*c.maxPTO(true))
+	c.replaceWithClosed(e, connClosePacket)
 }
 
 func (c *Conn) dropEncryptionLevel(encLevel protocol.EncryptionLevel, now monotime.Time) {
@@ -2546,7 +2538,7 @@ func (c *Conn) restoreTransportParameters(params *wire.TransportParameters) {
 		c.logger.Debugf("Restoring Transport Parameters: %s", params)
 	}
 	if c.qlogger != nil {
-		ev := qlog.ParametersRestored{
+		c.qlogger.RecordEvent(qlog.ParametersRestored{
 			ActiveConnectionIDLimit:        params.ActiveConnectionIDLimit,
 			InitialMaxData:                 params.InitialMaxData,
 			InitialMaxStreamDataBidiLocal:  params.InitialMaxStreamDataBidiLocal,
@@ -2557,11 +2549,8 @@ func (c *Conn) restoreTransportParameters(params *wire.TransportParameters) {
 			MaxDatagramFrameSize:           params.MaxDatagramFrameSize,
 			EnableResetStreamAt:            params.EnableResetStreamAt,
 			AddressDiscovery:               qlogAddressDiscovery(params.AddressDiscovery),
-		}
-		if params.HasInitialMaxPathID {
-			ev.InitialMaxPathID = &params.InitialMaxPathID
-		}
-		c.qlogger.RecordEvent(ev)
+			InitialMaxPathID:               qlogInitialMaxPathID(params),
+		})
 	}
 
 	c.peerParams.Store(params)
@@ -2593,16 +2582,9 @@ func (c *Conn) handleTransportParameters(params *wire.TransportParameters) error
 
 	c.peerParams.Store(params)
 	c.packer.SetMaxDatagramFrameSize(params.MaxDatagramFrameSize)
-	// The QUIC Bit is only greased once the peer's transport parameters were processed,
-	// and never based on the transport parameters of a previous connection (section 3.1 of RFC 9287).
-	if c.config.EnableQUICBitGreasing && params.GreaseQUICBit {
-		c.packer.EnableQUICBitGreasing()
-	}
-	if err := c.maybeNegotiateMultipath(params); err != nil {
+	if err := c.negotiateExtensions(params); err != nil {
 		return err
 	}
-	c.maybeNegotiateAddressAdvertisement(params)
-	c.maybeNegotiateAddressDiscovery(params)
 	// On the client side we have to wait for handshake completion.
 	// During a 0-RTT connection, we are only allowed to use the new transport parameters for 1-RTT packets.
 	if c.perspective == protocol.PerspectiveServer {
@@ -2649,8 +2631,7 @@ func (c *Conn) checkTransportParameters(params *wire.TransportParameters) error 
 }
 
 // checkVersionInformation implements the downgrade prevention of RFC 9368, Section 4.
-// The crypto setup already validated the version_information transport parameter when it processed the ClientHello or
-// the EncryptedExtensions, and closes the connection in the cases that are accepted here.
+// The crypto setup validated the transport parameter before, and closes the connection in the cases that are accepted here.
 func (c *Conn) checkVersionInformation(vi *wire.VersionInformation) error {
 	if vi == nil {
 		// A client that reacted to a Version Negotiation packet must close the connection,
@@ -2661,12 +2642,7 @@ func (c *Conn) checkVersionInformation(vi *wire.VersionInformation) error {
 		}
 		return nil
 	}
-	// The client's Chosen Version is the version of its first flight, even if the server switched to a different version.
-	// The server's Chosen Version is the Negotiated Version.
-	version := c.version
-	if c.perspective == protocol.PerspectiveServer {
-		version = c.chosenVersion
-	}
+	version := c.expectedChosenVersion()
 	if vi.ChosenVersion != version {
 		return fmt.Errorf("chosen version %s doesn't match the connection's version %s", vi.ChosenVersion, version)
 	}
@@ -2724,18 +2700,14 @@ func (c *Conn) maxMTU() protocol.ByteCount {
 }
 
 func (c *Conn) triggerSending(now monotime.Time) error {
-	if c.mp != nil && c.mp.active && c.handshakeConfirmed {
+	if c.multipathActive() && c.handshakeConfirmed {
 		return c.triggerSendingMultipath(now)
 	}
 	c.pacingDeadline = 0
 
-	// Path probe packets are not congestion controlled.
-	if c.perspective == protocol.PerspectiveServer && c.handshakeConfirmed {
-		if err := c.sendDuePathChallenges(now); err != nil {
-			return err
-		}
+	if err := c.sendDuePathChallenges(now); err != nil {
+		return err
 	}
-
 	sendMode := c.sentPacketHandler.SendMode(now)
 	switch sendMode {
 	case ackhandler.SendAny:
@@ -2778,11 +2750,7 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		if pm := c.pathManagerOutgoing.Load(); pm != nil {
 			connID, frame, tr, ok := pm.NextPathToProbe()
 			if ok {
-				frames := c.observedAddrProbeFrame(
-					[]ackhandler.Frame{frame},
-					0,
-					rfc9000ObservationTuple(tr.conn.LocalAddr(), c.conn.RemoteAddr()),
-				)
+				frames := c.observedAddrProbeFrame([]ackhandler.Frame{frame}, 0, rfc9000ObservationTuple(tr.conn.LocalAddr(), c.conn.RemoteAddr()))
 				probe, buf, err := c.packer.PackPathProbePacket(connID, frames, c.version)
 				if err != nil {
 					return err
@@ -2791,12 +2759,7 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 				h, _ := c.connIDGenerator.Handler((*packetHandlerMap)(tr))
 				c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, protocol.ECNNon, buf.Len(), false, 0, strconv.FormatInt(int64(h.id), 10))
 				c.registerPackedShortHeaderPacket(probe, protocol.ECNNon, now)
-				// Failing to send a probe packet (e.g. because the new network is unreachable)
-				// must not close the connection. The probe will be declared lost.
-				if _, err := tr.WriteTo(buf.Data, c.conn.RemoteAddr()); err != nil {
-					c.logger.Debugf("failed to send path probe packet: %s", err)
-				}
-				buf.Release()
+				c.writePathProbe(tr, buf, c.conn.RemoteAddr())
 				// There's (likely) more data to send. Loop around again.
 				c.scheduleSending()
 				return nil
@@ -3171,7 +3134,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 }
 
 func (c *Conn) sendConnectionClose(e error) ([]byte, error) {
-	if c.mp != nil && c.mp.active {
+	if c.multipathActive() {
 		return c.sendMultipathClose(e)
 	}
 	var packet *coalescedPacket
@@ -3443,32 +3406,13 @@ func (c *Conn) getPathManager() *pathManagerOutgoing {
 	return c.pathManagerOutgoing.Load()
 }
 
-// AddPath creates a new path that sends packets from the Transport's connection.
-// Without IETF Multipath QUIC, the path can be used to migrate the connection (section 9 of RFC 9000).
-// In this case, AddPath fails until the handshake completes.
-// With IETF Multipath QUIC, it opens a new path of the connection when it is probed.
-// If the client advertised IETF Multipath QUIC, whether the server supports it is only known once the handshake
-// completed. A path added before is created when it is probed: [Path.Probe] waits for the handshake to complete.
-// The Transport needs to stay open until the connection is closed: [Transport.Close] terminates the connection.
-// If the server sent the disable_active_migration transport parameter, paths can only be added once the connection
-// migrated to the server's preferred address (see [PreferredAddress]). With IETF Multipath QUIC, paths are opened to
-// the server address that path 0 uses when the path is created.
-func (c *Conn) AddPath(t *Transport) (*Path, error) {
+// addSinglePath adds a path for connection migration.
+// It fails until the handshake completes.
+// It must not access c.conn, since the run loop replaces it when switching to a new path.
+func (c *Conn) addSinglePath(t *Transport) (*Path, error) {
 	if c.perspective == protocol.PerspectiveServer {
 		return nil, errors.New("server cannot initiate connection migration")
 	}
-	if c.waitForMultipathNegotiation() {
-		if err := t.init(false); err != nil {
-			return nil, err
-		}
-		return newDeferredPath(c, func() (*Path, error) { return c.addPath(t) }), nil
-	}
-	return c.addPath(t)
-}
-
-// addSinglePath adds a path for RFC 9000 connection migration.
-// It must not access c.conn, since the run loop replaces it when switching to a new path.
-func (c *Conn) addSinglePath(t *Transport) (*Path, error) {
 	select {
 	case <-c.handshakeCompleteChan:
 	default:
@@ -3488,12 +3432,11 @@ func (c *Conn) addSinglePath(t *Transport) (*Path, error) {
 		// Called on the run loop every time a PATH_CHALLENGE is sent on the Transport.
 		// The pathReceiver is ignored if the connection is already registered with the Transport.
 		func(id pathID) {
-			runner := (*packetHandlerMap)(t)
 			r := &pathReceiver{Conn: c, id: id}
-			if c.connIDGenerator.AddConnRunner(runner, r) && c.qlogger != nil {
+			if c.connIDGenerator.AddConnRunner((*packetHandlerMap)(t), r) && c.qlogger != nil {
 				c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(id), 10), t.Conn.LocalAddr(), c.conn.RemoteAddr()))
 			}
-			c.resetTokenRunners.AddRunner(runner, r)
+			c.resetTokenRunners.AddRunner((*packetHandlerMap)(t), r)
 		},
 	), nil
 }

@@ -764,6 +764,60 @@ func (c *Conn) ackedOnMultipath(id protocol.PathID) bool {
 	return true
 }
 
+// replaceWithClosed is called after the CONNECTION_CLOSE for the error e was sent in the packet connClosePacket.
+// With IETF Multipath QUIC, a CONNECTION_CLOSE is sent on the other paths as well. The closing state lasts for 3 times
+// the largest PTO among all paths (section 2.6 of draft-ietf-quic-multipath-21).
+func (c *Conn) replaceWithClosed(e error, connClosePacket []byte) {
+	if c.multipathActive() {
+		c.connIDGenerator.ReplaceWithClosedPaths(c.sendMultipathConnectionCloseOnOtherPaths(e, connClosePacket), 3*c.maxPTO(true))
+		return
+	}
+	c.connIDGenerator.ReplaceWithClosed(connClosePacket, 3*c.maxPTO(true))
+}
+
+// qlogInitialMaxPathID returns the initial_max_path_id transport parameter, nil if it wasn't sent.
+func qlogInitialMaxPathID(params *wire.TransportParameters) *protocol.PathID {
+	if !params.HasInitialMaxPathID {
+		return nil
+	}
+	return &params.InitialMaxPathID
+}
+
+// negotiateExtensions is called when the peer's transport parameters were checked and stored.
+func (c *Conn) negotiateExtensions(params *wire.TransportParameters) error {
+	// The QUIC Bit is only greased once the peer's transport parameters were processed,
+	// and never based on the transport parameters of a previous connection (section 3.1 of RFC 9287).
+	if c.config.EnableQUICBitGreasing && params.GreaseQUICBit {
+		c.packer.EnableQUICBitGreasing()
+	}
+	if err := c.maybeNegotiateMultipath(params); err != nil {
+		return err
+	}
+	c.maybeNegotiateAddressAdvertisement(params)
+	c.maybeNegotiateAddressDiscovery(params)
+	return nil
+}
+
+// expectedChosenVersion returns the Chosen Version that the peer has to send in its version_information.
+// The client's Chosen Version is the version of its first flight, even if the server switched to a different version.
+// The server's Chosen Version is the Negotiated Version.
+func (c *Conn) expectedChosenVersion() protocol.Version {
+	if c.perspective == protocol.PerspectiveServer {
+		return c.chosenVersion
+	}
+	return c.version
+}
+
+// writePathProbe sends a probe packet from the Transport of a path (client only, RFC 9000 connection migration),
+// and releases the buffer. Failing to send the packet (e.g. because the network is unreachable) must not close the
+// connection. PATH_CHALLENGE frames will be declared lost.
+func (c *Conn) writePathProbe(tr *Transport, buf *udp.PacketBuffer, addr net.Addr) {
+	if _, err := tr.WriteTo(buf.Data, addr); err != nil {
+		c.logger.Debugf("failed to send path probe packet: %s", err)
+	}
+	buf.Release()
+}
+
 // respondOnProbedPath answers PATH_CHALLENGE frames received on a path that isn't the active path (client only,
 // RFC 9000 connection migration): a path added with AddPath, or the path used for the handshake, after the client
 // switched away from it. The PATH_RESPONSE frames are sent on that path, i.e. from its Transport, using a connection ID
@@ -808,11 +862,7 @@ func (c *Conn) respondOnProbedPath(p receivedPacket, challenges []*wire.PathChal
 	}
 	c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, protocol.ECNNon, buf.Len(), false, 0, tuple)
 	c.registerPackedShortHeaderPacket(probe, protocol.ECNNon, p.rcvTime)
-	// Failing to send the packet (e.g. because the network is unreachable) doesn't close the connection.
-	if _, err := p.transport.WriteTo(buf.Data, p.remoteAddr); err != nil {
-		c.logger.Debugf("failed to send path probe packet: %s", err)
-	}
-	buf.Release()
+	c.writePathProbe(p.transport, buf, p.remoteAddr)
 	return true, nil
 }
 
@@ -1044,7 +1094,7 @@ func (c *Conn) sendPathProbe(
 // (server only, RFC 9000 connection migration): the second PATH_CHALLENGE that validates the path MTU, and the
 // PATH_CHALLENGE that validates the previously active path after the client migrated.
 func (c *Conn) sendDuePathChallenges(now monotime.Time) error {
-	if c.pathManager == nil {
+	if c.pathManager == nil || !c.handshakeConfirmed {
 		return nil
 	}
 	for {
@@ -1342,6 +1392,29 @@ func (c *Conn) packPathConnectionClose(e error, maxPacketSize protocol.ByteCount
 		ErrorCode:    qerr.InternalError,
 		ErrorMessage: fmt.Sprintf("connection BUG: unspecified error type (msg: %s)", e.Error()),
 	}, maxPacketSize, c.version)
+}
+
+// AddPath creates a new path that sends packets from the Transport's connection.
+// Without IETF Multipath QUIC, the path can be used to migrate the connection (section 9 of RFC 9000).
+// In this case, AddPath fails until the handshake completes.
+// With IETF Multipath QUIC, it opens a new path of the connection when it is probed.
+// If the client advertised IETF Multipath QUIC, whether the server supports it is only known once the handshake
+// completed. A path added before is created when it is probed: [Path.Probe] waits for the handshake to complete.
+// The Transport needs to stay open until the connection is closed: [Transport.Close] terminates the connection.
+// If the server sent the disable_active_migration transport parameter, paths can only be added once the connection
+// migrated to the server's preferred address (see [PreferredAddress]). With IETF Multipath QUIC, paths are opened to
+// the server address that path 0 uses when the path is created.
+func (c *Conn) AddPath(t *Transport) (*Path, error) {
+	if c.perspective == protocol.PerspectiveServer {
+		return nil, errors.New("server cannot initiate connection migration")
+	}
+	if c.waitForMultipathNegotiation() {
+		if err := t.init(false); err != nil {
+			return nil, err
+		}
+		return newDeferredPath(c, func() (*Path, error) { return c.addPath(t) }), nil
+	}
+	return c.addPath(t)
 }
 
 func (c *Conn) addPath(t *Transport) (*Path, error) {
