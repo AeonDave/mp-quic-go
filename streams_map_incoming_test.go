@@ -153,7 +153,7 @@ func TestStreamsMapIncomingAcceptingStreams(t *testing.T) {
 	})
 }
 
-// Regression test for https://github.com/AeonDave/mp-quic-go/pull/6457.
+// Regression test for https://github.com/quic-go/quic-go/pull/6457.
 // The race is only hit occasionally. Run with -race -count=1000 to reproduce it.
 func TestStreamsMapIncomingConcurrentAcceptStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -116,7 +116,7 @@ func TestNATRebinding(t *testing.T) {
 // Probing the new path after a NAT rebinding uses one of the client's connection IDs.
 // Unless the server retires the old connection ID when switching to the new path,
 // it runs out of connection IDs after a few rebindings, and can't switch paths anymore, see
-// https://github.com/AeonDave/mp-quic-go/issues/5965.
+// https://github.com/quic-go/quic-go/issues/5965.
 func TestNATRebindingRepeated(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		router := newNATRouter(

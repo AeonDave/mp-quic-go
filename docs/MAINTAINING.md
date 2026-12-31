@@ -480,7 +480,8 @@ Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY
 - `internal/ackhandler/persistent_congestion.go`: the `persistentCongestionDetector` of a path. It keeps the packet
   numbers acknowledged since the first packet in the history, the packets declared lost since the last detection, and
   the packets whose frames were retransmitted in a PTO probe packet (`packetProbed`). quic-go removes the latter from
-  its history, but their loss can still establish persistent congestion.
+  its history, but their loss can still establish persistent congestion. A migration or a Retry doesn't reset this
+  state: only packets sent after the first RTT sample count, and the next sample is taken after either of them.
 - `internal/ackhandler/multipath_sent_path.go`: `detectPersistentCongestion` runs after every loss detection
   (`hooks.lossDetectionDone`). It declares probed packets lost with the thresholds of `detectLostPackets`, and takes
   the time of the first RTT sample.
@@ -555,10 +556,9 @@ of the interop tests, the fuzzing scripts) were changed by hand. A merge keeps t
 quic-go adds to such a file needs to be rewritten in the merge commit.
 
 The mechanical commits up to 38756a9a followed different rules: they also rewrote the links, and didn't name the
-imports of the root package. Both were corrected afterwards, except for two links in test files, so against 38756a9a
-these corrections count as changes to quic-go files. Expect the footprint to drop with the first sync done with the
-script: when the script was added, 91 quic-go non-test files differed from 38756a9a, and 73 from 20b2c26e rewritten
-by the current rules. Until that sync, the script notes that the rules changed since 38756a9a.
+imports of the root package. Both were corrected afterwards, so against 38756a9a these corrections count as changes to
+quic-go files. Expect the footprint to drop with the first sync done with the script: when the script was added, 91
+quic-go non-test files differed from 38756a9a, and 73 from 20b2c26e rewritten by the current rules. Until that sync, the script notes that the rules changed since 38756a9a.
 
 To backport a single quic-go commit between syncs:
 
