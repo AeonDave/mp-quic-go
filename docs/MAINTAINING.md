@@ -109,6 +109,51 @@ A `Path` keeps the pointer it got when it was created (`mpPathHandle.mp`).
 The fields of `multipathState` belong to the run loop. Other goroutines don't access them: they post an `mpRequest`
 (`postRequest`, which takes its own lock), or read the snapshot that `Conn.Paths` returns (`mpPaths`).
 
+### Conn
+
+The fields that this module adds to the `Conn` are in `connExtension` (`connection_fork.go`), which the `Conn` embeds
+with one line. Fields of an embedded struct can't be set in a composite literal of the `Conn`, so the constructors and
+the tests assign them afterwards, or use `connExtension{...}`. The struct has no exported fields or methods, since they
+would become part of the API of the `Conn`. Two of quic-go's own fields have another type: `sentPacketHandler` and
+`receivedPacketHandler` use the `Multipath...` types of `internal/ackhandler`.
+
+The following functions call this module's code through hooks. After a conflict in one of them, take quic-go's version
+and insert the calls again. This doesn't work for the rest of `handleShortHeaderPacket`, from the check for duplicate
+packets on: this module changed the logic there (see [Connection migration](#connection-migration)), so merge it by hand.
+
+| Function | Hook | Position |
+|---|---|---|
+| `newConnection`, `newClientConnection` | `s.initExtension(runner, &w.pathReceiver, clientDestConnID)` (client: `protocol.ConnectionID{}`) | right after `s.connIDManager` is created, before `preSetup` and the use of the token store |
+| | `s.extendTransportParameters(params, srcConnID, destConnID, preferredAddr)` (client: `nil`) | after the last change to `params`, before `qlogTransportParameters` |
+| | `s.extendPacking()` | after `s.packer` and `s.unpacker` are created |
+| `newConnection` | `useTicketFor0RTT(conf.zeroRTTReplayCache)`, `conf.serverPreferredVersions()` | arguments of `NewCryptoSetupServer` |
+| `newClientConnection` | `s.config.Versions`, `hasNegotiatedVersion` | arguments of `NewCryptoSetupClient` |
+| `handleShortHeaderPacket` | `mpPathID, newPath, ok := c.receivePath(destConnID, p, countBytes, datagramPayloadChecksum)` | after the connection ID is parsed, before the packet is decrypted. If `ok` is false, return `false, nil` |
+| | `c.unpackShortHeader(mpPathID, p)` | instead of `c.unpacker.UnpackShortHeader` |
+| | `c.unpackedOnPath(mpPathID, newPath, destConnID, p, pn, datagramPayloadChecksum)` | after the error handling of the decryption, instead of the assignment to `largestRcvdAppData`. If it returns false, return `false, nil` |
+| `registerPackedShortHeaderPacket` | `c.registerShortHeaderPathPacket(&p, ecn, now)` | first statement. If it returns true, return |
+| `sendPackedCoalescedPacket` | `&& !c.registerPathPacket(p, ecn, now)` | condition of the block that registers `packet.shortHdrPacket` |
+| | `c.connIDSentPacket(packet.shortHdrPacket)` | instead of `c.connIDManager.SentPacket()` |
+| `sendConnectionClose` | `return c.sendMultipathClose(e)` | first statement, if `c.mp != nil && c.mp.active` |
+
+`handleShortHeaderPacket` also counts the received bytes in the two cases that `receivePath` can't handle: when the
+connection ID can't be parsed (`countBytes`), and when a packet that would open a new path can't be decrypted
+(`newPath`).
+
+Apart from the hooks and two links in comments, the constructors only differ from quic-go in the `preferredAddr`
+parameter, the pointer type of `VersionInformation` and the key of the token store. `initExtension` replaces the callbacks that quic-go passes to
+`newConnIDManager`, so that reset tokens are registered with all Transports. `extendPacking` uses the methods
+`SetAmplificationBudget`, `Set0RTTVersion` and `AllowGreasedQUICBit` of the `packer` and `unpacker` interfaces, and not
+type assertions: if quic-go changes the packer, the hook doesn't compile, instead of failing at run time.
+
+Without IETF Multipath QUIC, sent packets are registered by quic-go's code, using `SentPacket`. If quic-go changes what
+`registerPackedShortHeaderPacket` or `sendPackedCoalescedPacket` do for a 1-RTT packet, make the same change to
+`registerShortHeaderPathPacket` or `registerPathPacket`. This includes when
+`firstAckElicitingPacketAfterIdleSentTime` is set: quic-go considers STREAM frames only for packets that are not
+coalesced. The same applies to `sendConnectionClose` and `packPathConnectionClose`.
+
+Removing a call from the table fails a test of the root package. For a new hook, add a test that does the same.
+
 ### internal/ackhandler
 
 Methods with a quic-go name keep quic-go's signature and refer to path 0. The variant that takes a path is called
@@ -217,6 +262,9 @@ The selected path only applies once the 1-RTT sealer was requested: the long hea
 belong to path 0. Connections that don't use multipath don't have the adapters. Code outside of
 `packet_packer_fork.go` must only use the methods of `pathPacker`, and not rely on how a path is selected.
 
+The adapters cost about 43 ns per packet on connections that use multipath, which was accepted in exchange for keeping
+quic-go's code.
+
 The remaining changes to `packet_packer.go` are calls to functions in `packet_packer_fork.go`:
 
 - `composeAckOnlyPacket`, `hasPathFrames` and `appendPathFrames` add the PATH_ACK frames of other paths, the frames
@@ -300,7 +348,7 @@ implemented in `preferred_address.go`. It changes these core files:
 - `conn_id_generator.go`: `IssuePreferredAddressConnID` issues the connection ID with sequence number 1.
 - `conn_id_manager.go`: `AddFromPreferredAddressForPath` keeps that connection ID for the client's migration.
 - `connection.go`: the server distinguishes the path from the preferred address in `handleShortHeaderPacket`, and drops
-  packets received on the original address after the migration. The client's migration is driven by
+  packets received on the original address after the migration (`unpackedOnPath`). The client's migration is driven by
   `handlePreferredAddrTimers` (run loop and `maybeResetTimer`), `handlePathResponseFrame` and
   `handleHandshakeConfirmed`. `addSinglePath` allows migration after the client migrated to the preferred address,
   even if the server sent `disable_active_migration`.
