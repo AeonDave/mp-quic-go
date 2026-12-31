@@ -631,10 +631,14 @@ func (c *Conn) migrateToPreferredAddr(now monotime.Time) {
 		m.state = preferredAddrMigrated
 		c.connIDManager.UseConnIDForPath(preferredAddrPathID, invalidPathID)
 		c.conn.ChangeRemoteAddr(m.addr, packetInfo{})
-		initialPacketSize := protocol.ByteCount(c.config.InitialPacketSize)
+		initialPacketSize := c.config.newPathPacketSize()
 		c.sentPacketHandler.MigratedPath(now, initialPacketSize)
+		c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 		if c.mtuDiscoverer != nil {
-			c.mtuDiscoverer.Reset(now, initialPacketSize, c.peerMaxUDPPayloadSize())
+			c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
+			if !c.config.DisablePathMTUDiscovery && c.conn.capabilities().DF {
+				c.mtuDiscoverer.Start(now)
+			}
 		}
 		c.observedAddrPathSwitched(0, rfc9000ObservationTuple(c.conn.LocalAddr(), m.addr))
 	}

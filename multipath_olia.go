@@ -488,6 +488,11 @@ func (o *OLIACongestionControl) OnPersistentCongestion() {
 	o.publishLocked()
 }
 
+// OnSpuriousLoss is called when a packet that was declared lost is acknowledged.
+// The window reduction is not undone: OLIA's inter-loss statistics, which the controllers of the other paths depend on,
+// were already updated for the loss event. quic-go only undoes the reductions of its Reno controller.
+func (o *OLIACongestionControl) OnSpuriousLoss(protocol.PacketNumber) {}
+
 // recordLossLocked updates ℓ_r for a new loss event.
 func (o *OLIACongestionControl) recordLossLocked() {
 	// Like Linux, only start a new inter-loss interval if bytes were acknowledged since the last loss.

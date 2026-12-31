@@ -453,7 +453,7 @@ func TestInitiateKeyUpdateAfterSendingMaxPackets(t *testing.T) {
 
 func TestKeyUpdateEnforceACKKeyPhase(t *testing.T) {
 	const firstKeyUpdateInterval = 5
-	setKeyUpdateIntervals(t, firstKeyUpdateInterval, protocol.KeyUpdateInterval)
+	setKeyUpdateIntervals(t, firstKeyUpdateInterval, defaultKeyUpdateInterval)
 
 	_, server, eventRecorder := setupEndpoints(t, utils.NewRTTStats())
 	server.SetHandshakeConfirmed()
@@ -1031,7 +1031,7 @@ func setupMultipathEndpoints(t *testing.T, serverRTTStats *utils.RTTStats, maxPT
 
 func TestMultipathKeyUpdateWithReorderingOnOtherPath(t *testing.T) {
 	const firstKeyUpdateInterval = 5
-	setKeyUpdateIntervals(t, firstKeyUpdateInterval, protocol.KeyUpdateInterval)
+	setKeyUpdateIntervals(t, firstKeyUpdateInterval, defaultKeyUpdateInterval)
 
 	client, server, serverEvents := setupMultipathEndpoints(t, utils.NewRTTStats(), time.Second)
 	server.SetHandshakeConfirmed()
@@ -1505,7 +1505,7 @@ func TestMultipathAEADLimitReached(t *testing.T) {
 
 func TestMultipathKeyUpdateCountsPacketsOnAllPaths(t *testing.T) {
 	const firstKeyUpdateInterval = 30
-	setKeyUpdateIntervals(t, firstKeyUpdateInterval, protocol.KeyUpdateInterval)
+	setKeyUpdateIntervals(t, firstKeyUpdateInterval, defaultKeyUpdateInterval)
 
 	t.Run("sending", func(t *testing.T) {
 		_, server, _ := setupMultipathEndpoints(t, utils.NewRTTStats(), time.Second)

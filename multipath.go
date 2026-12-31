@@ -525,7 +525,7 @@ func (c *Conn) maybeNegotiateMultipath(params *wire.TransportParameters) error {
 // for the unused path IDs, such that the client can open new paths (sections 2.3, 3.2 and 3.2.1 of the draft).
 func (c *Conn) activateMultipath() error {
 	c.mp.active = true
-	c.mp.paths[0].maxDatagramSize = protocol.ByteCount(c.config.InitialPacketSize)
+	c.mp.paths[0].maxDatagramSize = c.maxPacketSize()
 	if c.config.MultipathCongestionControl == MultipathCongestionControlOLIA {
 		// Every path has its own congestion controller, coupled to the controllers of the other paths
 		// (section 5.3 of draft-ietf-quic-multipath-21). The factory also creates the controller of path 0,

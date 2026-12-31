@@ -130,15 +130,15 @@ func TestPacketDuplicateDetection(t *testing.T) {
 
 	for _, encLevel := range encLevels {
 		// first, packet 3 is not a duplicate
-		require.False(t, handler.IsPotentiallyDuplicate(3, encLevel, 0))
+		require.False(t, handler.IsPotentiallyDuplicate(3, encLevel.PacketNumberSpace(), 0))
 		require.NoError(t, handler.ReceivedPacket(3, protocol.ECNNon, encLevel, sendTime, true, 0))
 		// now packet 3 is considered a duplicate
-		require.True(t, handler.IsPotentiallyDuplicate(3, encLevel, 0))
+		require.True(t, handler.IsPotentiallyDuplicate(3, encLevel.PacketNumberSpace(), 0))
 	}
 
 	// 1-RTT
-	require.True(t, handler.IsPotentiallyDuplicate(3, protocol.Encryption1RTT, 0))
-	require.False(t, handler.IsPotentiallyDuplicate(4, protocol.Encryption1RTT, 0))
+	require.True(t, handler.IsPotentiallyDuplicate(3, protocol.PacketNumberSpaceAppData, 0))
+	require.False(t, handler.IsPotentiallyDuplicate(4, protocol.PacketNumberSpaceAppData, 0))
 	require.NoError(t, handler.ReceivedPacket(4, protocol.ECNNon, protocol.Encryption1RTT, sendTime, true, 0))
-	require.True(t, handler.IsPotentiallyDuplicate(4, protocol.Encryption1RTT, 0))
+	require.True(t, handler.IsPotentiallyDuplicate(4, protocol.PacketNumberSpaceAppData, 0))
 }

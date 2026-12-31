@@ -74,7 +74,7 @@ func testMultipathPersistentCongestionPerPath(t *testing.T, olia bool) {
 	time.Sleep(rtt)
 	ackPath(pathID, last)
 
-	minCwnd := 2 * protocol.ByteCount(c.config.InitialPacketSize)
+	minCwnd := 2 * c.config.newPathPacketSize()
 	cwnd, inFlight, ok := sph.PathCongestionState(pathID)
 	require.True(t, ok)
 	require.Zero(t, inFlight)

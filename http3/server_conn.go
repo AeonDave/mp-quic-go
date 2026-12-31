@@ -138,8 +138,8 @@ func (c *RawServerConn) handleRequestStream(str *stateTrackingStream) {
 		c.rejectWithHeaderFieldsTooLarge(str)
 		return
 	}
-	headerBlock := make([]byte, hf.Length)
-	if _, err := io.ReadFull(str, headerBlock); err != nil {
+	headerBlock, err := readHeaderBlock(str, hf.Length)
+	if err != nil {
 		maybeQlogInvalidHeadersFrame(qlogger, str.StreamID(), hf.Length)
 		// The stream ended in the middle of the HEADERS frame (section 7.1 of RFC 9114).
 		if err == io.EOF || err == io.ErrUnexpectedEOF {

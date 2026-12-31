@@ -25,6 +25,9 @@ import (
 	"github.com/AeonDave/mp-quic-go/internal/qerr"
 	"github.com/AeonDave/mp-quic-go/internal/utils"
 	"github.com/AeonDave/mp-quic-go/internal/wire"
+	"github.com/AeonDave/mp-quic-go/qlog"
+	"github.com/AeonDave/mp-quic-go/qlogwriter"
+	"github.com/AeonDave/mp-quic-go/testutils/events"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -42,6 +45,7 @@ type testPacketPacker struct {
 	framer              *MockFrameSource
 	ackFramer           *MockAckFrameSource
 	retransmissionQueue *retransmissionQueue
+	Recorder            *events.Recorder
 }
 
 func newTestPacketPacker(t *testing.T, mockCtrl *gomock.Controller, pers protocol.Perspective) *testPacketPacker {
@@ -53,7 +57,8 @@ func newTestPacketPacker(t *testing.T, mockCtrl *gomock.Controller, pers protoco
 	framer := NewMockFrameSource(mockCtrl)
 	ackFramer := NewMockAckFrameSource(mockCtrl)
 	sealingManager := NewMockSealingManager(mockCtrl)
-	datagramQueue := newDatagramQueue(func() {}, utils.DefaultLogger)
+	qlogger := &events.Recorder{}
+	datagramQueue := newDatagramQueue(func() {}, utils.DefaultLogger, qlogger)
 	retransmissionQueue := newRetransmissionQueue()
 	return &testPacketPacker{
 		pnManager:           pnManager,
@@ -64,6 +69,7 @@ func newTestPacketPacker(t *testing.T, mockCtrl *gomock.Controller, pers protoco
 		ackFramer:           ackFramer,
 		datagramQueue:       datagramQueue,
 		retransmissionQueue: retransmissionQueue,
+		Recorder:            qlogger,
 		packer: newPacketPacker(
 			protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8}),
 			func() protocol.ConnectionID { return destConnID },
@@ -76,6 +82,7 @@ func newTestPacketPacker(t *testing.T, mockCtrl *gomock.Controller, pers protoco
 			ackFramer,
 			datagramQueue,
 			pers,
+			qlogger,
 		),
 	}
 }
@@ -179,10 +186,12 @@ func testPackLongHeaders(t *testing.T, includeACK bool) {
 	tp.packer.SetToken(token)
 	now := monotime.Now()
 
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen3)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x24))
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen4)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x42))
+	gomock.InOrder(
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen3),
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x24)),
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen4),
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x42)),
+	)
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, now, false, gomock.Any())
@@ -240,7 +249,7 @@ func testPackLongHeaders(t *testing.T, includeACK bool) {
 func TestPackCoalescedAckOnlyPacketNothingToSend(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveClient)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
 	// the packet number is not popped
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
@@ -258,12 +267,44 @@ func TestPackInitialAckOnlyPacket(t *testing.T) {
 	t.Run("server", func(t *testing.T) { testPackInitialAckOnlyPacket(t, protocol.PerspectiveServer) })
 }
 
+func TestPackOversizedInitialPacket(t *testing.T) {
+	for _, kind := range []string{"coalesced", "connection close", "PTO probe"} {
+		t.Run(kind, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveClient)
+			tp.packer.SetToken(make([]byte, protocol.MaxPacketBufferSize))
+			tp.sealingManager.EXPECT().GetInitialSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
+			tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(1), protocol.PacketNumberLen1)
+			tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(1))
+
+			var p *coalescedPacket
+			var err error
+			switch kind {
+			case "coalesced":
+				ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}}
+				tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any()).Return(ack)
+				p, err = tp.packer.PackCoalescedPacket(true, protocol.MinInitialPacketSize, monotime.Now(), protocol.Version1, 0)
+			case "connection close":
+				tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
+				tp.sealingManager.EXPECT().Get0RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
+				tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
+				p, err = tp.packer.PackConnectionClose(&qerr.TransportError{ErrorCode: qerr.ProtocolViolation}, protocol.MinInitialPacketSize, protocol.Version1, 0)
+			case "PTO probe":
+				tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any())
+				p, err = tp.packer.PackPTOProbePacket(protocol.EncryptionInitial, protocol.MinInitialPacketSize, true, monotime.Now(), protocol.Version1, 0)
+			}
+			require.ErrorContains(t, err, "packet too large")
+			require.Nil(t, p)
+		})
+	}
+}
+
 func testPackInitialAckOnlyPacket(t *testing.T, pers protocol.Perspective) {
 	const maxPacketSize protocol.ByteCount = 1234
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, pers)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}}
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any()).Return(ack)
@@ -291,8 +332,8 @@ func TestPack1RTTAckOnlyPacket(t *testing.T) {
 	const maxPacketSize protocol.ByteCount = 1300
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveClient)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 10}}}
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any()).Return(ack)
@@ -311,8 +352,8 @@ func TestPack0RTTPacket(t *testing.T) {
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any())
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	cf := ackhandler.Frame{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}
 	tp.framer.EXPECT().HasData().Return(true)
 	// TODO: check sizes
@@ -345,10 +386,10 @@ func TestPack0RTTPacketUsingChosenVersion(t *testing.T) {
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any()).Return(
 		&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 2}}},
 	)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x24))
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x24))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	cf := ackhandler.Frame{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.framer.EXPECT().Append(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
@@ -405,10 +446,10 @@ func testPackCoalescedAppData(t *testing.T, withAck bool) {
 
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x24))
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x24))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(nil, handshake.ErrKeysDropped)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
@@ -466,22 +507,24 @@ func testPackConnectionCloseCoalesced(t *testing.T, pers protocol.Perspective) {
 	const maxPacketSize protocol.ByteCount = 1234
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, pers)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(1), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(1))
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(2), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(2))
+	gomock.InOrder(
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(1), protocol.PacketNumberLen2),
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(1)),
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(2), protocol.PacketNumberLen2),
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(2)),
+	)
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	switch pers {
 	case protocol.PerspectiveClient:
 		tp.sealingManager.EXPECT().Get0RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 		tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
-		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(3), protocol.PacketNumberLen2)
-		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(3))
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(3), protocol.PacketNumberLen2)
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(3))
 	case protocol.PerspectiveServer:
 		tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
-		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(3), protocol.PacketNumberLen2)
-		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(3))
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(3), protocol.PacketNumberLen2)
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(3))
 	}
 	p, err := tp.packer.PackApplicationClose(&qerr.ApplicationError{
 		ErrorCode:    0x1337,
@@ -554,8 +597,8 @@ func TestPackConnectionCloseCoalescedClient1RTT(t *testing.T) {
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	for i, encLevel := range []protocol.EncryptionLevel{protocol.EncryptionInitial, protocol.EncryptionHandshake, protocol.Encryption1RTT} {
 		pn := protocol.PacketNumber(i + 1)
-		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), encLevel).Return(pn, protocol.PacketNumberLen2)
-		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), encLevel).Return(pn)
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), encLevel.PacketNumberSpace()).Return(pn, protocol.PacketNumberLen2)
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), encLevel.PacketNumberSpace()).Return(pn)
 	}
 	p, err := tp.packer.PackApplicationClose(&qerr.ApplicationError{ErrorMessage: "connection closed"}, maxPacketSize, protocol.Version1, 0)
 	require.NoError(t, err)
@@ -568,8 +611,8 @@ func TestPackConnectionCloseCoalescedClient1RTT(t *testing.T) {
 func TestPackConnectionCloseCryptoError(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(nil, handshake.ErrKeysDropped)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
@@ -592,8 +635,8 @@ func TestPackConnectionCloseCryptoError(t *testing.T) {
 func TestPackConnectionClose1RTT(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(nil, handshake.ErrKeysDropped)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysDropped)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
@@ -615,7 +658,7 @@ func TestPackConnectionClose1RTT(t *testing.T) {
 func TestPack1RTTPacketNothingToSend(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
 	// don't expect any calls to PopPacketNumber
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any())
@@ -628,7 +671,7 @@ func TestPack1RTTPacketNothingToSend(t *testing.T) {
 func TestPackPacketNumberExhaustion(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.MaxPacketNumber, protocol.PacketNumberLen4)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.MaxPacketNumber, protocol.PacketNumberLen4)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
@@ -640,8 +683,8 @@ func TestPackPacketNumberExhaustion(t *testing.T) {
 func TestPack1RTTPacketWithData(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
@@ -686,8 +729,8 @@ func TestPack1RTTPacketWithData(t *testing.T) {
 func TestPack1RTTPacketWithACK(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Largest: 42, Smallest: 1}}}
 	tp.framer.EXPECT().HasData()
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any()).Return(ack)
@@ -724,8 +767,8 @@ func TestPack1RTTPacketWithObservedAddress(t *testing.T) {
 	f := &wire.ObservedAddressFrame{SequenceNumber: 1, Address: netip.MustParseAddrPort("192.0.2.1:443")}
 	src := &testObservedAddressSource{frame: f}
 	tp.packer.EnableAddressDiscovery(src)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
 	// an ACK is only added if one is queued, since the packet is sent anyway
@@ -737,7 +780,7 @@ func TestPack1RTTPacketWithObservedAddress(t *testing.T) {
 	require.Equal(t, 1, src.appends)
 
 	// nothing else to send
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any())
@@ -757,8 +800,8 @@ func TestPack0RTTPacketWithoutObservedAddress(t *testing.T) {
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.EncryptionInitial, gomock.Any(), true, gomock.Any())
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption0RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	cf := ackhandler.Frame{Frame: &wire.MaxDataFrame{MaximumData: 0x1337}}
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.framer.EXPECT().Append(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
@@ -778,8 +821,8 @@ func TestPack0RTTPacketWithoutObservedAddress(t *testing.T) {
 func TestPackPathChallengeAndPathResponse(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
@@ -844,8 +887,8 @@ func packPathResponsePacket(t *testing.T, budget func(protocol.PathID) protocol.
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.packer.amplificationBudget = budget
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
@@ -862,8 +905,8 @@ func packPathResponsePacket(t *testing.T, budget func(protocol.PathID) protocol.
 func TestPackNoPaddingWithoutPathResponse(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
@@ -892,10 +935,10 @@ func packCoalescedPathResponsePacket(t *testing.T, budget protocol.ByteCount) []
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.packer.amplificationBudget = func(protocol.PathID) protocol.ByteCount { return budget }
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x24))
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x24), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x24))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(nil, handshake.ErrKeysDropped)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
@@ -917,8 +960,8 @@ func TestPackDatagramFrames(t *testing.T) {
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any())
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.datagramQueue.Add(&wire.DatagramFrame{
 		DataLenPresent: true,
@@ -932,6 +975,7 @@ func TestPackDatagramFrames(t *testing.T) {
 	require.IsType(t, &wire.DatagramFrame{}, p.Frames[0].Frame)
 	require.Equal(t, []byte("foobar"), p.Frames[0].Frame.(*wire.DatagramFrame).Data)
 	require.NotEmpty(t, buffer.Data)
+	require.Empty(t, tp.Recorder.Events(qlog.DatagramDropped{}))
 }
 
 func TestPackLargeDatagramFrame(t *testing.T) {
@@ -941,8 +985,8 @@ func TestPackLargeDatagramFrame(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any()).Return(&wire.AckFrame{AckRanges: []wire.AckRange{{Largest: 100}}})
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	f := &wire.DatagramFrame{DataLenPresent: true, Data: make([]byte, maxPacketSize-10)}
 	tp.datagramQueue.Add(f)
@@ -954,18 +998,24 @@ func TestPackLargeDatagramFrame(t *testing.T) {
 	require.Empty(t, p.Frames)
 	require.NotEmpty(t, buffer.Data)
 	require.Equal(t, f, tp.datagramQueue.Peek()) // make sure the frame is still there
+	require.Empty(t, tp.Recorder.Events(qlog.DatagramDropped{}))
 
 	// Now try packing again, but with a smaller packet size.
 	// The DATAGRAM frame should now be dropped, as we can't expect to ever be able tosend it out.
 	const newMaxPacketSize = maxPacketSize - 10
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), true, gomock.Any())
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData()
 	buffer = getPacketBuffer()
 	p, err = tp.packer.AppendPacket(buffer, newMaxPacketSize, monotime.Now(), protocol.Version1, 0)
 	require.ErrorIs(t, err, errNothingToPack)
 	require.Nil(t, tp.datagramQueue.Peek()) // make sure the frame is gone
+	require.Equal(t, []qlogwriter.Event{qlog.DatagramDropped{
+		Direction: qlog.DirectionSending,
+		Raw:       qlog.RawInfo{Length: len(f.Data)},
+		Trigger:   "too_large",
+	}}, tp.Recorder.Events(qlog.DatagramDropped{}))
 }
 
 func TestPackRetransmissions(t *testing.T) {
@@ -974,8 +1024,8 @@ func TestPackRetransmissions(t *testing.T) {
 	f := &wire.CryptoFrame{Data: []byte("Initial")}
 	tp.retransmissionQueue.addInitial(f)
 	tp.retransmissionQueue.addHandshake(&wire.CryptoFrame{Data: []byte("Handshake")})
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionInitial).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceInitial).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.sealingManager.EXPECT().GetHandshakeSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(nil, handshake.ErrKeysNotYetAvailable)
@@ -992,8 +1042,8 @@ func TestPackRetransmissions(t *testing.T) {
 func packMaxNumNonAckElicitingAcks(t *testing.T, tp *testPacketPacker, mockCtrl *gomock.Controller, maxPacketSize protocol.ByteCount) {
 	t.Helper()
 	for range protocol.MaxNonAckElicitingAcks {
-		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+		tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+		tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 		tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 		tp.framer.EXPECT().HasData().Return(true)
 		tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any()).Return(
@@ -1016,7 +1066,7 @@ func TestPackEvery20thPacketAckEliciting(t *testing.T) {
 	packMaxNumNonAckElicitingAcks(t, tp, mockCtrl, maxPacketSize)
 
 	// Now there's nothing to send, so we shouldn't generate a packet just to send a PING
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
 	tp.framer.EXPECT().HasData().Return(true)
@@ -1025,8 +1075,8 @@ func TestPackEvery20thPacketAckEliciting(t *testing.T) {
 	require.ErrorIs(t, err, errNothingToPack)
 
 	// Now we have an ACK to send. We should bundle a PING to make the packet ack-eliciting.
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any()).Return(
@@ -1040,8 +1090,8 @@ func TestPackEvery20thPacketAckEliciting(t *testing.T) {
 	require.Nil(t, p.Frames[0].Handler) // make sure the PING is not retransmitted if lost
 
 	// make sure the next packet doesn't contain another PING
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any()).Return(
@@ -1057,8 +1107,8 @@ func TestPackEvery20thPacketAckEliciting(t *testing.T) {
 func TestPackLongHeaderPadToAtLeast4Bytes(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen1)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.EncryptionHandshake).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen1)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceHandshake).Return(protocol.PacketNumber(0x42))
 
 	sealer := newMockShortHeaderSealer(mockCtrl)
 	tp.sealingManager.EXPECT().GetInitialSealer().Return(nil, handshake.ErrKeysDropped)
@@ -1104,8 +1154,8 @@ func TestPackShortHeaderPadToAtLeast4Bytes(t *testing.T) {
 
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen1)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen1)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	sealer := newMockShortHeaderSealer(mockCtrl)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(sealer, nil)
 	tp.framer.EXPECT().HasData().Return(true)
@@ -1178,8 +1228,8 @@ func testPackProbePacket(t *testing.T, encLevel protocol.EncryptionLevel, perspe
 		tp.packer.handshakeStream.Write(cryptoData)
 	}
 	tp.ackFramer.EXPECT().GetAckFrame(encLevel, gomock.Any(), false, gomock.Any())
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), encLevel).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), encLevel).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), encLevel.PacketNumberSpace()).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), encLevel.PacketNumberSpace()).Return(protocol.PacketNumber(0x42))
 
 	p, err := tp.packer.PackPTOProbePacket(encLevel, maxPacketSize, false, monotime.Now(), protocol.Version1, 0)
 	require.NoError(t, err)
@@ -1211,8 +1261,8 @@ func TestPack1RTTProbePacket(t *testing.T) {
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
 	tp.ackFramer.EXPECT().GetAckFrame(protocol.Encryption1RTT, gomock.Any(), false, gomock.Any())
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x42))
 	tp.framer.EXPECT().HasData().Return(true)
 	tp.framer.EXPECT().Append(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), protocol.Version1).DoAndReturn(
 		func(cf []ackhandler.Frame, sf []ackhandler.StreamFrame, size protocol.ByteCount, _ monotime.Time, v protocol.Version) ([]ackhandler.Frame, []ackhandler.StreamFrame, protocol.ByteCount) {
@@ -1260,7 +1310,7 @@ func testPackPTOProbePacketNothingToPack(t *testing.T, encLevel protocol.Encrypt
 		tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil).Times(2)
 		tp.framer.EXPECT().HasData().Times(2)
 	}
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), encLevel).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2).MaxTimes(2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), encLevel.PacketNumberSpace()).Return(protocol.PacketNumber(0x42), protocol.PacketNumberLen2).MaxTimes(2)
 	tp.ackFramer.EXPECT().GetAckFrame(encLevel, gomock.Any(), true, gomock.Any()).Times(2)
 
 	// don't force a PING to be sent
@@ -1269,7 +1319,7 @@ func testPackPTOProbePacketNothingToPack(t *testing.T, encLevel protocol.Encrypt
 	require.Nil(t, packet)
 
 	// now force a PING to be sent
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), encLevel).Return(protocol.PacketNumber(0x42))
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), encLevel.PacketNumberSpace()).Return(protocol.PacketNumber(0x42))
 	packet, err = tp.packer.PackPTOProbePacket(encLevel, maxPacketSize, true, monotime.Now(), protocol.Version1, 0)
 	require.NoError(t, err)
 	require.NotNil(t, packet)
@@ -1300,8 +1350,8 @@ func TestPackMTUProbePacket(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveClient)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43))
 	ping := ackhandler.Frame{Frame: &wire.PingFrame{}}
 	p, buffer, err := tp.packer.PackMTUProbePacket(ping, probePacketSize, protocol.Version1, 0)
 	require.NoError(t, err)
@@ -1326,8 +1376,8 @@ func testPackPathProbePacket(t *testing.T, maxPacketSize, expectedSize protocol.
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
-	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43))
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PopPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43))
 
 	p, buf, err := tp.packer.PackPathProbePacket(
 		protocol.ParseConnectionID([]byte{1, 2, 3, 4}),
@@ -1358,7 +1408,7 @@ func TestPackPathProbePacketTooLarge(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	tp := newTestPacketPacker(t, mockCtrl, protocol.PerspectiveServer)
 	tp.sealingManager.EXPECT().Get1RTTSealer().Return(newMockShortHeaderSealer(mockCtrl), nil)
-	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.Encryption1RTT).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
+	tp.pnManager.EXPECT().PeekPacketNumber(protocol.PathID(0), protocol.PacketNumberSpaceAppData).Return(protocol.PacketNumber(0x43), protocol.PacketNumberLen2)
 
 	// 1 byte for the first byte, 4 bytes for the connection ID, 2 bytes for the packet number,
 	// 9 bytes for the PATH_CHALLENGE frame, and 7 bytes for the AEAD overhead of the mock sealer
@@ -1476,23 +1526,16 @@ func (m *goldenSealingManager) Get1RTTSealer() (handshake.ShortHeaderSealer, err
 // goldenPacketNumberManager hands out consecutive packet numbers.
 // 0-RTT and 1-RTT packets share a packet number space.
 type goldenPacketNumberManager struct {
-	next map[protocol.EncryptionLevel]protocol.PacketNumber
+	next map[protocol.PacketNumberSpace]protocol.PacketNumber
 }
 
-func (m *goldenPacketNumberManager) space(encLevel protocol.EncryptionLevel) protocol.EncryptionLevel {
-	if encLevel == protocol.Encryption0RTT {
-		return protocol.Encryption1RTT
-	}
-	return encLevel
+func (m *goldenPacketNumberManager) PeekPacketNumber(_ protocol.PathID, space protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
+	return m.next[space], protocol.PacketNumberLen2
 }
 
-func (m *goldenPacketNumberManager) PeekPacketNumber(_ protocol.PathID, encLevel protocol.EncryptionLevel) (protocol.PacketNumber, protocol.PacketNumberLen) {
-	return m.next[m.space(encLevel)], protocol.PacketNumberLen2
-}
-
-func (m *goldenPacketNumberManager) PopPacketNumber(_ protocol.PathID, encLevel protocol.EncryptionLevel) protocol.PacketNumber {
-	pn := m.next[m.space(encLevel)]
-	m.next[m.space(encLevel)]++
+func (m *goldenPacketNumberManager) PopPacketNumber(_ protocol.PathID, space protocol.PacketNumberSpace) protocol.PacketNumber {
+	pn := m.next[space]
+	m.next[space]++
 	return pn
 }
 
@@ -1618,14 +1661,14 @@ func packGoldenSinglePathPackets(t *testing.T, pers protocol.Perspective) []gold
 	if pers == protocol.PerspectiveServer {
 		sealingManager.errs[protocol.Encryption0RTT] = handshake.ErrKeysNotYetAvailable
 	}
-	pnManager := &goldenPacketNumberManager{next: map[protocol.EncryptionLevel]protocol.PacketNumber{
-		protocol.EncryptionInitial:   0,
-		protocol.EncryptionHandshake: 0x10,
-		protocol.Encryption1RTT:      0x100,
+	pnManager := &goldenPacketNumberManager{next: map[protocol.PacketNumberSpace]protocol.PacketNumber{
+		protocol.PacketNumberSpaceInitial:   0,
+		protocol.PacketNumberSpaceHandshake: 0x10,
+		protocol.PacketNumberSpaceAppData:   0x100,
 	}}
 	acks := &goldenAckFrameSource{acks: make(map[protocol.EncryptionLevel]*wire.AckFrame)}
 	framer := &goldenFrameSource{}
-	datagramQueue := newDatagramQueue(func() {}, utils.DefaultLogger)
+	datagramQueue := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
 	retransmissionQueue := newRetransmissionQueue()
 	packer := newPacketPacker(
 		srcConnID,
@@ -1639,6 +1682,7 @@ func packGoldenSinglePathPackets(t *testing.T, pers protocol.Perspective) []gold
 		acks,
 		datagramQueue,
 		pers,
+		nil,
 	)
 	packer.rand = *mrand.New(mrand.NewPCG(1, 2))
 	if pers == protocol.PerspectiveClient {
@@ -1777,11 +1821,11 @@ type multipathPacketNumberManager struct {
 	next map[protocol.PathID]protocol.PacketNumber
 }
 
-func (m *multipathPacketNumberManager) PeekPacketNumber(pathID protocol.PathID, _ protocol.EncryptionLevel) (protocol.PacketNumber, protocol.PacketNumberLen) {
+func (m *multipathPacketNumberManager) PeekPacketNumber(pathID protocol.PathID, _ protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
 	return m.next[pathID], protocol.PacketNumberLen2
 }
 
-func (m *multipathPacketNumberManager) PopPacketNumber(pathID protocol.PathID, _ protocol.EncryptionLevel) protocol.PacketNumber {
+func (m *multipathPacketNumberManager) PopPacketNumber(pathID protocol.PathID, _ protocol.PacketNumberSpace) protocol.PacketNumber {
 	pn := m.next[pathID]
 	m.next[pathID]++
 	return pn
@@ -1862,8 +1906,9 @@ func newMultipathTestPacker(t *testing.T) *multipathTestPacker {
 		},
 		framer,
 		acks,
-		newDatagramQueue(func() {}, utils.DefaultLogger),
+		newDatagramQueue(func() {}, utils.DefaultLogger, nil),
 		protocol.PerspectiveServer,
+		nil,
 	)
 	packer.EnableMultipath(func(id protocol.PathID) (protocol.ConnectionID, bool) {
 		require.NotZero(t, id, "path 0 uses the connection ID of the connection ID manager")

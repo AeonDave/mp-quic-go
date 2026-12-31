@@ -25,7 +25,7 @@ When the server receives a packet from a new client address:
   the server then sends a second PATH_CHALLENGE in a datagram of 1200 bytes, and the path is only validated once that
   one is answered (section 8.2.1).
 - If the client doesn't answer, or the PATH_RESPONSE is lost, a packet received on the path triggers another
-  PATH_CHALLENGE, at the earliest one PTO after the previous one, with exponential backoff, up to 5 times
+  PATH_CHALLENGE, at the earliest one PTO after the previous one, with exponential backoff
   (section 8.2.1). A PATH_RESPONSE to any of them validates the path. Without this, a lost PATH_RESPONSE would leave
   the path unvalidated, and after a NAT rebinding the server would keep sending to the old address.
 - The server switches to the path when it receives the packet with the largest packet number so far on the validated
@@ -89,7 +89,7 @@ and is likely to be non-repeating.
 | Statement (RFC 9000) | Decision | Reason |
 |---|---|---|
 | An endpoint SHOULD NOT send multiple PATH_CHALLENGE frames in a single packet (section 8.2.1) | Followed | |
-| An endpoint SHOULD NOT probe a new path more frequently than it would send an Initial packet (section 8.2.1) | Followed: the client probes with exponential backoff, starting at 200 ms. The server sends a PATH_CHALLENGE on a new path, and another one when a packet arrives on the path while it is not validated, at the earliest after the PTO, with exponential backoff, up to 5 times. If the last PATH_CHALLENGE is declared lost, the path is forgotten, and the next packet on it starts a new validation | |
+| An endpoint SHOULD NOT probe a new path more frequently than it would send an Initial packet (section 8.2.1) | Followed: the client probes with exponential backoff, starting at 200 ms. The server sends a PATH_CHALLENGE on a new path, and another one when a packet arrives on the path while it is not validated, at the earliest after the PTO, with exponential backoff | |
 | An endpoint MAY include other frames with PATH_CHALLENGE and PATH_RESPONSE frames (section 8.2) | Probe packets only contain PATH_CHALLENGE, PATH_RESPONSE and OBSERVED_ADDRESS frames. On the current path, a PATH_RESPONSE is sent together with other frames | Frames other than probing frames would make the peer switch paths |
 | An endpoint MAY skip the validation of a peer address that was seen recently (section 9.3) | Not followed: every new client address is validated | Simpler, and safe against spoofed addresses |
 | An endpoint MAY send data to an unvalidated peer address (section 9.3) | Not followed: the server only switches to a validated path | As in quic-go. The anti-amplification limit would apply |

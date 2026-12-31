@@ -17,6 +17,7 @@ type SendAlgorithm interface {
 	// OnPersistentCongestion is called when persistent congestion is established (section 7.6 of RFC 9002).
 	// It is called after OnCongestionEvent was called for the lost packets.
 	OnPersistentCongestion()
+	OnSpuriousLoss(number protocol.PacketNumber)
 	OnRetransmissionTimeout(packetsRetransmitted bool)
 	SetMaxDatagramSize(protocol.ByteCount)
 }

@@ -252,21 +252,17 @@ func (h *ReceivedPacketHandler) RemovePath(pathID protocol.PathID) {
 
 // IsPotentiallyDuplicate says if a packet might be a duplicate.
 // With IETF Multipath QUIC, packets received on a removed path are reported as duplicates.
-func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber, encLevel protocol.EncryptionLevel, pathID protocol.PathID) bool {
-	switch encLevel {
-	case protocol.EncryptionInitial:
+func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber, space protocol.PacketNumberSpace, pathID protocol.PathID) bool {
+	switch space {
+	case protocol.PacketNumberSpaceInitial:
 		if h.initialPackets != nil {
 			return h.initialPackets.IsPotentiallyDuplicate(pn)
 		}
-	case protocol.EncryptionHandshake:
+	case protocol.PacketNumberSpaceHandshake:
 		if h.handshakePackets != nil {
 			return h.handshakePackets.IsPotentiallyDuplicate(pn)
 		}
-	case protocol.Encryption0RTT, protocol.Encryption1RTT:
-		// 0-RTT packets are sent on path 0.
-		if encLevel == protocol.Encryption0RTT {
-			pathID = 0
-		}
+	case protocol.PacketNumberSpaceAppData:
 		if h.closedPaths.Contains(pathID) {
 			return true
 		}
@@ -275,5 +271,5 @@ func (h *ReceivedPacketHandler) IsPotentiallyDuplicate(pn protocol.PacketNumber,
 		}
 		return false
 	}
-	panic("unexpected encryption level")
+	panic("unexpected packet number space")
 }

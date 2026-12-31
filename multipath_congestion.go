@@ -8,7 +8,7 @@ import (
 )
 
 // oliaCongestionAdapter adapts OLIACongestionControl to the SendAlgorithmWithDebugInfos interface.
-// CanSend, MaybeExitSlowStart, OnCongestionEvent, OnPersistentCongestion, OnRetransmissionTimeout,
+// CanSend, MaybeExitSlowStart, OnCongestionEvent, OnPersistentCongestion, OnSpuriousLoss, OnRetransmissionTimeout,
 // SetMaxDatagramSize, InSlowStart, InRecovery and GetCongestionWindow are promoted from OLIACongestionControl.
 type oliaCongestionAdapter struct {
 	*OLIACongestionControl

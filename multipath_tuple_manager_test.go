@@ -247,9 +247,144 @@ func TestTupleManagerChallengeOnKnownTuple(t *testing.T) {
 	require.Empty(t, frames)
 }
 
+// Losing a PATH_CHALLENGE doesn't remove the 4-tuple, and doesn't reset the backoff.
+func TestTupleManagerPathChallengeLost(t *testing.T) {
+	const pto = 100 * time.Millisecond
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	m := newTupleManager(
+		func(id pathID) (protocol.ConnectionID, bool) {
+			require.Zero(t, id)
+			return connID, true
+		},
+		func(id pathID) { t.Fatalf("unexpected retirement of connection ID %d", id) },
+		func() time.Duration { return pto },
+		utils.DefaultLogger,
+	)
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
+	info := packetInfo{addr: netip.MustParseAddr("10.0.0.1")}
+	now := monotime.Now()
+
+	_, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
+	require.Len(t, frames, 1)
+	firstChallenge := frames[0].Frame.(*wire.PathChallengeFrame)
+	frames[0].Handler.OnLost(firstChallenge)
+	for i := range 6 {
+		_, frames, _ = m.HandlePacketOnTuple(remoteAddr, info, now.Add(pto<<i-time.Nanosecond), nil, true)
+		require.Empty(t, frames)
+		now = now.Add(pto << i)
+		c, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
+		require.Equal(t, connID, c)
+		require.Len(t, frames, 1)
+		require.IsType(t, &wire.PathChallengeFrame{}, frames[0].Frame)
+		frames[0].Handler.OnLost(frames[0].Frame)
+	}
+
+	// The response to a PATH_CHALLENGE that was declared lost validates the 4-tuple.
+	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: firstChallenge.Data})
+	_, frames, shouldSwitch := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
+	require.Empty(t, frames)
+	require.True(t, shouldSwitch)
+}
+
+// If the second PATH_CHALLENGE, which validates the path MTU, is lost, the address stays validated,
+// and another PATH_CHALLENGE is sent after the PTO.
+func TestTupleManagerChallengeNotExpandedLost(t *testing.T) {
+	const pto = 100 * time.Millisecond
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	m := newTupleManager(
+		func(id pathID) (protocol.ConnectionID, bool) { return connID, true },
+		func(id pathID) { t.Fatalf("unexpected retirement of connection ID %d", id) },
+		func() time.Duration { return pto },
+		utils.DefaultLogger,
+	)
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
+	info := packetInfo{addr: netip.MustParseAddr("10.0.0.1")}
+	now := monotime.Now()
+
+	_, frames, _ := m.HandlePacketOnTuple(remoteAddr, info, now, nil, true)
+	require.Len(t, frames, 1)
+	challenge := frames[0].Frame.(*wire.PathChallengeFrame)
+	m.ChallengeNotExpanded(challenge.Data)
+	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: challenge.Data})
+	_, _, _, f, ok := m.PopDueChallenge(now)
+	require.True(t, ok)
+	f.Handler.OnLost(f.Frame)
+	require.True(t, m.AddrValidated(remoteAddr, info.addr))
+
+	_, frames, shouldSwitch := m.HandlePacketOnTuple(remoteAddr, info, now.Add(pto-time.Nanosecond), nil, true)
+	require.Empty(t, frames)
+	require.False(t, shouldSwitch)
+	_, frames, shouldSwitch = m.HandlePacketOnTuple(remoteAddr, info, now.Add(pto), nil, true)
+	require.Len(t, frames, 1)
+	require.False(t, shouldSwitch)
+	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: frames[0].Frame.(*wire.PathChallengeFrame).Data})
+	_, _, shouldSwitch = m.HandlePacketOnTuple(remoteAddr, info, now.Add(pto), nil, true)
+	require.True(t, shouldSwitch)
+}
+
+// If no connection ID is available for a new 4-tuple, the least recently used 4-tuple is evicted, but only if
+// no packet was received from it for pathTimeout. Retiring its connection ID makes the client provide a new one.
+// Until the client had the time to do that, no other 4-tuple is evicted.
+func TestTupleManagerEvictionWithoutConnectionID(t *testing.T) {
+	const pto = 100 * time.Millisecond
+	numConnIDs := 2 // fewer than maxTuplesPerPath
+	inUse := make(map[pathID]protocol.ConnectionID)
+	var retired []pathID
+	m := newTupleManager(
+		func(id pathID) (protocol.ConnectionID, bool) {
+			if connID, ok := inUse[id]; ok {
+				return connID, true
+			}
+			if numConnIDs == 0 {
+				return protocol.ConnectionID{}, false
+			}
+			numConnIDs--
+			inUse[id] = protocol.ParseConnectionID([]byte{1, 2, 3, byte(id)})
+			return inUse[id], true
+		},
+		func(id pathID) {
+			delete(inUse, id)
+			retired = append(retired, id)
+		},
+		func() time.Duration { return pto },
+		utils.DefaultLogger,
+	)
+	addr := func(port int) net.Addr { return &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: port} }
+	start := monotime.Now()
+	for i := range 2 {
+		_, frames, _ := m.HandlePacketOnTuple(addr(i), packetInfo{}, start, nil, true)
+		require.Len(t, frames, 1)
+	}
+
+	// the 4-tuples are not idle for long enough
+	_, frames, _ := m.HandlePacketOnTuple(addr(2), packetInfo{}, start.Add(pathTimeout-time.Nanosecond), nil, true)
+	require.Empty(t, frames)
+	require.Empty(t, retired)
+
+	// both 4-tuples are idle, but only one of them is evicted
+	now := start.Add(pathTimeout)
+	for _, d := range []time.Duration{0, 0, pto - time.Nanosecond} {
+		_, frames, _ = m.HandlePacketOnTuple(addr(2), packetInfo{}, now.Add(d), nil, true)
+		require.Empty(t, frames)
+		require.Equal(t, []pathID{0}, retired)
+	}
+
+	// the client provides a new connection ID
+	numConnIDs++
+	connID, frames, _ := m.HandlePacketOnTuple(addr(2), packetInfo{}, now, nil, true)
+	require.Equal(t, inUse[2], connID)
+	require.Len(t, frames, 1)
+	require.Equal(t, []pathID{0}, retired)
+
+	// The connection ID is needed for yet another 4-tuple.
+	_, frames, _ = m.HandlePacketOnTuple(addr(3), packetInfo{}, now.Add(pto), nil, true)
+	require.Empty(t, frames)
+	require.Equal(t, []pathID{0, 1}, retired)
+}
+
 // The packet containing the PATH_CHALLENGE is acknowledged, but the PATH_RESPONSE is lost.
 // Packets received from the 4-tuple trigger another PATH_CHALLENGE after a PTO of the path,
-// with exponential backoff, up to maxPathChallenges.
+// with exponential backoff.
 func TestTupleManagerRetryPathChallenge(t *testing.T) {
 	const pto = 100 * time.Millisecond
 	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
@@ -273,7 +408,7 @@ func TestTupleManagerRetryPathChallenge(t *testing.T) {
 	require.False(t, shouldSwitch)
 
 	sendTime := start
-	for i := 1; i < maxPathChallenges; i++ {
+	for i := 1; i < 10; i++ {
 		backoff := pto << (i - 1)
 		_, frames, _ = m.HandlePacketOnTuple(remoteAddr, info, sendTime.Add(backoff-time.Nanosecond), nil, true)
 		require.Empty(t, frames)
@@ -285,9 +420,6 @@ func TestTupleManagerRetryPathChallenge(t *testing.T) {
 		require.NotContains(t, challenges, data)
 		challenges = append(challenges, data)
 	}
-	// no more PATH_CHALLENGEs are sent
-	_, frames, _ = m.HandlePacketOnTuple(remoteAddr, info, sendTime.Add(time.Hour), nil, true)
-	require.Empty(t, frames)
 
 	// a response to any of the PATH_CHALLENGEs validates the 4-tuple
 	m.HandlePathResponseFrame(&wire.PathResponseFrame{Data: challenges[1]})

@@ -242,7 +242,7 @@ Congestion control, ECN and metrics events describe path 0.
   abandoning path 0; NAT rebinding of one path. `TestMultipathSinglePathInterop` checks that an endpoint with a
   multipath controller and one without use standard QUIC (transfer, key updates, connection migration, 0-RTT).
 - `integrationtests/upstream` (a separate module) runs endpoints with a multipath controller against upstream
-  quic-go v0.63.0 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
+  quic-go v0.64.1 in both roles: handshake, 0-RTT, transfer with key updates, datagrams and HTTP/3.
 - `integrationtests/fips` transfers data over two paths with and without FIPS 140-3 mode.
 - `interop/multipath` runs against picoquic in Docker (build tag `picoquic`), in both roles, with and without
   multipath. Its [README](../interop/multipath/README.md) lists the results and the picoquic issues found.

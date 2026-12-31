@@ -721,7 +721,7 @@ func (c *MockSentPacketHandlerPathCongestionStateCall) DoAndReturn(f func(protoc
 }
 
 // PeekPacketNumber mocks base method.
-func (m *MockSentPacketHandler) PeekPacketNumber(arg0 protocol.PathID, arg1 protocol.EncryptionLevel) (protocol.PacketNumber, protocol.PacketNumberLen) {
+func (m *MockSentPacketHandler) PeekPacketNumber(arg0 protocol.PathID, arg1 protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PeekPacketNumber", arg0, arg1)
 	ret0, _ := ret[0].(protocol.PacketNumber)
@@ -748,19 +748,19 @@ func (c *MockSentPacketHandlerPeekPacketNumberCall) Return(arg0 protocol.PacketN
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerPeekPacketNumberCall) Do(f func(protocol.PathID, protocol.EncryptionLevel) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
+func (c *MockSentPacketHandlerPeekPacketNumberCall) Do(f func(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerPeekPacketNumberCall) DoAndReturn(f func(protocol.PathID, protocol.EncryptionLevel) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
+func (c *MockSentPacketHandlerPeekPacketNumberCall) DoAndReturn(f func(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)) *MockSentPacketHandlerPeekPacketNumberCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // PopPacketNumber mocks base method.
-func (m *MockSentPacketHandler) PopPacketNumber(arg0 protocol.PathID, arg1 protocol.EncryptionLevel) protocol.PacketNumber {
+func (m *MockSentPacketHandler) PopPacketNumber(arg0 protocol.PathID, arg1 protocol.PacketNumberSpace) protocol.PacketNumber {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PopPacketNumber", arg0, arg1)
 	ret0, _ := ret[0].(protocol.PacketNumber)
@@ -786,19 +786,19 @@ func (c *MockSentPacketHandlerPopPacketNumberCall) Return(arg0 protocol.PacketNu
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerPopPacketNumberCall) Do(f func(protocol.PathID, protocol.EncryptionLevel) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
+func (c *MockSentPacketHandlerPopPacketNumberCall) Do(f func(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerPopPacketNumberCall) DoAndReturn(f func(protocol.PathID, protocol.EncryptionLevel) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
+func (c *MockSentPacketHandlerPopPacketNumberCall) DoAndReturn(f func(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber) *MockSentPacketHandlerPopPacketNumberCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // QueueProbePacket mocks base method.
-func (m *MockSentPacketHandler) QueueProbePacket(arg0 protocol.EncryptionLevel) bool {
+func (m *MockSentPacketHandler) QueueProbePacket(arg0 protocol.PacketNumberSpace) bool {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "QueueProbePacket", arg0)
 	ret0, _ := ret[0].(bool)
@@ -824,13 +824,13 @@ func (c *MockSentPacketHandlerQueueProbePacketCall) Return(arg0 bool) *MockSentP
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockSentPacketHandlerQueueProbePacketCall) Do(f func(protocol.EncryptionLevel) bool) *MockSentPacketHandlerQueueProbePacketCall {
+func (c *MockSentPacketHandlerQueueProbePacketCall) Do(f func(protocol.PacketNumberSpace) bool) *MockSentPacketHandlerQueueProbePacketCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockSentPacketHandlerQueueProbePacketCall) DoAndReturn(f func(protocol.EncryptionLevel) bool) *MockSentPacketHandlerQueueProbePacketCall {
+func (c *MockSentPacketHandlerQueueProbePacketCall) DoAndReturn(f func(protocol.PacketNumberSpace) bool) *MockSentPacketHandlerQueueProbePacketCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -1421,6 +1421,42 @@ func (c *MockSentPacketHandlerSetPathAddressValidatedCall) Do(f func(protocol.Pa
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockSentPacketHandlerSetPathAddressValidatedCall) DoAndReturn(f func(protocol.PathID, monotime.Time)) *MockSentPacketHandlerSetPathAddressValidatedCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// SetPrimaryPath mocks base method.
+func (m *MockSentPacketHandler) SetPrimaryPath(arg0 protocol.PathID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetPrimaryPath", arg0)
+}
+
+// SetPrimaryPath indicates an expected call of SetPrimaryPath.
+func (mr *MockSentPacketHandlerMockRecorder) SetPrimaryPath(arg0 any) *MockSentPacketHandlerSetPrimaryPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPrimaryPath", reflect.TypeOf((*MockSentPacketHandler)(nil).SetPrimaryPath), arg0)
+	return &MockSentPacketHandlerSetPrimaryPathCall{Call: call}
+}
+
+// MockSentPacketHandlerSetPrimaryPathCall wrap *gomock.Call
+type MockSentPacketHandlerSetPrimaryPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockSentPacketHandlerSetPrimaryPathCall) Return() *MockSentPacketHandlerSetPrimaryPathCall {
+	c.Call = c.Call.Return()
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockSentPacketHandlerSetPrimaryPathCall) Do(f func(protocol.PathID)) *MockSentPacketHandlerSetPrimaryPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockSentPacketHandlerSetPrimaryPathCall) DoAndReturn(f func(protocol.PathID)) *MockSentPacketHandlerSetPrimaryPathCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

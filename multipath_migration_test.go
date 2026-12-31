@@ -116,7 +116,7 @@ func TestMultipathServerPathMigration(t *testing.T) {
 		cwnd, bytesInFlight, ok := c.sentPacketHandler.PathCongestionState(1)
 		require.True(t, ok)
 		require.Zero(t, bytesInFlight)
-		require.Equal(t, protocol.ByteCount(c.config.InitialPacketSize)*32, cwnd)
+		require.Equal(t, c.config.newPathPacketSize()*32, cwnd)
 		// path 0 is not affected
 		require.Equal(t, path0RTT, c.rttStats.SmoothedRTT())
 		cwnd, bytesInFlight, ok = c.sentPacketHandler.PathCongestionState(0)
@@ -484,7 +484,7 @@ func TestMultipathMigrationResetsPathMTU(t *testing.T) {
 		path := c.mp.paths[1]
 		require.Equal(t, mpPathActive, path.state)
 		require.NotNil(t, path.mtuDiscoverer)
-		initialPacketSize := protocol.ByteCount(c.config.InitialPacketSize)
+		initialPacketSize := c.config.newPathPacketSize()
 
 		// pretend that Path MTU Discovery found a larger MTU on path 1
 		path.mtuDiscoverer.min = 1400

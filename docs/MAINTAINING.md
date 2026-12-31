@@ -54,7 +54,10 @@ if it concerns 1-RTT packets, to the `pathRecovery` `r` of the path it is about:
 | quic-go (`sentPacketHandler`) | mp-quic-go |
 |---|---|
 | `appDataPackets` | `appData.space`, `r.space` |
+| `pns`, `hist` | `appData.pns`, `appData.hist` (shared by Initial, Handshake and path 0, as in quic-go); `r.pns`, `r.hist` for the other paths, which only contain 1-RTT packets |
+| `handshakePNs` | `h.handshakePNs`: it only affects the packet threshold of path 0 |
 | `lostPackets` | `appData.lostPackets`, `r.lostPackets` |
+| `packetThresholdDisabled`, `timeThresholdEighths`, `minPNToRelaxReordering` | `appData.packetThresholdDisabled`, ..., `r.packetThresholdDisabled`, ... (reset by `resetReordering` when the path migrates) |
 | `congestion` | `appData.congestion`, `r.congestion` |
 | `ecnTracker` | `appData.ecnTracker`, `r.ecnTracker` (nil without ECN) |
 | `ptoCount`, `ptoMode`, `numProbesToSend` | `appData.ptoCount`, ... (also used for Initial and Handshake), `r.ptoCount`, ... |
@@ -67,17 +70,22 @@ Functions that work on one packet number space take the path:
 
 | quic-go | mp-quic-go |
 |---|---|
-| `getPacketNumberSpace(encLevel)` | `getPacketNumberSpace(encLevel, pathID)` |
+| `getPacketNumberSpace(space)` | `getPacketNumberSpace(space, pathID)` |
 | `detectLostPackets(now, encLevel)` | `detectLostPackets(now, encLevel, pathID)` |
 | `detectAndRemoveAckedPackets(ack, encLevel)` | `detectAndRemoveAckedPackets(ack, encLevel, pnSpace)` |
 | `detectSpuriousLosses(ack, ackTime)` | `detectSpuriousLosses(ack, ackTime, r)` |
 | `getLossTimeAndSpace()` | `getLossTimeAndSpace(r)`, which also returns the path ID |
 | `getPTOTimeAndSpace(now)` | `getPTOTimeAndSpace(now, r)`, which also returns the path ID |
 | `SentPacket(...)` | `SentPacket(..., pathID, pathAcks...)`: the path, and the PATH_ACK frames contained in the packet |
-| `PeekPacketNumber(encLevel)`, `PopPacketNumber(encLevel)` | `PeekPacketNumber(pathID, encLevel)`, `PopPacketNumber(pathID, encLevel)` |
+| `PeekPacketNumber(space)`, `PopPacketNumber(space)` | `PeekPacketNumber(pathID, space)`, `PopPacketNumber(pathID, space)` |
+| `IsPotentiallyDuplicate(pn, space)` | `IsPotentiallyDuplicate(pn, space, pathID)` |
 
 `ReceivedAck` has the signature of quic-go: the acknowledged path is the frame's `PathID` (0 for ACK frames).
 Long header packets and single-path connections use path 0.
+
+The history of path 0 also contains the Initial and Handshake packets. Code that handles the packets of a path must
+skip them (`appDataPackets`). `DropPackets` uses `DeclareLost` to remove them from the history, since removing them
+like acknowledged packets would affect the detection of persistent congestion (see below).
 
 Additions that only run with IETF Multipath QUIC (`h.multipath`, set by `EnableMultipath`):
 
@@ -87,6 +95,8 @@ Additions that only run with IETF Multipath QUIC (`h.multipath`, set by `EnableM
 - the methods for paths: `AddPath`, `AbandonPath`, `RemovePath`, `SetPathAddressValidated`, the `...ForPath`
   variants of existing methods, `NextProbePath`, `MaxPTO`, `AmplificationBudgetForPath`, `OutstandingPackets`,
   `DeclareOutstandingLost`, `PathCongestionState`, `GetPathRTTStats` and `ECNModeForPath`.
+- the congestion window of the primary path (`SetPrimaryPath`, `publishCongestionWindow`), which
+  `Conn.ConnectionStats` returns. The congestion controllers of all paths write to `ConnectionStats.CongestionWindow`.
 - the packet observer (`PacketObserver`, `PacketEvent`) and the congestion control factory, used by the multipath
   controllers and the OLIA congestion controller.
 
@@ -115,21 +125,21 @@ The tests of quic-go stay, with the path ID 0 added where a signature changed. M
 `path_manager.go`, the path manager of RFC 9000 connection migration, is quic-go's file, with these changes
 (see [CONNECTION_MIGRATION.md](CONNECTION_MIGRATION.md)):
 
-- A PATH_CHALLENGE received on a path that is already known is always answered (RFC 9000, section 8.2.2). quic-go
-  applies the limit of `maxPaths` to these paths as well, so it doesn't answer the PATH_CHALLENGE when the limit is
-  reached, or evicts another path first. Keep the condition `p == nil` of the limit until quic-go changes this.
 - Paths are identified by the local address as well (`path.local`), for the server's preferred address (see below).
   `HandlePacket` and `SwitchToPath` are quic-go's methods, and call `HandlePacketOnLocalAddr` and
   `SwitchToPathOnLocalAddr` with the invalid address. Changes of quic-go to these methods go to the `...OnLocalAddr`
   variants. `HandlePacketOnLocalAddr` also takes the packet info, which is used to send to the path.
 - The anti-amplification limit and the second path validation (section 8.2.1): `AddrValidated`,
-  `ChallengeNotExpanded`, `PopDueChallenge` and the fields `addrValidated`, `challengeNotExpanded` and `challengeDue`.
+  `ChallengeNotExpanded`, `PopDueChallenge` and the fields `addrValidated`, `sentChallenge.notExpanded` and
+  `challengeDue`.
   `HandlePathResponseFrame` only validates the path once a PATH_CHALLENGE in a datagram of 1200 bytes was answered.
-- The validation of the previous path after a migration (section 9.3.3): `AddPreviousPath`.
-- PATH_CHALLENGE retries (section 8.2.1): a path keeps all PATH_CHALLENGE frames sent on it (`pathChallenges`), and a
-  packet received on a path that is not validated triggers another one after a PTO, with exponential backoff, up to
-  `maxPathChallenges`. `newPathManager` takes a function that returns the PTO. The `tupleManager` (see below) uses
-  the same type.
+- The validation of the previous path after a migration (section 9.3.3): `AddPreviousPath`. If its PATH_CHALLENGE is
+  lost, that path is removed (`path.previous`). Like in quic-go, all other paths are kept.
+- PATH_CHALLENGE retries (section 8.2.1): as in quic-go, a packet received on a path that is not validated triggers
+  another PATH_CHALLENGE, with exponential backoff. quic-go starts at 100 ms. Here, the backoff starts at the PTO,
+  since the timer must not be more aggressive than that (section 9.4): `newPathManager` takes a function that returns
+  the PTO. The PATH_CHALLENGE frames sent on a path are stored as `pathChallenges`, which the `tupleManager`
+  (see below) uses as well.
 
 In `connection.go`, the server's part of `handleShortHeaderPacket` answers every PATH_CHALLENGE frame of a packet,
 limits the probe packets by the anti-amplification limit (`sendPathProbe`), sends the due PATH_CHALLENGE frames
@@ -146,7 +156,13 @@ or disables ECN for the new connection (`SetECNEnabled`).
 
 With IETF Multipath QUIC, a server validates the 4-tuples of each path with a `tupleManager`
 (`multipath_tuple_manager.go`), which is derived from the path manager. When quic-go changes the path manager, check
-whether the change applies to the tuple manager as well.
+whether the change applies to the tuple manager as well. Unlike the path manager, it also evicts a 4-tuple that no
+packet was received from for `pathTimeout` when no connection ID of the path is left for a new 4-tuple: retiring its
+connection ID makes the client provide a new one.
+
+New paths, and paths after a migration, start with `Config.newPathPacketSize` (1200 bytes, unless
+`Config.InitialPacketSize` is set), as quic-go does after a migration. `Config.InitialPacketSize` is 0 if the
+application didn't set it: use `Config.initialPacketSize` for the packet size of the handshake.
 
 ### Server's preferred address
 
@@ -172,7 +188,8 @@ implemented in `preferred_address.go`. It changes these core files:
 Persistent congestion (section 7.6 of RFC 9002, [LOSS_RECOVERY.md](LOSS_RECOVERY.md)) applies to all connections:
 
 - `internal/congestion`: `SendAlgorithm.OnPersistentCongestion`, implemented by the `cubicSender` (and by
-  `OLIACongestionControl`).
+  `OLIACongestionControl`). It resets quic-go's state for undoing window reductions after a spurious loss.
+  `OnSpuriousLoss` doesn't do anything in `OLIACongestionControl`.
 - `sent_packet_history.go`: every packet records the largest acknowledged packet sent between the preceding packet
   in the history and itself (`packet.precedingAcked`), maintained by `Remove`, `DeclareLost` and `SentPacket`.
   `DeclareProbed` keeps a packet whose frames were retransmitted in a PTO probe packet in the history (`probed`),

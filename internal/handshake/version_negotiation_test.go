@@ -602,7 +602,7 @@ func TestTransportParameterParsingErrorCode(t *testing.T) {
 // using the Negotiated Version.
 func TestCompatibleVersionNegotiationWithHelloRetryRequest(t *testing.T) {
 	clientConf, serverConf := getTLSConfigs()
-	serverConf.CurvePreferences = []tls.CurveID{tls.CurveP384}
+	serverConf.CurvePreferences = []tls.CurveID{tls.CurveP521}
 	var helloRetryRequest bool
 	serverConf.GetCertificate = func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		helloRetryRequest = info.HelloRetryRequest

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+This version is based on [quic-go v0.64.1](https://github.com/quic-go/quic-go/releases/tag/v0.64.1). The quic-go
+release notes for v0.64.0 and v0.64.1 list all upstream changes. How they apply to the features of this module:
+
+- Reordering: quic-go adapts the loss detection thresholds when packets were declared lost, but are acknowledged
+  later, and NewReno undoes the reduction of its congestion window. With IETF Multipath QUIC, this happens per path,
+  and starts over when a path migrates. OLIA adapts the thresholds, but doesn't undo the reduction.
+- `ConnectionStats.CongestionWindow` was added. With IETF Multipath QUIC, it is the congestion window of the path
+  that `Conn.RemoteAddr` refers to.
+- If `Config.InitialPacketSize` isn't set, new paths (and paths after a migration) start with packets of 1200 bytes
+  instead of 1280 bytes. Path MTU Discovery increases the packet size.
+- PATH_CHALLENGE retries on a path that the peer didn't validate are no longer limited to 5. They are still only sent
+  when a packet is received on the path, at the earliest one PTO after the previous one, with exponential backoff.
+  A path is no longer forgotten when its PATH_CHALLENGE is lost, except for the previous path after a migration. This
+  also applies to the 4-tuples of each path of IETF Multipath QUIC. If no connection ID of a path is left for a new
+  4-tuple, a 4-tuple that no packet was received from for 5 seconds is forgotten, and its connection ID is retired.
+
 ## v0.3.0 (2026-10-08)
 
 This version is based on [quic-go v0.63.0](https://github.com/quic-go/quic-go/releases/tag/v0.63.0).

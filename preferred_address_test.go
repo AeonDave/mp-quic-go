@@ -546,8 +546,8 @@ func TestConnectionServerPreferredAddressMigration(t *testing.T) {
 
 // newTestProbePacket emulates the packer packing a path probe packet on path 0.
 func newTestProbePacket(c *Conn, frames []ackhandler.Frame) shortHeaderPacket {
-	pn, pnLen := c.sentPacketHandler.PeekPacketNumber(0, protocol.Encryption1RTT)
-	c.sentPacketHandler.PopPacketNumber(0, protocol.Encryption1RTT)
+	pn, pnLen := c.sentPacketHandler.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
+	c.sentPacketHandler.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
 	return shortHeaderPacket{
 		PacketNumber:      pn,
 		PacketNumberLen:   pnLen,
@@ -717,6 +717,8 @@ func TestConnectionClientPreferredAddressValidationFailure(t *testing.T) {
 func TestConnectionClientPreferredAddressValidationAfterMigration(t *testing.T) {
 	tc := newPreferredAddrTestClient(t, false, connectionOptSender(&recordingSendQueue{}))
 	c := tc.conn
+	// initialized when the first Initial packet is sent
+	c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.config.initialPacketSize(), c.maxMTU(), nil)
 	start := monotime.Now()
 	require.NoError(t, c.handleHandshakeConfirmed(start))
 	tc.sendConn.EXPECT().WriteTo(gomock.Any(), tc.addr, packetInfo{})

@@ -98,7 +98,7 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 		tc.sendConn = conn
 		c.sentPacketHandler = ackhandler.NewSentPacketHandler(
 			0,
-			protocol.ByteCount(c.config.InitialPacketSize),
+			c.config.initialPacketSize(),
 			c.rttStats,
 			&c.connStats,
 			true,
@@ -111,7 +111,7 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 	}
 	if opts.pmtud {
 		c.config.DisablePathMTUDiscovery = false
-		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, protocol.ByteCount(c.config.InitialPacketSize), protocol.MaxPacketBufferSize, nil)
+		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.config.initialPacketSize(), protocol.MaxPacketBufferSize, nil)
 	}
 	// the handshake is confirmed
 	c.sentPacketHandler.DropPackets(protocol.EncryptionInitial, monotime.Now())
@@ -160,8 +160,8 @@ func newMPPathTestConnWithOpts(t *testing.T, pers protocol.Perspective, localMax
 			}
 			require.LessOrEqual(t, size, maxSize)
 			sph := tc.conn.sentPacketHandler
-			pn, pnLen := sph.PeekPacketNumber(pathID, protocol.Encryption1RTT)
-			sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+			pn, pnLen := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+			sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 			tc.pathPackets = append(tc.pathPackets, pathPacketCall{pathID: pathID, pn: pn, frames: frames, streamFrames: streamFrames})
 			return shortHeaderPacket{
 				PacketNumber:    pn,
@@ -191,8 +191,8 @@ func (tc *mpPathTestConn) appendDataPacket(buf *packetBuffer, size protocol.Byte
 // packPacket emulates the packer: it takes the next packet number of the path from the sent packet handler.
 func (tc *mpPathTestConn) packPacket(pathID protocol.PathID, frames []ackhandler.Frame, size protocol.ByteCount, isPathProbe bool) shortHeaderPacket {
 	sph := tc.conn.sentPacketHandler
-	pn, pnLen := sph.PeekPacketNumber(pathID, protocol.Encryption1RTT)
-	sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+	pn, pnLen := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+	sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 	for i := range frames {
 		if frames[i].Handler == nil {
 			frames[i].Handler = emptyHandler{}
@@ -672,8 +672,9 @@ func TestMultipathPathResponseFromOtherLocalAddress(t *testing.T) {
 }
 
 // Every 4-tuple of a path that the server validates uses up a connection ID of the path.
-// If the PATH_CHALLENGE sent to a 4-tuple is lost, its connection ID is retired, so that the client
-// provides a new connection ID, which can then be used for another 4-tuple.
+// If no connection ID is left for another 4-tuple, the connection ID of a 4-tuple that didn't receive a packet for
+// pathTimeout is retired, so that the client provides a new connection ID, which can then be used for another 4-tuple.
+// Losing the PATH_CHALLENGE doesn't retire the connection ID.
 func TestMultipathPathResponseTupleReplacement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newMPPathTestConn(t, protocol.PerspectiveServer, 3, 3)
@@ -708,10 +709,20 @@ func TestMultipathPathResponseTupleReplacement(t *testing.T) {
 		require.Len(t, tc.probes, 1)
 		require.Empty(t, queuedFrames(c))
 
-		// The PATH_CHALLENGE sent to address A is lost: address A is not validated.
-		// Its connection ID is retired.
+		// The PATH_CHALLENGE sent to address A is lost. Address A keeps its connection ID.
 		time.Sleep(time.Until(c.sentPacketHandler.GetLossDetectionTimeout().ToTime()))
 		require.NoError(t, c.sentPacketHandler.OnLossDetectionTimeout(monotime.Now()))
+		require.Empty(t, queuedFrames(c))
+		_, err = tc.receivePacket(t, 1, addrB, packetInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{3}})
+		require.NoError(t, err)
+		require.Len(t, tc.probes, 1)
+		require.Empty(t, queuedFrames(c))
+
+		// Once address A didn't receive a packet for pathTimeout, a packet from address B retires its connection ID.
+		time.Sleep(pathTimeout)
+		_, err = tc.receivePacket(t, 1, addrB, packetInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{3}})
+		require.NoError(t, err)
+		require.Len(t, tc.probes, 1)
 		require.Equal(t,
 			[]ackhandler.Frame{{Frame: &wire.PathRetireConnectionIDFrame{PathID: 1, SequenceNumber: 1}}},
 			queuedFrames(c),
@@ -1435,13 +1446,13 @@ func TestMultipathDatagramSizeLimit(t *testing.T) {
 		_, err := tc.receivePacket(t, 1, tc.remoteAddr, packetInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
 		require.NoError(t, err)
 		requireProbeResult(t, errChan, nil)
-		// path 1 starts with the initial packet size
-		require.Equal(t, protocol.ByteCount(c.config.InitialPacketSize), c.pathMaxPacketSize(c.mp.paths[1]))
-		require.Equal(t, uint32(estimateMaxPayloadSize(protocol.ByteCount(c.config.InitialPacketSize))), c.maxPayloadSizeEstimate.Load())
+		// path 1 starts with the packet size used on new paths
+		require.Equal(t, c.config.newPathPacketSize(), c.pathMaxPacketSize(c.mp.paths[1]))
+		require.Equal(t, uint32(estimateMaxPayloadSize(c.config.newPathPacketSize())), c.maxPayloadSizeEstimate.Load())
 
 		// the MTU of path 1 increases
 		ping, size := c.mp.paths[1].mtuDiscoverer.GetPing(monotime.Now())
-		require.Greater(t, size, protocol.ByteCount(c.config.InitialPacketSize))
+		require.Greater(t, size, c.config.newPathPacketSize())
 		ping.Handler.OnAcked(ping.Frame)
 		c.maybeUpdatePathMTU(c.mp.paths[1])
 		require.Equal(t, size, c.mp.paths[1].maxDatagramSize)
@@ -1513,7 +1524,7 @@ func TestMultipathPathMTUDiscoveryAndECN(t *testing.T) {
 		require.Equal(t, []protocol.PathID{1}, mtuProbePaths)
 		require.Len(t, tc.sent, 1)
 		require.Equal(t, sendConn(pathConn), tc.sent[0].conn)
-		require.Greater(t, tc.sent[0].size, protocol.ByteCount(c.config.InitialPacketSize))
+		require.Greater(t, tc.sent[0].size, c.config.newPathPacketSize())
 	})
 }
 

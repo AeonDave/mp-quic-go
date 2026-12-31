@@ -623,7 +623,7 @@ func TestSessionResumptionScopedToVersion(t *testing.T) {
 func TestCompatibleVersionNegotiationWithHelloRetryRequest(t *testing.T) {
 	tlsConf := getTLSConfig().Clone()
 	// the client doesn't send a key share for P-384
-	tlsConf.CurvePreferences = []tls.CurveID{tls.CurveP384}
+	tlsConf.CurvePreferences = []tls.CurveID{tls.CurveP521}
 	cert := tlsConf.Certificates[0]
 	tlsConf.Certificates = nil
 	var helloRetryRequest atomic.Bool

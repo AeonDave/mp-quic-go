@@ -1465,8 +1465,8 @@ func TestMultipathFramesInReplayed1RTTPackets(t *testing.T) {
 func TestMultipathAckFrames(t *testing.T) {
 	sendPacket := func(c *Conn, pathID protocol.PathID) protocol.PacketNumber {
 		now := monotime.Now()
-		pn, _ := c.sentPacketHandler.PeekPacketNumber(pathID, protocol.Encryption1RTT)
-		require.Equal(t, pn, c.sentPacketHandler.PopPacketNumber(pathID, protocol.Encryption1RTT))
+		pn, _ := c.sentPacketHandler.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
+		require.Equal(t, pn, c.sentPacketHandler.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData))
 		c.sentPacketHandler.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []ackhandler.Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
 		return pn
 	}

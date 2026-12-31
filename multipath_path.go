@@ -861,9 +861,10 @@ func (c *Conn) activatePath(path *mpPath, now monotime.Time) error {
 	if err := c.connIDGenerator.TopUpPath(path.id); err != nil {
 		return err
 	}
-	initialPacketSize := protocol.ByteCount(c.config.InitialPacketSize)
-	path.mtuDiscoverer = newMTUDiscoverer(c.sentPacketHandler.GetPathRTTStats(path.id), initialPacketSize, c.peerMaxUDPPayloadSize(), nil)
+	initialPacketSize := c.config.newPathPacketSize()
+	path.mtuDiscoverer = newMTUDiscoverer(c.sentPacketHandler.GetPathRTTStats(path.id), initialPacketSize, c.maxMTU(), nil)
 	path.maxDatagramSize = initialPacketSize
+	c.sentPacketHandler.SetMaxDatagramSizeForPath(path.id, initialPacketSize)
 	if !c.config.DisablePathMTUDiscovery && c.pathSendConn(path).capabilities().DF {
 		path.mtuDiscoverer.Start(now)
 	}
@@ -886,15 +887,6 @@ func (c *Conn) activatePath(path *mpPath, now monotime.Time) error {
 	c.mp.statusUpdateDue = true
 	c.scheduleSending()
 	return nil
-}
-
-// peerMaxUDPPayloadSize returns the maximum packet size the peer is willing to receive.
-func (c *Conn) peerMaxUDPPayloadSize() protocol.ByteCount {
-	maxPacketSize := protocol.ByteCount(protocol.MaxPacketBufferSize)
-	if c.peerParams.MaxUDPPayloadSize > 0 && c.peerParams.MaxUDPPayloadSize < maxPacketSize {
-		maxPacketSize = c.peerParams.MaxUDPPayloadSize
-	}
-	return maxPacketSize
 }
 
 // handleMultipathTimers handles the timers of the paths:
@@ -1086,6 +1078,7 @@ func (c *Conn) setPrimaryPath(path *mpPath) {
 		c.logger.Debugf("Path %d is the primary path now.", path.id)
 	}
 	c.mp.primaryPathID = path.id
+	c.sentPacketHandler.SetPrimaryPath(path.id)
 	c.primaryPath.Store(&primaryPath{id: path.id, conn: c.pathSendConn(path), rttStats: c.sentPacketHandler.GetPathRTTStats(path.id)})
 }
 
@@ -1442,7 +1435,8 @@ func (c *Conn) sendMultipathProbeToTuple(
 		if err != errNothingToPack {
 			return 0, err
 		}
-		// The frames don't fit. The 4-tuple is validated once the next packet is received from it.
+		// The frames don't fit. For the 4-tuple, this is the same as losing them: a packet received from it
+		// after the PTO triggers another PATH_CHALLENGE, see pathChallenges.
 		for _, f := range frames {
 			switch f.Frame.(type) {
 			case *wire.PathChallengeFrame, *wire.ObservedAddressFrame:
@@ -1517,12 +1511,15 @@ func (c *Conn) pathMigrationManager(path *mpPath) *tupleManager {
 // The server uses it when a path of the client migrated. The client can use it for path 0, when path 0 migrates
 // to the server's preferred address (section 2.2 of draft-ietf-quic-multipath-21, see allowServerAddr).
 func (c *Conn) migrateMultipathPath(path *mpPath, remoteAddr net.Addr, info packetInfo, now monotime.Time) {
-	initialPacketSize := protocol.ByteCount(c.config.InitialPacketSize)
+	initialPacketSize := c.config.newPathPacketSize()
 	c.sentPacketHandler.MigratedPathForPath(path.id, now, initialPacketSize)
 	path.maxDatagramSize = initialPacketSize
 	conn := c.pathSendConn(path)
-	if d := c.pathMTUDiscoverer(path); d != nil && !c.config.DisablePathMTUDiscovery && conn.capabilities().DF {
-		d.Reset(now, initialPacketSize, c.peerMaxUDPPayloadSize())
+	if d := c.pathMTUDiscoverer(path); d != nil {
+		d.Reset(initialPacketSize, c.maxMTU())
+		if !c.config.DisablePathMTUDiscovery && conn.capabilities().DF {
+			d.Start(now)
+		}
 	}
 	conn.ChangeRemoteAddr(remoteAddr, info)
 	path.info = info

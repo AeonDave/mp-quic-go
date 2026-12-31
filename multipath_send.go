@@ -30,9 +30,6 @@ func (c *Conn) triggerSendingMultipath(now monotime.Time) error {
 	if offset := c.connFlowController.GetWindowUpdate(now); offset > 0 {
 		c.framer.QueueControlFrame(&wire.MaxDataFrame{MaximumData: offset})
 	}
-	if cf := c.cryptoStreamManager.GetPostHandshakeData(protocol.MaxPostHandshakeCryptoFrameSize); cf != nil {
-		c.queueControlFrame(cf)
-	}
 
 	c.handleFailedPaths(now)
 	if err := c.sendMultipathPathProbes(now); err != nil {
@@ -179,7 +176,7 @@ func (c *Conn) pathDestConnID(path *mpPath) (protocol.ConnectionID, bool) {
 // shortHeaderPacketOverhead returns the size of the short header and the AEAD tag of the next packet sent on a path
 // to connID.
 func (c *Conn) shortHeaderPacketOverhead(path *mpPath, connID protocol.ConnectionID) protocol.ByteCount {
-	_, pnLen := c.sentPacketHandler.PeekPacketNumber(path.id, protocol.Encryption1RTT)
+	_, pnLen := c.sentPacketHandler.PeekPacketNumber(path.id, protocol.PacketNumberSpaceAppData)
 	return wire.ShortHeaderLen(connID, pnLen) + aeadTagLen
 }
 
@@ -713,7 +710,7 @@ func (c *Conn) pathMaxPacketSize(path *mpPath) protocol.ByteCount {
 	if path.mtuDiscoverer != nil {
 		return path.mtuDiscoverer.CurrentSize()
 	}
-	return protocol.ByteCount(c.config.InitialPacketSize)
+	return c.config.newPathPacketSize()
 }
 
 // maybeUpdatePathMTU is called when an ACK or PATH_ACK frame for a path was received.

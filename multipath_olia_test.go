@@ -906,7 +906,7 @@ func TestOLIA_Path0KeepsCongestionStateWhenMultipathBecomesActive(t *testing.T) 
 	sph.DropPackets(protocol.EncryptionHandshake, now)
 	var pns []protocol.PacketNumber
 	for range 6 {
-		pn := sph.PopPacketNumber(0, protocol.Encryption1RTT)
+		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
 		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []ackhandler.Frame{{Frame: &wire.PingFrame{}, Handler: emptyHandler{}}}, protocol.Encryption1RTT, protocol.ECNNon, oliaTestMSS, false, false, 0)
 		pns = append(pns, pn)
 	}

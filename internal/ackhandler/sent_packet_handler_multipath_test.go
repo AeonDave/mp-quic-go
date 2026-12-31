@@ -2,6 +2,7 @@ package ackhandler
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -105,7 +106,7 @@ func confirmHandshake(sph *sentPacketHandler, now monotime.Time) {
 }
 
 func sendPathPacket(sph *sentPacketHandler, tracker *pathPacketTracker, pathID protocol.PathID, t monotime.Time, size protocol.ByteCount) protocol.PacketNumber {
-	pn := sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+	pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 	ecn := protocol.ECNNon
 	if sph.enableECN {
 		ecn = sph.ECNModeForPath(pathID)
@@ -144,8 +145,8 @@ func getPathState(r *pathRecovery) pathState {
 	s := pathState{
 		LargestAcked:      r.space.largestAcked,
 		LargestSent:       r.space.largestSent,
-		HistoryLen:        r.space.history.Len(),
-		NumOutstanding:    r.space.history.NumOutstanding(),
+		HistoryLen:        r.hist.Len(),
+		NumOutstanding:    r.hist.NumOutstanding(),
 		LossTime:          r.space.lossTime,
 		BytesInFlight:     r.bytesInFlight,
 		CongestionWindow:  r.congestion.GetCongestionWindow(),
@@ -167,20 +168,20 @@ func getPathState(r *pathRecovery) pathState {
 
 func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 	sph := NewSentPacketHandler(0, 1200, utils.NewRTTStats(), &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveClient, nil, utils.DefaultLogger).(*sentPacketHandler)
-	require.Equal(t, protocol.PacketNumber(0), sph.PopPacketNumber(0, protocol.Encryption1RTT))
-	require.Equal(t, protocol.PacketNumber(1), sph.PopPacketNumber(0, protocol.Encryption1RTT))
+	require.Equal(t, protocol.PacketNumber(0), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
+	require.Equal(t, protocol.PacketNumber(1), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
 	sph.EnableMultipath(nil)
 	// path 0 continues the packet number sequence used before
-	pn, _ := sph.PeekPacketNumber(0, protocol.Encryption1RTT)
+	pn, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, protocol.PacketNumber(2), pn)
-	require.Equal(t, protocol.PacketNumber(2), sph.PopPacketNumber(0, protocol.Encryption1RTT))
+	require.Equal(t, protocol.PacketNumber(2), sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData))
 	// The next packet number is 3, unless the generator skips it to detect optimistic ACKs.
-	next0, _ := sph.PeekPacketNumber(0, protocol.Encryption1RTT)
+	next0, _ := sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
 	require.Contains(t, []protocol.PacketNumber{3, 4}, next0)
 
 	// paths 1 and 2 start at 0
 	for _, pathID := range []protocol.PathID{1, 2} {
-		pn, pnLen := sph.PeekPacketNumber(pathID, protocol.Encryption1RTT)
+		pn, pnLen := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 		require.Zero(t, pn)
 		require.Equal(t, protocol.PacketNumberLengthForHeader(0, protocol.InvalidPacketNumber), pnLen)
 	}
@@ -188,7 +189,7 @@ func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 	// Send packets on paths 1 and 2 alternately, until both paths skipped two packet numbers.
 	now := monotime.Now()
 	send := func(pathID protocol.PathID) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+		pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false, pathID)
 		return pn
 	}
@@ -196,7 +197,7 @@ func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 	skipped := make(map[protocol.PathID][]protocol.PacketNumber)
 	for len(skipped[1]) < 2 || len(skipped[2]) < 2 {
 		for _, pathID := range []protocol.PathID{1, 2} {
-			next, _ := sph.PeekPacketNumber(pathID, protocol.Encryption1RTT)
+			next, _ := sph.PeekPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 			pn := send(pathID)
 			require.Equal(t, next, pn)
 			pns := popped[pathID]
@@ -217,16 +218,16 @@ func TestSentPacketHandlerMultipathPacketNumbers(t *testing.T) {
 		if len(expected) > maxSkippedPackets {
 			expected = expected[len(expected)-maxSkippedPackets:]
 		}
-		require.Equal(t, expected, slices.Collect(sph.paths[pathID].space.history.SkippedPackets()))
+		require.Equal(t, expected, slices.Collect(sph.paths[pathID].hist.SkippedPackets()))
 	}
 	// sending packets on one path doesn't affect the other paths
-	next1, _ := sph.PeekPacketNumber(1, protocol.Encryption1RTT)
+	next1, _ := sph.PeekPacketNumber(1, protocol.PacketNumberSpaceAppData)
 	for range 1000 {
 		send(2)
 	}
-	pn, _ = sph.PeekPacketNumber(1, protocol.Encryption1RTT)
+	pn, _ = sph.PeekPacketNumber(1, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, next1, pn)
-	pn, _ = sph.PeekPacketNumber(0, protocol.Encryption1RTT)
+	pn, _ = sph.PeekPacketNumber(0, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, next0, pn)
 }
 
@@ -238,7 +239,7 @@ func TestSentPacketHandlerMultipathPacketNumberLength(t *testing.T) {
 	var pns []protocol.PacketNumber
 	for range 1 << 15 {
 		for _, pathID := range []protocol.PathID{1, 2} {
-			pn := sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+			pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 			sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
 			if pathID == 1 {
 				pns = append(pns, pn)
@@ -248,10 +249,10 @@ func TestSentPacketHandlerMultipathPacketNumberLength(t *testing.T) {
 	_, err := sph.ReceivedAck(pathAck(1, pns...), protocol.Encryption1RTT, now)
 	require.NoError(t, err)
 	// The packet number length depends on the largest acknowledged packet of the path.
-	pn1, pnLen1 := sph.PeekPacketNumber(1, protocol.Encryption1RTT)
+	pn1, pnLen1 := sph.PeekPacketNumber(1, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, protocol.PacketNumberLen2, pnLen1)
 	require.Equal(t, protocol.PacketNumberLengthForHeader(pn1, pns[len(pns)-1]), pnLen1)
-	pn2, pnLen2 := sph.PeekPacketNumber(2, protocol.Encryption1RTT)
+	pn2, pnLen2 := sph.PeekPacketNumber(2, protocol.PacketNumberSpaceAppData)
 	require.Equal(t, protocol.PacketNumberLen3, pnLen2)
 	require.Equal(t, protocol.PacketNumberLengthForHeader(pn2, protocol.InvalidPacketNumber), pnLen2)
 }
@@ -355,7 +356,7 @@ func TestSentPacketHandlerMultipathAckValidation(t *testing.T) {
 		sph.AddPath(1, true)
 		sph.AddPath(2, true)
 		// path 2 never skips a packet number
-		sph.paths[2].space.pns = newSequentialPacketNumberGenerator(0)
+		sph.paths[2].pns.packetsUntilSkip = math.MaxUint32
 		var pns []protocol.PacketNumber
 		for {
 			pn := sendPathPacket(sph, tracker, 1, now, 1000)
@@ -421,7 +422,7 @@ func TestSentPacketHandlerMultipathAckValidation(t *testing.T) {
 		require.False(t, acked)
 		require.Equal(t, []protocol.PacketNumber{pn}, tracker.Lost(1))
 		// The path ID can't be used again.
-		require.Panics(t, func() { sph.PopPacketNumber(1, protocol.Encryption1RTT) })
+		require.Panics(t, func() { sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData) })
 		sph.AddPath(1, true)
 		require.NotContains(t, sph.paths, protocol.PathID(1))
 	})
@@ -438,6 +439,7 @@ func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 	ccs := make(map[protocol.PathID]*mocks.MockSendAlgorithmWithDebugInfos)
 	for _, r := range []*pathRecovery{&sph.appData, sph.paths[1], sph.paths[2]} {
 		cc := mocks.NewMockSendAlgorithmWithDebugInfos(mockCtrl)
+		cc.EXPECT().GetCongestionWindow().AnyTimes() // reported in the connection statistics
 		cc.EXPECT().OnPacketSent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		cc.EXPECT().OnPacketAcked(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		cc.EXPECT().MaybeExitSlowStart().AnyTimes()
@@ -459,7 +461,7 @@ func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 	sendPathPacket(sph, tracker, 0, now, 1000)
 	// a path probe packet (e.g. containing a PATH_CHALLENGE)
 	var probeLost int
-	probePN := sph.PopPacketNumber(1, protocol.Encryption1RTT)
+	probePN := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
 	sph.SentPacket(now, probePN, protocol.InvalidPacketNumber, nil, []Frame{{
 		Frame:   &wire.PathChallengeFrame{},
 		Handler: &customFrameHandler{onLost: func(wire.Frame) { probeLost++ }},
@@ -489,8 +491,8 @@ func TestSentPacketHandlerMultipathAbandonPath(t *testing.T) {
 	require.Zero(t, sph.paths[1].bytesInFlight)
 	require.Equal(t, protocol.ByteCount(3000), sph.bytesInFlight)
 	require.Equal(t, protocol.ByteCount(2000), sph.paths[2].bytesInFlight)
-	require.False(t, sph.paths[1].space.history.HasOutstandingPackets())
-	require.False(t, sph.paths[1].space.history.HasOutstandingPathProbes())
+	require.False(t, sph.paths[1].hist.HasOutstandingPackets())
+	require.False(t, sph.paths[1].hist.HasOutstandingPathProbes())
 	require.Zero(t, sph.paths[1].ptoCount)
 	require.Equal(t, SendNone, sph.SendModeForPath(1, now))
 	_, ok := sph.NextProbePath()
@@ -535,7 +537,7 @@ func TestSentPacketHandlerMultipathRemovePath0(t *testing.T) {
 
 // sendPathProbePacket sends a path probe packet (e.g. containing a PATH_CHALLENGE frame) on a path.
 func sendPathProbePacket(sph *sentPacketHandler, tracker *pathPacketTracker, pathID protocol.PathID, t monotime.Time) protocol.PacketNumber {
-	pn := sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+	pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 	frame := tracker.NewPingFrame(pathID, pn)
 	frame.Frame = &wire.PathChallengeFrame{}
 	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{frame}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, true, pathID)
@@ -576,8 +578,8 @@ func testSentPacketHandlerMultipathAbandonPathWithPathProbes(t *testing.T, remov
 		sph.RemovePath(1, now.Add(500*time.Millisecond))
 	} else {
 		sph.AbandonPath(1, now.Add(500*time.Millisecond))
-		require.False(t, sph.paths[1].space.history.HasOutstandingPathProbes())
-		require.False(t, sph.paths[1].space.history.HasOutstandingPackets())
+		require.False(t, sph.paths[1].hist.HasOutstandingPathProbes())
+		require.False(t, sph.paths[1].hist.HasOutstandingPackets())
 	}
 	for _, pn := range append(probePNs, dataPN) {
 		require.Equal(t, 1, tracker.lost[pathPacketNumber{PathID: 1, PacketNumber: pn}], "packet %d", pn)
@@ -611,7 +613,7 @@ func TestSentPacketHandlerMultipathMigratedPathWithPathProbes(t *testing.T) {
 		EncryptionLevel: protocol.Encryption1RTT,
 	})
 	sph.MigratedPathForPath(1, now, 1200)
-	require.False(t, sph.paths[1].space.history.HasOutstandingPathProbes())
+	require.False(t, sph.paths[1].hist.HasOutstandingPathProbes())
 	require.Zero(t, sph.GetLossDetectionTimeout())
 	require.Empty(t, tracker.Lost(1))
 }
@@ -646,8 +648,8 @@ func TestSentPacketHandlerMultipathPTO(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, protocol.PathID(1), probePath)
 	// a packet number of path 1 was skipped, to elicit an immediate ACK
-	require.Len(t, slices.Collect(sph.paths[1].space.history.SkippedPackets()), 1)
-	require.Empty(t, slices.Collect(sph.paths[2].space.history.SkippedPackets()))
+	require.Len(t, slices.Collect(sph.paths[1].hist.SkippedPackets()), 1)
+	require.Empty(t, slices.Collect(sph.paths[2].hist.SkippedPackets()))
 	// the PTO of path 1 backs off, the other paths' PTOs don't
 	requireAlarm(t, sph, 1, alarmTimer{
 		Time:            now.Add(2 * sph.paths[1].rttStats.PTO(true)),
@@ -692,7 +694,7 @@ func TestSentPacketHandlerMultipathPTO(t *testing.T) {
 	probePath, ok = sph.NextProbePath()
 	require.True(t, ok)
 	require.Zero(t, probePath)
-	require.True(t, sph.QueueProbePacket(protocol.Encryption1RTT))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
 	require.Equal(t, []protocol.PacketNumber{pn0}, tracker.Lost(0))
 	require.Empty(t, tracker.Lost(2))
 	require.True(t, sph.QueueProbePacketForPath(2))
@@ -711,7 +713,7 @@ func TestSentPacketHandlerMultipathLossDetectionAlarm(t *testing.T) {
 	// the frames of Initial and Handshake packets are tracked as if they were sent on paths 100 and 101
 	cryptoTrackerPath := map[protocol.EncryptionLevel]protocol.PathID{protocol.EncryptionInitial: 100, protocol.EncryptionHandshake: 101}
 	sendCrypto := func(encLevel protocol.EncryptionLevel, t monotime.Time) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, encLevel)
+		pn := sph.PopPacketNumber(0, encLevel.PacketNumberSpace())
 		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(cryptoTrackerPath[encLevel], pn)}, encLevel, protocol.ECNNon, 1000, false, false, 0)
 		return pn
 	}
@@ -745,7 +747,7 @@ func TestSentPacketHandlerMultipathLossDetectionAlarm(t *testing.T) {
 	for _, pathID := range []protocol.PathID{0, 1, 2} {
 		require.Equal(t, 80*time.Millisecond, sph.path(pathID).rttStats.SmoothedRTT())
 	}
-	lossDelay := time.Duration(timeThreshold * float64(80*time.Millisecond))
+	lossDelay := 80 * time.Millisecond * (8 + defaultTimeThresholdEighths) / 8
 	require.Equal(t, now.Add(3*time.Millisecond+lossDelay), sph.initialPackets.lossTime)
 	require.Equal(t, now.Add(3*time.Millisecond+lossDelay), sph.handshakePackets.lossTime)
 	require.Equal(t, now.Add(4*time.Millisecond+lossDelay), sph.appData.space.lossTime)
@@ -834,7 +836,7 @@ func testSentPacketHandlerMultipathLossTimerAndPTOOnDifferentPaths(t *testing.T,
 	_, err := sph.ReceivedAck(pathAck(slow, slowPNs[1]), protocol.Encryption1RTT, now.Add(1001*time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, time.Second, sph.path(slow).rttStats.SmoothedRTT())
-	slowLossTime := now.Add(time.Duration(timeThreshold * float64(time.Second)))
+	slowLossTime := now.Add(time.Second * (8 + defaultTimeThresholdEighths) / 8)
 	require.Equal(t, slowLossTime, sph.path(slow).space.lossTime)
 	require.Less(t, fastPTO, slowLossTime)
 	// The PTO of the fast path is still the earliest timer.
@@ -902,7 +904,7 @@ func testSentPacketHandlerMultipathPathProbeTimeout(t *testing.T, probePath prot
 	require.Equal(t, pto, now.Add(sph.paths[1].rttStats.PTO(true)))
 	// a path probe packet (e.g. containing a PATH_CHALLENGE)
 	var probeLost int
-	probePN := sph.PopPacketNumber(probePath, protocol.Encryption1RTT)
+	probePN := sph.PopPacketNumber(probePath, protocol.PacketNumberSpaceAppData)
 	sph.SentPacket(now, probePN, protocol.InvalidPacketNumber, nil, []Frame{{
 		Frame:   &wire.PathChallengeFrame{},
 		Handler: &customFrameHandler{onLost: func(wire.Frame) { probeLost++ }},
@@ -914,20 +916,20 @@ func testSentPacketHandlerMultipathPathProbeTimeout(t *testing.T, probePath prot
 		TimerType:       qlog.TimerTypePathProbe,
 		EncryptionLevel: protocol.Encryption1RTT,
 	})
-	skipped0 := slices.Collect(sph.appData.space.history.SkippedPackets())
-	skipped1 := slices.Collect(sph.paths[1].space.history.SkippedPackets())
+	skipped0 := slices.Collect(sph.appData.hist.SkippedPackets())
+	skipped1 := slices.Collect(sph.paths[1].hist.SkippedPackets())
 
 	// Only the path probe packet is declared lost.
 	require.NoError(t, sph.OnLossDetectionTimeout(probeTimeout))
 	require.Equal(t, 1, probeLost)
-	require.False(t, sph.path(probePath).space.history.HasOutstandingPathProbes())
+	require.False(t, sph.path(probePath).hist.HasOutstandingPathProbes())
 	for _, pathID := range []protocol.PathID{0, 1} {
 		require.Zero(t, sph.path(pathID).ptoCount, "path %d", pathID)
 		require.Zero(t, sph.path(pathID).numProbesToSend, "path %d", pathID)
 		require.Empty(t, tracker.Lost(pathID))
 	}
-	require.Equal(t, skipped0, slices.Collect(sph.appData.space.history.SkippedPackets()))
-	require.Equal(t, skipped1, slices.Collect(sph.paths[1].space.history.SkippedPackets()))
+	require.Equal(t, skipped0, slices.Collect(sph.appData.hist.SkippedPackets()))
+	require.Equal(t, skipped1, slices.Collect(sph.paths[1].hist.SkippedPackets()))
 	_, ok := sph.NextProbePath()
 	require.False(t, ok)
 
@@ -948,7 +950,7 @@ func testSentPacketHandlerMultipathPathProbeTimeout(t *testing.T, probePath prot
 func TestSentPacketHandlerMultipathAntiDeadlockPTO(t *testing.T) {
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
 	now := monotime.Now()
-	pn := sph.PopPacketNumber(0, protocol.EncryptionInitial)
+	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
 	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.EncryptionInitial, protocol.ECNNon, 999, false, false, 0)
 	// Packets sent on another path don't keep path 0 from sending an anti-deadlock probe packet.
 	sph.AddPath(1, true)
@@ -1204,6 +1206,7 @@ func TestSentPacketHandlerMultipathMaxDatagramSize(t *testing.T) {
 	ccs := make(map[protocol.PathID]*mocks.MockSendAlgorithmWithDebugInfos)
 	for _, pathID := range []protocol.PathID{0, 1, 2} {
 		cc := mocks.NewMockSendAlgorithmWithDebugInfos(mockCtrl)
+		cc.EXPECT().GetCongestionWindow().AnyTimes() // reported in the connection statistics
 		sph.path(pathID).congestion = cc
 		ccs[pathID] = cc
 	}
@@ -1324,7 +1327,7 @@ func TestSentPacketHandlerMultipathTrackedPacketsLimit(t *testing.T) {
 	sph.AddPath(2, true)
 	// send non-ack-eliciting packets, which are not congestion controlled
 	send := func(pathID protocol.PathID) {
-		pn := sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+		pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 		sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, nil, protocol.Encryption1RTT, protocol.ECNNon, 100, false, false, pathID)
 	}
 	for range protocol.MaxOutstandingSentPackets {
@@ -1332,11 +1335,11 @@ func TestSentPacketHandlerMultipathTrackedPacketsLimit(t *testing.T) {
 	}
 	require.Equal(t, SendAck, sph.SendModeForPath(1, now))
 	require.Equal(t, SendAny, sph.SendModeForPath(2, now))
-	for sph.paths[1].space.history.Len() < protocol.MaxTrackedSentPackets {
+	for sph.paths[1].hist.Len() < protocol.MaxTrackedSentPackets {
 		send(1)
 	}
 	require.Equal(t, SendNone, sph.SendModeForPath(1, now))
-	for sph.paths[2].space.history.Len() < protocol.MaxTrackedSentPackets-1 {
+	for sph.paths[2].hist.Len() < protocol.MaxTrackedSentPackets-1 {
 		send(2)
 	}
 	// the limit applies per path
@@ -1354,7 +1357,7 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 	confirmHandshake(sph, now)
 	tracker := newPathPacketTracker()
 	send := func(pathID protocol.PathID, largestAcked protocol.PacketNumber, acks ...PathAck) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(pathID, protocol.Encryption1RTT)
+		pn := sph.PopPacketNumber(pathID, protocol.PacketNumberSpaceAppData)
 		sph.SentPacket(now, pn, largestAcked, nil, []Frame{tracker.NewPingFrame(pathID, pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, pathID, acks...)
 		return pn
 	}
@@ -1368,11 +1371,11 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 	// only an ACK frame
 	pn5 := send(0, 70)
 	// The first ACK or PATH_ACK frame is stored inline.
-	p1 := sph.paths[1].space.history.packets[0]
+	p1 := sph.paths[1].hist.packets[0]
 	require.Equal(t, protocol.PacketNumber(10), p1.LargestAcked)
 	require.Equal(t, protocol.PathID(0), p1.AckPathID)
 	require.Equal(t, []PathAck{{PathID: 1, LargestAcked: 20}, {PathID: 2, LargestAcked: 30}}, p1.extraAcks)
-	p2 := sph.paths[2].space.history.packets[0]
+	p2 := sph.paths[2].hist.packets[0]
 	require.Equal(t, protocol.PacketNumber(40), p2.LargestAcked)
 	require.Equal(t, protocol.PathID(2), p2.AckPathID)
 	require.Nil(t, p2.extraAcks)
@@ -1406,7 +1409,7 @@ func TestSentPacketHandlerMultipathIgnorePacketsBelowPath0(t *testing.T) {
 	sph.EnableMultipath(nil)
 	now := monotime.Now()
 	tracker := newPathPacketTracker()
-	pn := sph.PopPacketNumber(1, protocol.Encryption1RTT)
+	pn := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
 	sph.SentPacket(now, pn, 10, nil, []Frame{tracker.NewPingFrame(1, pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false, 1,
 		PathAck{PathID: 0, LargestAcked: 20}, PathAck{PathID: 2, LargestAcked: 30},
 	)
@@ -1517,35 +1520,26 @@ func TestSentPacketHandlerMultipathPacketObserver(t *testing.T) {
 	require.Equal(t, pns[0], observer.lost[0].PacketNumber)
 }
 
-// testSkippingPacketNumberGenerator is a skippingPacketNumberGenerator with a deterministic random source.
-type testSkippingPacketNumberGenerator struct {
-	next, nextToSkip protocol.PacketNumber
+// testPacketNumberSkipper makes a packetNumberGenerator skip packet numbers, using a deterministic random source.
+type testPacketNumberSkipper struct {
+	pns              *packetNumberGenerator
+	packetsUntilSkip int
 	rand             *rand.Rand
 }
 
-func newTestSkippingPacketNumberGenerator(r *rand.Rand) *testSkippingPacketNumberGenerator {
-	g := &testSkippingPacketNumberGenerator{rand: r}
-	g.nextToSkip = 3 + protocol.PacketNumber(r.IntN(20))
-	return g
+func newTestPacketNumberSkipper(pns *packetNumberGenerator, r *rand.Rand) *testPacketNumberSkipper {
+	return &testPacketNumberSkipper{pns: pns, packetsUntilSkip: 3 + r.IntN(20), rand: r}
 }
 
-func (g *testSkippingPacketNumberGenerator) Peek() protocol.PacketNumber {
-	if g.next == g.nextToSkip {
-		return g.next + 1
+// BeforeSend has to be called before every packet number that is generated.
+func (s *testPacketNumberSkipper) BeforeSend() {
+	if s.packetsUntilSkip == 0 {
+		s.pns.packetsUntilSkip = 0
+		s.packetsUntilSkip = 3 + s.rand.IntN(20)
+		return
 	}
-	return g.next
-}
-
-func (g *testSkippingPacketNumberGenerator) Pop() (bool, protocol.PacketNumber) {
-	if g.next == g.nextToSkip {
-		pn := g.next + 1
-		g.next += 2
-		g.nextToSkip = g.next + 3 + protocol.PacketNumber(g.rand.IntN(20))
-		return true, pn
-	}
-	pn := g.next
-	g.next++
-	return false, pn
+	s.pns.packetsUntilSkip = math.MaxUint32
+	s.packetsUntilSkip--
 }
 
 // TestSentPacketHandlerMultipathRandomized interleaves sends, PATH_ACKs, losses and PTOs on three paths,
@@ -1558,8 +1552,9 @@ func TestSentPacketHandlerMultipathRandomized(t *testing.T) {
 	pathIDs := []protocol.PathID{0, 1, 2}
 	sph.AddPath(1, true)
 	sph.AddPath(2, true)
+	skippers := make(map[protocol.PathID]*testPacketNumberSkipper)
 	for _, pathID := range pathIDs {
-		sph.path(pathID).space.pns = newTestSkippingPacketNumberGenerator(r)
+		skippers[pathID] = newTestPacketNumberSkipper(sph.path(pathID).pns, r)
 	}
 	// every path has a different RTT
 	rtts := map[protocol.PathID]time.Duration{0: 10 * time.Millisecond, 1: 50 * time.Millisecond, 2: 200 * time.Millisecond}
@@ -1575,7 +1570,7 @@ func TestSentPacketHandlerMultipathRandomized(t *testing.T) {
 		for _, pathID := range pathIDs {
 			p := sph.path(pathID)
 			var inFlight protocol.ByteCount
-			for pn, pkt := range p.space.history.Packets() {
+			for pn, pkt := range p.hist.Packets() {
 				require.Equal(t, pathID, pkt.PathID)
 				pp := pathPacketNumber{PathID: pathID, PacketNumber: pn}
 				require.Zero(t, tracker.acked[pp], "acknowledged packet still in history")
@@ -1593,6 +1588,7 @@ func TestSentPacketHandlerMultipathRandomized(t *testing.T) {
 		pathID := pathIDs[r.IntN(len(pathIDs))]
 		switch op := r.IntN(10); {
 		case op < 6: // send a packet
+			skippers[pathID].BeforeSend()
 			pn := sendPathPacket(sph, tracker, pathID, now, protocol.ByteCount(100+r.IntN(1100)))
 			if s := sent[pathID]; len(s) > 0 {
 				require.Greater(t, pn, s[len(s)-1])
@@ -1697,9 +1693,10 @@ func testSentPacketHandlerMultipathRandomizedTimers(t *testing.T, seed uint64) {
 	confirmHandshake(sph, now)
 	pathIDs := []protocol.PathID{0, 1, 2, 3}
 	rtts := make(map[protocol.PathID]time.Duration)
+	skippers := make(map[protocol.PathID]*testPacketNumberSkipper)
 	for _, pathID := range pathIDs {
 		sph.AddPath(pathID, true)
-		sph.path(pathID).space.pns = newTestSkippingPacketNumberGenerator(r)
+		skippers[pathID] = newTestPacketNumberSkipper(sph.path(pathID).pns, r)
 		// fast and slow paths
 		if r.IntN(2) == 0 {
 			rtts[pathID] = time.Duration(5+r.IntN(20)) * time.Millisecond
@@ -1717,6 +1714,7 @@ func testSentPacketHandlerMultipathRandomizedTimers(t *testing.T, seed uint64) {
 	removed := make(map[protocol.PathID]bool)
 
 	send := func(pathID protocol.PathID, probe bool) {
+		skippers[pathID].BeforeSend()
 		var pn protocol.PacketNumber
 		if probe {
 			pn = sendPathProbePacket(sph, tracker, pathID, now)
@@ -1738,13 +1736,13 @@ func testSentPacketHandlerMultipathRandomizedTimers(t *testing.T, seed uint64) {
 	// or the loss time of its first path probe packet, if that is earlier
 	pathTimer := func(p *pathRecovery) monotime.Time {
 		var timer monotime.Time
-		if !p.abandoned && p.space.history.HasOutstandingPackets() {
+		if !p.abandoned && p.hist.HasOutstandingPackets() {
 			timer = p.space.lossTime
 			if timer.IsZero() {
 				timer = ptoTime(p)
 			}
 		}
-		if _, probe := p.space.history.FirstOutstandingPathProbe(); probe != nil {
+		if _, probe := p.hist.FirstOutstandingPathProbe(); probe != nil {
 			if lossTime := probe.SendTime.Add(pathProbePacketLossTimeout); timer.IsZero() || lossTime.Before(timer) {
 				timer = lossTime
 			}
@@ -1770,7 +1768,7 @@ func testSentPacketHandlerMultipathRandomizedTimers(t *testing.T, seed uint64) {
 			}
 			p := sph.path(pathID)
 			var inFlight protocol.ByteCount
-			for _, pkt := range p.space.history.Packets() {
+			for _, pkt := range p.hist.Packets() {
 				if pkt.includedInBytesInFlight {
 					inFlight += pkt.Length
 				}
@@ -2033,7 +2031,7 @@ func TestSentPacketHandlerMultipathOutstandingPackets(t *testing.T) {
 	}
 	sendPathProbePacket(sph, tracker, 1, now)
 	// an MTU probe packet
-	mtuPN := sph.PopPacketNumber(1, protocol.Encryption1RTT)
+	mtuPN := sph.PopPacketNumber(1, protocol.PacketNumberSpaceAppData)
 	sph.SentPacket(now, mtuPN, protocol.InvalidPacketNumber, nil, []Frame{tracker.NewPingFrame(1, mtuPN)}, protocol.Encryption1RTT, protocol.ECNNon, 1500, true, false, 1)
 	sendPathPacket(sph, tracker, 0, now, 1000)
 
@@ -2058,7 +2056,7 @@ func TestSentPacketHandlerMultipathOutstandingPackets(t *testing.T) {
 
 // DeclareOutstandingLost declares the outstanding packets of a path lost.
 // Like other lost packets, they are reported to the packet observer and to the path's congestion controller.
-// The PTO state of the path is kept. Acknowledgments for these packets are ignored.
+// The PTO state of the path is kept. Acknowledgments for these packets are only reported as spurious losses.
 func TestSentPacketHandlerMultipathDeclareOutstandingLost(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
@@ -2095,12 +2093,15 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLost(t *testing.T) {
 	require.Zero(t, sph.paths[1].bytesInFlight)
 	require.Equal(t, protocol.ByteCount(1000), sph.bytesInFlight)
 	require.Equal(t, uint32(2), sph.paths[1].ptoCount)
-	require.True(t, sph.paths[1].space.history.HasOutstandingPathProbes())
+	require.True(t, sph.paths[1].hist.HasOutstandingPathProbes())
 	require.False(t, sph.paths[1].abandoned)
 	require.Empty(t, tracker.Lost(0))
 	require.NotEqual(t, protocol.PathID(1), sph.alarmPathID)
 
-	// acknowledgments for the packets are ignored
+	// acknowledgments for the packets are only reported to the congestion controller, as spurious losses
+	for _, pn := range pns {
+		cc.EXPECT().OnSpuriousLoss(pn)
+	}
 	_, err := sph.ReceivedAck(pathAck(1, append(slices.Clone(pns), probePN)...), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, []protocol.PacketNumber{probePN}, tracker.Acked(1))
@@ -2176,4 +2177,149 @@ func TestSentPacketHandlerMultipathDeclareOutstandingLostECN(t *testing.T) {
 	sph.DeclareOutstandingLost(1, now)
 	require.Equal(t, ecnStateFailed, ecn.state)
 	require.Equal(t, protocol.ECT0, sph.ECNModeForPath(0))
+}
+
+// Every path adapts its loss detection thresholds to the reordering on that path,
+// and undoes the reduction of its congestion window when a loss was spurious.
+func TestSentPacketHandlerMultipathSpuriousLoss(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	pathIDs := []protocol.PathID{0, 1, 2}
+	sph.AddPath(1, true)
+	sph.AddPath(2, true)
+	tracker := newPathPacketTracker()
+	pns := make(map[protocol.PathID][]protocol.PacketNumber)
+	send := func(pathID protocol.PathID, num int) {
+		for range num {
+			pns[pathID] = append(pns[pathID], sendPathPacket(sph, tracker, pathID, now, 1000))
+		}
+	}
+	for _, pathID := range pathIDs {
+		sph.path(pathID).pns.packetsUntilSkip = math.MaxUint32
+		send(pathID, 5)
+	}
+	initialWindow, _, _ := sph.PathCongestionState(1)
+
+	// On paths 1 and 2, the first packet is lost (packet threshold).
+	now = now.Add(100 * time.Millisecond)
+	for _, pathID := range []protocol.PathID{1, 2} {
+		_, err := sph.ReceivedAck(pathAck(pathID, pns[pathID][3]), protocol.Encryption1RTT, now)
+		require.NoError(t, err)
+		require.Equal(t, pns[pathID][:1], tracker.Lost(pathID))
+		cwnd, _, _ := sph.PathCongestionState(pathID)
+		require.Less(t, cwnd, initialWindow)
+	}
+	reducedWindow, _, _ := sph.PathCongestionState(2)
+
+	// On path 1, the loss was spurious.
+	now = now.Add(time.Millisecond)
+	_, err := sph.ReceivedAck(pathAck(1, pns[1][0], pns[1][3]), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	cwnd, _, _ := sph.PathCongestionState(1)
+	require.GreaterOrEqual(t, cwnd, initialWindow)
+	cwnd, _, _ = sph.PathCongestionState(2)
+	require.Equal(t, reducedWindow, cwnd)
+
+	// Path 1 doesn't use the packet threshold anymore. The other paths still do.
+	for _, pathID := range pathIDs {
+		require.Equal(t, pathID == 1, sph.path(pathID).packetThresholdDisabled)
+		// the first packet sent on path 2 was really lost
+		acked := pns[pathID]
+		if pathID == 2 {
+			acked = acked[1:]
+		}
+		_, err := sph.ReceivedAck(pathAck(pathID, acked...), protocol.Encryption1RTT, now)
+		require.NoError(t, err)
+		pns[pathID] = nil
+		send(pathID, 4)
+	}
+	now = now.Add(100 * time.Millisecond)
+	for _, pathID := range pathIDs {
+		lost := len(tracker.Lost(pathID))
+		_, err := sph.ReceivedAck(pathAck(pathID, pns[pathID][3]), protocol.Encryption1RTT, now)
+		require.NoError(t, err)
+		if pathID == 1 {
+			require.Len(t, tracker.Lost(pathID), lost)
+		} else {
+			require.Len(t, tracker.Lost(pathID), lost+1)
+		}
+	}
+
+	// The thresholds are reset when the path migrates.
+	sph.MigratedPathForPath(1, now, 1200)
+	require.False(t, sph.paths[1].packetThresholdDisabled)
+}
+
+// An ACK that doesn't newly acknowledge any packet can reveal that a loss was spurious.
+// The restored congestion window is reported in the connection statistics.
+func TestSentPacketHandlerMultipathCongestionWindowAfterSpuriousLoss(t *testing.T) {
+	for _, pathID := range []protocol.PathID{0, 1} {
+		t.Run(fmt.Sprintf("path %d", pathID), func(t *testing.T) {
+			sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+			now := monotime.Now()
+			confirmHandshake(sph, now)
+			sph.AddPath(1, true)
+			sph.SetPrimaryPath(pathID)
+			sph.path(pathID).pns.packetsUntilSkip = math.MaxUint32
+			tracker := newPathPacketTracker()
+			initialWindow, _, _ := sph.PathCongestionState(pathID)
+
+			var pns []protocol.PacketNumber
+			for range 5 {
+				pns = append(pns, sendPathPacket(sph, tracker, pathID, now, 1000))
+			}
+			// the first packet is lost (packet threshold)
+			now = now.Add(100 * time.Millisecond)
+			_, err := sph.ReceivedAck(pathAck(pathID, pns[3]), protocol.Encryption1RTT, now)
+			require.NoError(t, err)
+			require.Equal(t, pns[:1], tracker.Lost(pathID))
+			reducedWindow, _, _ := sph.PathCongestionState(pathID)
+			require.Less(t, reducedWindow, initialWindow)
+			require.Equal(t, uint64(reducedWindow), sph.connStats.PrimaryPathCongestionWindow.Load())
+
+			// The loss was spurious. The ACK is received quickly enough to not increase the time threshold.
+			now = now.Add(time.Millisecond)
+			_, err = sph.ReceivedAck(pathAck(pathID, pns[0], pns[3]), protocol.Encryption1RTT, now)
+			require.NoError(t, err)
+			restoredWindow, _, _ := sph.PathCongestionState(pathID)
+			require.Greater(t, restoredWindow, reducedWindow)
+			require.Equal(t, uint64(restoredWindow), sph.connStats.PrimaryPathCongestionWindow.Load())
+		})
+	}
+}
+
+// The connection statistics contain the congestion window of the primary path.
+func TestSentPacketHandlerMultipathPrimaryPathCongestionWindow(t *testing.T) {
+	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
+	now := monotime.Now()
+	confirmHandshake(sph, now)
+	sph.AddPath(1, true)
+	sph.AddPath(2, true)
+	tracker := newPathPacketTracker()
+	checkWindow := func(pathID protocol.PathID) {
+		t.Helper()
+		cwnd, _, ok := sph.PathCongestionState(pathID)
+		require.True(t, ok)
+		require.Equal(t, uint64(cwnd), sph.connStats.PrimaryPathCongestionWindow.Load())
+	}
+	initialWindow, _, _ := sph.PathCongestionState(0)
+	checkWindow(0)
+
+	// path 1 reduces its congestion window
+	for range 5 {
+		sendPathPacket(sph, tracker, 1, now, 1000)
+	}
+	now = now.Add(100 * time.Millisecond)
+	_, err := sph.ReceivedAck(pathAck(1, sph.paths[1].space.largestSent), protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	reducedWindow, _, _ := sph.PathCongestionState(1)
+	require.Less(t, reducedWindow, initialWindow)
+	checkWindow(0)
+	sph.SetPrimaryPath(1)
+	checkWindow(1)
+	// changes of the primary path's congestion window are reported
+	sph.MigratedPathForPath(1, now, 1200)
+	checkWindow(1)
+	require.Equal(t, uint64(initialWindow), sph.connStats.PrimaryPathCongestionWindow.Load())
 }

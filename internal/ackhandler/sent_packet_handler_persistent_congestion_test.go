@@ -63,7 +63,7 @@ func newPersistentCongestionTestHandler(t *testing.T, rttSample bool, qlogger ql
 }
 
 func sendPCTestPacket(sph *sentPacketHandler, packets *packetTracker, t monotime.Time) protocol.PacketNumber {
-	pn := sph.PopPacketNumber(0, protocol.Encryption1RTT)
+	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
 	sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, pcTestPacketSize, false, false, 0)
 	return pn
 }
@@ -147,7 +147,7 @@ func TestSentPacketHandlerPersistentCongestion(t *testing.T) {
 			var acked []protocol.PacketNumber
 			var last time.Duration
 			for _, p := range tc.packets {
-				pn := sph.PopPacketNumber(0, protocol.Encryption1RTT)
+				pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceAppData)
 				var frames []Frame
 				if !p.nonAckEliciting {
 					frames = []Frame{packets.NewPingFrame(pn)}
@@ -291,12 +291,12 @@ func TestSentPacketHandlerPersistentCongestionProbedPackets(t *testing.T) {
 	sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
 	pn0 := sendPCTestPacket(sph, packets, start)
 	pn1 := sendPCTestPacket(sph, packets, start.Add(500*time.Millisecond))
-	require.Equal(t, 2, sph.appData.space.history.NumOutstanding())
+	require.Equal(t, 2, sph.appData.hist.NumOutstanding())
 
 	// the PTO expires, and the frames of the first packet are retransmitted
-	require.True(t, sph.QueueProbePacket(protocol.Encryption1RTT))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
 	require.Equal(t, []protocol.PacketNumber{pn0}, packets.Lost)
-	require.Equal(t, 1, sph.appData.space.history.NumOutstanding())
+	require.Equal(t, 1, sph.appData.hist.NumOutstanding())
 	require.Equal(t, pcTestPacketSize, sph.BytesInFlight())
 
 	pn2 := sendPCTestPacket(sph, packets, start.Add(1100*time.Millisecond))
@@ -306,7 +306,7 @@ func TestSentPacketHandlerPersistentCongestionProbedPackets(t *testing.T) {
 	// the frames of the probed packet are not declared lost again
 	require.Equal(t, []protocol.PacketNumber{pn0, pn1, pn2}, packets.Lost)
 	require.Zero(t, sph.BytesInFlight())
-	require.Zero(t, sph.appData.space.history.Len())
+	require.Zero(t, sph.appData.hist.Len())
 	requirePersistentCongestion(t, sph.appData.congestion, true)
 }
 
@@ -315,11 +315,11 @@ func TestSentPacketHandlerPersistentCongestionProbedPacketAcked(t *testing.T) {
 	sph, packets, start := newPersistentCongestionTestHandler(t, true, nil)
 	pn0 := sendPCTestPacket(sph, packets, start)
 	pn1 := sendPCTestPacket(sph, packets, start.Add(10*time.Millisecond))
-	require.True(t, sph.QueueProbePacket(protocol.Encryption1RTT))
-	require.True(t, sph.QueueProbePacket(protocol.Encryption1RTT))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+	require.True(t, sph.QueueProbePacket(protocol.PacketNumberSpaceAppData))
 	require.Equal(t, []protocol.PacketNumber{pn0, pn1}, packets.Lost)
 	require.Zero(t, sph.BytesInFlight())
-	require.False(t, sph.appData.space.history.HasOutstandingPackets())
+	require.False(t, sph.appData.hist.HasOutstandingPackets())
 
 	pn2 := sendPCTestPacket(sph, packets, start.Add(1100*time.Millisecond))
 	pn3 := sendPCTestPacket(sph, packets, start.Add(1200*time.Millisecond))
@@ -328,7 +328,7 @@ func TestSentPacketHandlerPersistentCongestionProbedPacketAcked(t *testing.T) {
 	// the frames of the probed packet were already declared lost
 	require.Equal(t, []protocol.PacketNumber{pn3}, packets.Acked)
 	require.Equal(t, []protocol.PacketNumber{pn0, pn1, pn2}, packets.Lost)
-	require.Zero(t, sph.appData.space.history.Len())
+	require.Zero(t, sph.appData.hist.Len())
 	requirePersistentCongestion(t, sph.appData.congestion, false)
 }
 
@@ -401,14 +401,14 @@ func TestSentPacketHandlerPersistentCongestionHandshake(t *testing.T) {
 	).(*sentPacketHandler)
 	var packets packetTracker
 	sendHandshakePacket := func(t monotime.Time) protocol.PacketNumber {
-		pn := sph.PopPacketNumber(0, protocol.EncryptionHandshake)
+		pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceHandshake)
 		sph.SentPacket(t, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionHandshake, protocol.ECNNon, pcTestPacketSize, false, false, 0)
 		return pn
 	}
 
 	// the RTT sample is taken from an Initial packet
 	start := monotime.Now()
-	pn := sph.PopPacketNumber(0, protocol.EncryptionInitial)
+	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
 	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false, 0)
 	start = start.Add(pcTestRTT)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, start)
@@ -515,7 +515,7 @@ func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
 	).(*sentPacketHandler)
 	var packets packetTracker
 	start := monotime.Now()
-	pn := sph.PopPacketNumber(0, protocol.EncryptionInitial)
+	pn := sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
 	sph.SentPacket(start, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false, 0)
 	sph.ResetForRetry(start.Add(pcTestRTT))
 	require.True(t, sph.rttStats.HasMeasurement())
@@ -523,7 +523,7 @@ func TestSentPacketHandlerPersistentCongestionRetry(t *testing.T) {
 
 	// the first acknowledgment provides the first RTT sample
 	now := start.Add(pcTestRTT)
-	pn = sph.PopPacketNumber(0, protocol.EncryptionInitial)
+	pn = sph.PopPacketNumber(0, protocol.PacketNumberSpaceInitial)
 	sph.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.EncryptionInitial, protocol.ECNNon, pcTestPacketSize, false, false, 0)
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pn)}, protocol.EncryptionInitial, now.Add(pcTestRTT))
 	require.NoError(t, err)

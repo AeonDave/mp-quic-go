@@ -27,18 +27,18 @@ func TestReceivedPacketHandlerMultipathPerPathTrackers(t *testing.T) {
 
 	// Every path uses its own packet numbers, starting at 0.
 	for pn := range protocol.PacketNumber(10) {
-		require.False(t, handler.IsPotentiallyDuplicate(pn, protocol.Encryption1RTT, 1))
+		require.False(t, handler.IsPotentiallyDuplicate(pn, protocol.PacketNumberSpaceAppData, 1))
 		require.NoError(t, handler.ReceivedPacket(pn, protocol.ECNNon, protocol.Encryption1RTT, now, true, 1))
-		require.True(t, handler.IsPotentiallyDuplicate(pn, protocol.Encryption1RTT, 1))
+		require.True(t, handler.IsPotentiallyDuplicate(pn, protocol.PacketNumberSpaceAppData, 1))
 		// The same packet number on another path is not a duplicate.
-		require.False(t, handler.IsPotentiallyDuplicate(pn, protocol.Encryption1RTT, 2))
-		require.False(t, handler.IsPotentiallyDuplicate(pn, protocol.Encryption1RTT, 0))
+		require.False(t, handler.IsPotentiallyDuplicate(pn, protocol.PacketNumberSpaceAppData, 2))
+		require.False(t, handler.IsPotentiallyDuplicate(pn, protocol.PacketNumberSpaceAppData, 0))
 	}
 	for _, pn := range []protocol.PacketNumber{0, 1, 2, 5} {
 		require.NoError(t, handler.ReceivedPacket(pn, protocol.ECT1, protocol.Encryption1RTT, now, true, 2))
 	}
 	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, true, 0))
-	require.True(t, handler.IsPotentiallyDuplicate(0, protocol.Encryption1RTT, 0))
+	require.True(t, handler.IsPotentiallyDuplicate(0, protocol.PacketNumberSpaceAppData, 0))
 	require.Equal(t, []protocol.PathID{1, 2}, handler.pathIDs)
 
 	// PATH_ACK frames acknowledge the packets received on one path.
@@ -117,14 +117,14 @@ func TestReceivedPacketHandlerMultipathAckDuePaths(t *testing.T) {
 	// A non-ack-eliciting packet doesn't need to be acknowledged.
 	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, false, 2))
 	require.Equal(t, []protocol.PathID{0, 1, 3}, handler.AckDuePaths(now))
-	require.Equal(t, now.Add(protocol.MaxAckDelay), handler.GetAlarmTimeout())
+	require.Equal(t, now.Add(MaxAckDelay), handler.GetAlarmTimeout())
 
 	// After max_ack_delay, the ACK for path 4 is due as well.
-	require.Equal(t, []protocol.PathID{0, 1, 3, 4}, handler.AckDuePaths(now.Add(protocol.MaxAckDelay)))
+	require.Equal(t, []protocol.PathID{0, 1, 3, 4}, handler.AckDuePaths(now.Add(MaxAckDelay)))
 	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 1))
-	require.Equal(t, []protocol.PathID{0, 3, 4}, handler.AckDuePaths(now.Add(protocol.MaxAckDelay)))
+	require.Equal(t, []protocol.PathID{0, 3, 4}, handler.AckDuePaths(now.Add(MaxAckDelay)))
 	require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 4))
-	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now.Add(protocol.MaxAckDelay), true, 4))
+	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now.Add(MaxAckDelay), true, 4))
 	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 0))
 	require.NotNil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, true, 3))
 	require.Empty(t, handler.AckDuePaths(now.Add(time.Hour)))
@@ -189,7 +189,7 @@ func TestReceivedPacketHandlerMultipathRemovePath(t *testing.T) {
 	require.Empty(t, handler.AckDuePaths(now))
 	require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, false, 1))
 	// packets received on the path are ignored
-	require.True(t, handler.IsPotentiallyDuplicate(5, protocol.Encryption1RTT, 1))
+	require.True(t, handler.IsPotentiallyDuplicate(5, protocol.PacketNumberSpaceAppData, 1))
 	require.NoError(t, handler.ReceivedPacket(5, protocol.ECNNon, protocol.Encryption1RTT, now, true, 1))
 	require.NotContains(t, handler.paths, protocol.PathID(1))
 	require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, false, 1))
@@ -198,7 +198,7 @@ func TestReceivedPacketHandlerMultipathRemovePath(t *testing.T) {
 	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption1RTT, now, true, 0))
 	handler.RemovePath(0)
 	require.Nil(t, handler.GetAckFrame(protocol.Encryption1RTT, now, false, 0))
-	require.True(t, handler.IsPotentiallyDuplicate(1, protocol.Encryption1RTT, 0))
+	require.True(t, handler.IsPotentiallyDuplicate(1, protocol.PacketNumberSpaceAppData, 0))
 	require.NoError(t, handler.ReceivedPacket(1, protocol.ECNNon, protocol.Encryption1RTT, now, true, 0))
 	require.NoError(t, handler.ReceivedPacket(0, protocol.ECNNon, protocol.Encryption0RTT, now, true, 0))
 	require.Empty(t, handler.AckDuePaths(now))
@@ -228,8 +228,8 @@ func TestReceivedPacketHandlerMultipathIgnorePacketsBelow(t *testing.T) {
 		require.Equal(t, tc.lowest, ack.LowestAcked(), "path %d", tc.pathID)
 		require.Equal(t, protocol.PacketNumber(9), ack.LargestAcked())
 	}
-	require.True(t, handler.IsPotentiallyDuplicate(4, protocol.Encryption1RTT, 1))
-	require.False(t, handler.IsPotentiallyDuplicate(10, protocol.Encryption1RTT, 1))
+	require.True(t, handler.IsPotentiallyDuplicate(4, protocol.PacketNumberSpaceAppData, 1))
+	require.False(t, handler.IsPotentiallyDuplicate(10, protocol.PacketNumberSpaceAppData, 1))
 }
 
 func TestReceivedPacketHandlerMultipath0RTT(t *testing.T) {
@@ -242,9 +242,9 @@ func TestReceivedPacketHandlerMultipath0RTT(t *testing.T) {
 	require.NoError(t, handler.ReceivedPacket(1, protocol.ECNNon, protocol.Encryption0RTT, now, true, 0))
 	require.Error(t, handler.ReceivedPacket(4, protocol.ECNNon, protocol.Encryption0RTT, now, true, 0))
 	// 0-RTT and 1-RTT packets share the packet number space of path 0
-	require.True(t, handler.IsPotentiallyDuplicate(2, protocol.Encryption1RTT, 0))
-	require.True(t, handler.IsPotentiallyDuplicate(3, protocol.Encryption0RTT, 0))
-	require.False(t, handler.IsPotentiallyDuplicate(2, protocol.Encryption1RTT, 1))
+	require.True(t, handler.IsPotentiallyDuplicate(2, protocol.PacketNumberSpaceAppData, 0))
+	require.True(t, handler.IsPotentiallyDuplicate(3, protocol.PacketNumberSpaceAppData, 0))
+	require.False(t, handler.IsPotentiallyDuplicate(2, protocol.PacketNumberSpaceAppData, 1))
 	ack := handler.GetAckFrame(protocol.Encryption1RTT, now, false, 0)
 	require.NotNil(t, ack)
 	require.True(t, ack.AcksPacket(1))

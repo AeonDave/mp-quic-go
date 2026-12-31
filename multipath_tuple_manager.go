@@ -31,7 +31,9 @@ type tuple struct {
 	// The peer's address was validated. The anti-amplification limit doesn't apply anymore.
 	addrValidated bool
 	// A PATH_CHALLENGE needs to be sent in a datagram of at least 1200 bytes, see PopDueChallenge.
-	challengeDue   bool
+	challengeDue bool
+	// This is the previously active 4-tuple, see AddPreviousTuple.
+	previous       bool
 	validated      bool
 	rcvdNonProbing bool
 }
@@ -44,10 +46,15 @@ type tuple struct {
 // migration (section 9.3.3 of RFC 9000). If the client doesn't respond, another PATH_CHALLENGE is sent, see
 // pathChallenges.
 // Every 4-tuple uses its own connection ID of the path: getConnID and retireConnID take the ID of the 4-tuple.
+// If a new 4-tuple can't be validated because no connection ID is left, the connection ID of a 4-tuple that no packet
+// was received from for pathTimeout is retired. This makes the client provide a new one.
 type tupleManager struct {
 	nextID pathID
 	// ordered by lastPacketTime, with the most recently used 4-tuple at the end
 	tuples []*tuple
+	// No 4-tuple is evicted to free a connection ID before this time:
+	// it takes the client a round trip to replace a retired connection ID.
+	nextConnIDEviction monotime.Time
 
 	getConnID    func(pathID) (_ protocol.ConnectionID, ok bool)
 	retireConnID func(pathID)
@@ -106,7 +113,7 @@ func (m *tupleManager) HandlePacketOnTuple(
 			}
 			// The client didn't respond to the PATH_CHALLENGE (yet).
 			// A PATH_CHALLENGE that is due is sent by PopDueChallenge.
-			retryChallenge = !tu.validated && !tu.challengeDue && tu.challenges.retryDue(t, m.pto())
+			retryChallenge = !tu.validated && !tu.challengeDue && tu.challenges.retryDue(t)
 			if pathChallenge == nil && !retryChallenge {
 				return protocol.ConnectionID{}, nil, shouldSwitch
 			}
@@ -117,15 +124,12 @@ func (m *tupleManager) HandlePacketOnTuple(
 	// A PATH_CHALLENGE received on a known 4-tuple is always answered (section 8.2.2 of RFC 9000).
 	// The 4-tuple already uses a connection ID, so the limit only applies to previously unseen 4-tuples.
 	if tup == nil && len(m.tuples) >= maxTuplesPerPath {
-		if m.tuples[0].lastPacketTime.Add(pathTimeout).After(t) {
+		if !m.evictIdleTuple(t) {
 			if m.logger.Debug() {
 				m.logger.Debugf("received packet for previously unseen 4-tuple %s, but already have %d 4-tuples", remoteAddr, len(m.tuples))
 			}
 			return protocol.ConnectionID{}, nil, shouldSwitch
 		}
-		// evict the oldest 4-tuple, if the last packet was received more than pathTimeout ago
-		m.retireConnID(m.tuples[0].id)
-		m.tuples = m.tuples[1:]
 	}
 
 	var id pathID
@@ -138,6 +142,11 @@ func (m *tupleManager) HandlePacketOnTuple(
 	// previously unseen 4-tuple, initiate validation by sending a PATH_CHALLENGE
 	connID, ok := m.getConnID(id)
 	if !ok {
+		// The client might provide fewer connection IDs than needed for maxTuplesPerPath 4-tuples.
+		// Once it replaced the retired connection ID, the next packet received from the new 4-tuple starts its validation.
+		if tup == nil && (m.nextConnIDEviction.IsZero() || !t.Before(m.nextConnIDEviction)) {
+			m.evictIdleTuple(t)
+		}
 		m.logger.Debugf("skipping validation of new 4-tuple %s since no connection ID is available", remoteAddr)
 		return protocol.ConnectionID{}, nil, shouldSwitch
 	}
@@ -160,7 +169,7 @@ func (m *tupleManager) HandlePacketOnTuple(
 			m.logger.Debugf("enqueueing another PATH_CHALLENGE for 4-tuple %s", remoteAddr)
 		}
 		frames = append(frames, ackhandler.Frame{
-			Frame:   &wire.PathChallengeFrame{Data: tup.challenges.add(t)},
+			Frame:   &wire.PathChallengeFrame{Data: tup.challenges.add(t, m.pto())},
 			Handler: (*tupleManagerAckHandler)(m),
 		})
 	}
@@ -173,6 +182,18 @@ func (m *tupleManager) HandlePacketOnTuple(
 	return connID, frames, shouldSwitch
 }
 
+// evictIdleTuple removes the least recently used 4-tuple and retires its connection ID,
+// if no packet was received from it for pathTimeout.
+func (m *tupleManager) evictIdleTuple(now monotime.Time) bool {
+	if len(m.tuples) == 0 || m.tuples[0].lastPacketTime.Add(pathTimeout).After(now) {
+		return false
+	}
+	m.retireConnID(m.tuples[0].id)
+	m.tuples = slices.Delete(m.tuples, 0, 1)
+	m.nextConnIDEviction = now.Add(m.pto())
+	return true
+}
+
 func (m *tupleManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {
 	for _, tup := range m.tuples {
 		// A response to any of the PATH_CHALLENGEs sent to the 4-tuple validates it.
@@ -181,10 +202,11 @@ func (m *tupleManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {
 			continue
 		}
 		tup.addrValidated = true
-		if challenge.notExpanded {
+		notExpanded := challenge.notExpanded
+		tup.challenges.reset()
+		if notExpanded {
 			// Section 8.2.1 of RFC 9000: a second path validation, using a PATH_CHALLENGE in a datagram
 			// of at least 1200 bytes, validates the path MTU.
-			tup.challenges.reset()
 			tup.challengeDue = true
 			m.logger.Debugf("address %s validated, validating the path MTU", tup.addr)
 			break
@@ -234,6 +256,7 @@ func (m *tupleManager) AddPreviousTuple(addr net.Addr, info packetInfo, t monoti
 		// The address was validated before.
 		addrValidated: true,
 		challengeDue:  true,
+		previous:      true,
 	}
 	m.nextID++
 	m.tuples = append(m.tuples, tup)
@@ -262,7 +285,7 @@ func (m *tupleManager) PopDueChallenge(now monotime.Time) (_ protocol.Connection
 			continue
 		}
 		f := ackhandler.Frame{
-			Frame:   &wire.PathChallengeFrame{Data: tup.challenges.add(now)},
+			Frame:   &wire.PathChallengeFrame{Data: tup.challenges.add(now, m.pto())},
 			Handler: (*tupleManagerAckHandler)(m),
 		}
 		return connID, tup.addr, tup.info, f, true
@@ -296,6 +319,9 @@ var _ ackhandler.FrameHandler = &tupleManagerAckHandler{}
 // If the PATH_RESPONSE is lost, another PATH_CHALLENGE is sent, see pathChallenges.
 func (m *tupleManagerAckHandler) OnAcked(f wire.Frame) {}
 
+// Losing the frame doesn't remove a 4-tuple that the client probed, and doesn't reset the backoff.
+// Only the previously active 4-tuple is forgotten. The client most likely can't use it anymore,
+// and it would otherwise use up a connection ID of the path until the next migration.
 func (m *tupleManagerAckHandler) OnLost(f wire.Frame) {
 	pc, ok := f.(*wire.PathChallengeFrame)
 	if !ok {
@@ -303,7 +329,7 @@ func (m *tupleManagerAckHandler) OnLost(f wire.Frame) {
 	}
 	for i, tup := range m.tuples {
 		// A response to an earlier PATH_CHALLENGE can still be received.
-		if tup.challenges.isLast(pc.Data) {
+		if tup.previous && tup.challenges.isLast(pc.Data) {
 			m.tuples = slices.Delete(m.tuples, i, i+1)
 			m.retireConnID(tup.id)
 			break

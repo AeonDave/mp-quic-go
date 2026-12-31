@@ -29,12 +29,6 @@ const maxPaths = 3
 // sending them with spoofed source addresses.
 const pathTimeout = 5 * time.Second
 
-// The maximum number of PATH_CHALLENGE frames sent to validate a path.
-// The peer might not respond to a PATH_CHALLENGE, e.g. if it doesn't have an unused connection ID because a
-// NEW_CONNECTION_ID frame was lost, or the PATH_RESPONSE might be lost, while the packet containing the
-// PATH_CHALLENGE was acknowledged.
-const maxPathChallenges = 5
-
 // A sentChallenge is a PATH_CHALLENGE frame sent to validate a path (or a 4-tuple, see tupleManager).
 type sentChallenge struct {
 	data [8]byte
@@ -45,20 +39,25 @@ type sentChallenge struct {
 }
 
 // pathChallenges are the PATH_CHALLENGE frames sent to validate a path.
-// If the peer doesn't respond, another PATH_CHALLENGE is sent when a packet is received on the path,
-// but not more frequently than an Initial packet would be sent: after a PTO, with exponential backoff
-// (section 8.2.1 of RFC 9000). A PATH_RESPONSE to any of them validates the path.
+// The peer might not respond to a PATH_CHALLENGE, e.g. if it doesn't have an unused connection ID because a
+// NEW_CONNECTION_ID frame was lost, or the PATH_RESPONSE might be lost, while the packet containing the
+// PATH_CHALLENGE was acknowledged.
+// Therefore, another PATH_CHALLENGE is sent when a packet is received on the path, ignoring ACKs and loss,
+// until a PATH_RESPONSE to any of them arrives.
+// PATH_CHALLENGEs are not sent more frequently than an Initial packet would be: after a PTO, with exponential backoff
+// (sections 8.2.1 and 9.4 of RFC 9000).
 type pathChallenges struct {
-	sent     []sentChallenge // the most recent one at the end
-	lastSent monotime.Time
+	// The most recent one is at the end. The length is implicitly limited by the exponential backoff.
+	sent      []sentChallenge
+	nextProbe monotime.Time
 }
 
 // add generates a new PATH_CHALLENGE that is sent now.
-func (c *pathChallenges) add(now monotime.Time) [8]byte {
+func (c *pathChallenges) add(now monotime.Time, pto time.Duration) [8]byte {
 	var data [8]byte
 	rand.Read(data[:])
+	c.nextProbe = now.Add(pto << len(c.sent))
 	c.sent = append(c.sent, sentChallenge{data: data})
-	c.lastSent = now
 	return data
 }
 
@@ -81,11 +80,8 @@ func (c *pathChallenges) reset() {
 }
 
 // retryDue says if another PATH_CHALLENGE should be sent now.
-func (c *pathChallenges) retryDue(now monotime.Time, pto time.Duration) bool {
-	if len(c.sent) == 0 || len(c.sent) >= maxPathChallenges {
-		return false
-	}
-	return !now.Before(c.lastSent.Add(pto << (len(c.sent) - 1)))
+func (c *pathChallenges) retryDue(now monotime.Time) bool {
+	return len(c.sent) > 0 && !now.Before(c.nextProbe)
 }
 
 type path struct {
@@ -101,7 +97,9 @@ type path struct {
 	// The peer's address was validated. The anti-amplification limit doesn't apply anymore.
 	addrValidated bool
 	// A PATH_CHALLENGE needs to be sent in a datagram of at least 1200 bytes, see PopDueChallenge.
-	challengeDue   bool
+	challengeDue bool
+	// This is the previously active path, see AddPreviousPath.
+	previous       bool
 	validated      bool
 	rcvdNonProbing bool
 }
@@ -164,7 +162,6 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 		if addrsEqual(path.addr, remoteAddr) && path.local == local {
 			p = path
 			p.lastPacketTime = t
-			// already sent a PATH_CHALLENGE for this path
 			if isNonProbing {
 				path.rcvdNonProbing = true
 			}
@@ -177,9 +174,11 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 				pm.paths = slices.Delete(pm.paths, i, i+1)
 				pm.paths = append(pm.paths, p)
 			}
-			// The peer didn't respond to the PATH_CHALLENGE (yet).
+			// Nothing to send:
+			// * the packet didn't contain a PATH_CHALLENGE, and
+			// * the path does not need a probe (already validated, or still inside the backoff).
 			// A PATH_CHALLENGE that is due is sent by PopDueChallenge.
-			retryChallenge = !path.validated && !path.challengeDue && path.challenges.retryDue(t, pm.pto())
+			retryChallenge = !path.validated && !path.challengeDue && path.challenges.retryDue(t)
 			if pathChallenge == nil && !retryChallenge {
 				return protocol.ConnectionID{}, nil, shouldSwitch
 			}
@@ -190,6 +189,7 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 	// A PATH_CHALLENGE received on a known path is always answered (section 8.2.2 of RFC 9000).
 	// The path already uses a connection ID, so the limit only applies to previously unseen paths.
 	if p == nil && len(pm.paths) >= maxPaths {
+		// ignore it if the oldest path received a packet within pathTimeout
 		if pm.paths[0].lastPacketTime.Add(pathTimeout).After(t) {
 			if pm.logger.Debug() {
 				pm.logger.Debugf("received packet for previously unseen path %s, but already have %d paths", remoteAddr, len(pm.paths))
@@ -208,7 +208,6 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 		pathID = pm.nextPathID
 	}
 
-	// previously unseen path, initiate path validation by sending a PATH_CHALLENGE
 	connID, ok := pm.getConnID(pathID)
 	if !ok {
 		pm.logger.Debugf("skipping validation of new path %s since no connection ID is available", remoteAddr)
@@ -216,6 +215,7 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 	}
 
 	frames := make([]ackhandler.Frame, 0, 2)
+	// Probe an unvalidated path with a new PATH_CHALLENGE, see pathChallenges.
 	if p == nil || retryChallenge {
 		if p == nil {
 			p = &path{
@@ -233,14 +233,14 @@ func (pm *pathManager) HandlePacketOnLocalAddr(
 			pm.logger.Debugf("enqueueing another PATH_CHALLENGE for path %s", remoteAddr)
 		}
 		frames = append(frames, ackhandler.Frame{
-			Frame:   &wire.PathChallengeFrame{Data: p.challenges.add(t)},
+			Frame:   &wire.PathChallengeFrame{Data: p.challenges.add(t, pm.pto())},
 			Handler: (*pathManagerAckHandler)(pm),
 		})
 	}
 	if pathChallenge != nil {
 		frames = append(frames, ackhandler.Frame{
 			Frame:   &wire.PathResponseFrame{Data: pathChallenge.Data},
-			Handler: (*pathManagerAckHandler)(pm),
+			Handler: emptyHandler{},
 		})
 	}
 	return connID, frames, shouldSwitch
@@ -254,10 +254,11 @@ func (pm *pathManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {
 			continue
 		}
 		p.addrValidated = true
-		if challenge.notExpanded {
+		notExpanded := challenge.notExpanded
+		p.challenges.reset()
+		if notExpanded {
 			// Section 8.2.1 of RFC 9000: a second path validation, using a PATH_CHALLENGE in a datagram
 			// of at least 1200 bytes, validates the path MTU.
-			p.challenges.reset()
 			p.challengeDue = true
 			pm.logger.Debugf("address %s validated, validating the path MTU", p.addr)
 			break
@@ -308,6 +309,7 @@ func (pm *pathManager) AddPreviousPath(addr net.Addr, local netip.Addr, info pac
 		// The address was validated before.
 		addrValidated: true,
 		challengeDue:  true,
+		previous:      true,
 	}
 	pm.nextPathID++
 	pm.paths = append(pm.paths, p)
@@ -336,7 +338,7 @@ func (pm *pathManager) PopDueChallenge(now monotime.Time) (_ protocol.Connection
 			continue
 		}
 		f := ackhandler.Frame{
-			Frame:   &wire.PathChallengeFrame{Data: p.challenges.add(now)},
+			Frame:   &wire.PathChallengeFrame{Data: p.challenges.add(now, pm.pto())},
 			Handler: (*pathManagerAckHandler)(pm),
 		}
 		return connID, p.addr, p.info, f, true
@@ -376,6 +378,9 @@ var _ ackhandler.FrameHandler = &pathManagerAckHandler{}
 // If the PATH_RESPONSE is lost, another PATH_CHALLENGE is sent, see pathChallenges.
 func (pm *pathManagerAckHandler) OnAcked(f wire.Frame) {}
 
+// Losing the frame doesn't remove a path that the peer probed, and doesn't reset the backoff.
+// Only the previously active path is forgotten. The peer most likely can't use it anymore,
+// and it would otherwise use up a connection ID until the next migration.
 func (pm *pathManagerAckHandler) OnLost(f wire.Frame) {
 	pc, ok := f.(*wire.PathChallengeFrame)
 	if !ok {
@@ -383,7 +388,7 @@ func (pm *pathManagerAckHandler) OnLost(f wire.Frame) {
 	}
 	for i, path := range pm.paths {
 		// A response to an earlier PATH_CHALLENGE can still be received.
-		if path.challenges.isLast(pc.Data) {
+		if path.previous && path.challenges.isLast(pc.Data) {
 			pm.paths = slices.Delete(pm.paths, i, i+1)
 			pm.retireConnID(path.id)
 			break

@@ -397,6 +397,8 @@ func TestMultipathPrimaryPathAfterAbandoningPath0(t *testing.T) {
 		require.Equal(t, clientAddr1, c.RemoteAddr())
 		require.Equal(t, pathConn1.LocalAddr(), c.LocalAddr())
 		require.Equal(t, path1RTT, c.ConnectionStats().SmoothedRTT)
+		path1CWND, _, _ := c.sentPacketHandler.PathCongestionState(1)
+		require.Equal(t, uint64(path1CWND), c.ConnectionStats().CongestionWindow)
 
 		// when path 1 is abandoned, path 2 becomes the primary path
 		require.NoError(t, handleTestFrame(t, c, &wire.PathAbandonFrame{PathID: 1}, protocol.Encryption1RTT))

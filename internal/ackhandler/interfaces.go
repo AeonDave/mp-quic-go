@@ -33,11 +33,11 @@ type SentPacketHandler interface {
 	SetMaxDatagramSize(count protocol.ByteCount)
 
 	// only to be called once the handshake is complete
-	QueueProbePacket(protocol.EncryptionLevel) bool /* was a packet queued */
+	QueueProbePacket(protocol.PacketNumberSpace) bool /* was a packet queued */
 
 	ECNMode(isShortHeaderPacket bool) protocol.ECN // isShortHeaderPacket should only be true for non-coalesced 1-RTT packets
-	PeekPacketNumber(protocol.PathID, protocol.EncryptionLevel) (protocol.PacketNumber, protocol.PacketNumberLen)
-	PopPacketNumber(protocol.PathID, protocol.EncryptionLevel) protocol.PacketNumber
+	PeekPacketNumber(protocol.PathID, protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen)
+	PopPacketNumber(protocol.PathID, protocol.PacketNumberSpace) protocol.PacketNumber
 
 	GetLossDetectionTimeout() monotime.Time
 	OnLossDetectionTimeout(now monotime.Time) error
@@ -72,6 +72,8 @@ type SentPacketHandler interface {
 	QueueProbePacketForPath(protocol.PathID) bool /* was a packet queued */
 	NextProbePath() (protocol.PathID, bool)
 	SetMaxDatagramSizeForPath(protocol.PathID, protocol.ByteCount)
+	// SetPrimaryPath sets the path whose congestion window is reported in the connection statistics.
+	SetPrimaryPath(protocol.PathID)
 	MigratedPathForPath(_ protocol.PathID, now monotime.Time, initialMaxPacketSize protocol.ByteCount)
 	// MaxPTO returns the largest PTO of all paths that were not removed.
 	MaxPTO(includeMaxAckDelay bool) time.Duration

@@ -6,12 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPacketQueueCapacities(t *testing.T) {
-	// Ensure that the session can queue more packets than the 0-RTT queue
-	require.Greater(t, MaxConnUnprocessedPackets, Max0RTTQueueLen)
-	require.Greater(t, MaxUndecryptablePackets, Max0RTTQueueLen)
-}
-
 func TestMultipathLimits(t *testing.T) {
 	// path IDs are 32 bit values (section 2.1 of draft-ietf-quic-multipath)
 	require.Equal(t, PathID(0xffffffff), MaxPathID)
