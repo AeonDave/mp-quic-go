@@ -1092,6 +1092,49 @@ func TestPathPackerCursorDoesNotLeak(t *testing.T) {
 	}
 }
 
+// Initial and Handshake packets don't belong to a path, even if the packet packed before was sent on one.
+func TestPackerPathsLongHeaderPacketNumberSpaces(t *testing.T) {
+	tp := newMultipathTestPacker(t)
+	tp.pnManager.next[1] = 0x42
+	tp.packer.selectPath(1)
+	_, err := tp.packer.cryptoSetup.Get1RTTSealer()
+	require.NoError(t, err)
+
+	pn, _ := tp.packer.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+	require.Equal(t, protocol.PacketNumber(0x42), pn)
+	for _, space := range []protocol.PacketNumberSpace{protocol.PacketNumberSpaceInitial, protocol.PacketNumberSpaceHandshake} {
+		expected, _ := tp.pnManager.PeekPacketNumber(space)
+		pn, _ := tp.packer.pnManager.PeekPacketNumber(space)
+		require.Equal(t, expected, pn)
+		require.Equal(t, expected, tp.packer.pnManager.PopPacketNumber(space))
+	}
+	require.Equal(t, protocol.PacketNumber(0x42), tp.packer.pnManager.PopPacketNumber(protocol.PacketNumberSpaceAppData))
+}
+
+// Every path has its own anti-amplification limit.
+func TestPackMultipathPathResponsePaddingBudget(t *testing.T) {
+	tp := newMultipathTestPacker(t)
+	tp.packer.amplificationBudget = func(id protocol.PathID) protocol.ByteCount {
+		if id == 1 {
+			return protocol.MinInitialPacketSize - 1
+		}
+		return protocol.MinInitialPacketSize
+	}
+	for _, id := range []protocol.PathID{0, 1, 2} {
+		response := ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: [8]byte{1, 2, 3}}}
+		tp.pathFrames.frames[id] = []ackhandler.Frame{response}
+		buf := udp.GetPacketBuffer()
+		p, err := tp.packer.AppendPacketForPath(id, buf, protocol.MaxPacketBufferSize, monotime.Now(), protocol.Version1)
+		require.NoError(t, err)
+		require.Equal(t, []ackhandler.Frame{response}, p.Frames)
+		if id == 1 {
+			require.Less(t, len(buf.Data), 100)
+		} else {
+			require.Len(t, buf.Data, protocol.MinInitialPacketSize)
+		}
+	}
+}
+
 // The PATH_ACK frames for other paths are only contained in the 1-RTT packet of a coalesced packet.
 func TestPackMultipathCoalescedPacketExtraAcks(t *testing.T) {
 	tp := newMultipathTestPacker(t)
