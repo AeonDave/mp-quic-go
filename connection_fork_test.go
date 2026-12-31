@@ -2042,3 +2042,150 @@ func TestConnectionAckTime(t *testing.T) {
 	c.processingStartTime = 0
 	require.Equal(t, now, c.ackTime(now))
 }
+
+// The constructors configure the packer and the unpacker for the extensions.
+// newServerTestConnection and newClientTestConnection replace the packer, so this test calls the constructors.
+func TestConnectionConstructorsConfigurePacking(t *testing.T) {
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 4321}
+	localAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
+	destConnID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	srcConnID := protocol.ParseConnectionID([]byte{8, 7, 6, 5})
+
+	newSendConn := func(t *testing.T) *MockSendConn {
+		sendConn := NewMockSendConn(gomock.NewController(t))
+		sendConn.EXPECT().capabilities().Return(udp.Capabilities{}).AnyTimes()
+		sendConn.EXPECT().RemoteAddr().Return(remoteAddr).AnyTimes()
+		sendConn.EXPECT().LocalAddr().Return(localAddr).AnyTimes()
+		return sendConn
+	}
+	newServer := func(t *testing.T, config *Config) *Conn {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		return newConnection(
+			ctx,
+			cancel,
+			newSendConn(t),
+			NewMockConnRunner(gomock.NewController(t)),
+			destConnID,
+			protocol.ConnectionID{},
+			destConnID,
+			protocol.ParseConnectionID([]byte{1, 1, 1, 1}),
+			srcConnID,
+			&protocol.DefaultConnectionIDGenerator{ConnLen: srcConnID.Len()},
+			newStatelessResetter(nil),
+			populateConfig(config),
+			&tls.Config{},
+			handshake.NewTokenGenerator(handshake.TokenProtectorKey{}),
+			false,
+			0,
+			nil,
+			nil,
+			utils.DefaultLogger,
+			protocol.Version1,
+		).Conn
+	}
+	newClient := func(t *testing.T, config *Config) *Conn {
+		return newClientConnection(
+			context.Background(),
+			newSendConn(t),
+			NewMockConnRunner(gomock.NewController(t)),
+			destConnID,
+			srcConnID,
+			&protocol.DefaultConnectionIDGenerator{ConnLen: srcConnID.Len()},
+			newStatelessResetter(nil),
+			populateConfig(config),
+			&tls.Config{ServerName: "quic-go.net"},
+			0,
+			false,
+			false,
+			nil,
+			utils.DefaultLogger,
+			protocol.Version1,
+		).Conn
+	}
+
+	t.Run("server", func(t *testing.T) {
+		c := newServer(t, nil)
+		packer := c.packer.(*packetPacker)
+		// The packer uses the anti-amplification limit of the connection.
+		require.NotNil(t, packer.amplificationBudget)
+		require.Zero(t, packer.amplificationBudget(0))
+		c.sentPacketHandler.ReceivedBytes(100, monotime.Now())
+		require.Equal(t, protocol.ByteCount(300), packer.amplificationBudget(0))
+		// The server doesn't send 0-RTT packets.
+		require.Zero(t, packer.zeroRTTVersion)
+	})
+
+	t.Run("client", func(t *testing.T) {
+		c := newClient(t, nil)
+		packer := c.packer.(*packetPacker)
+		require.Nil(t, packer.amplificationBudget)
+		// The server might switch to version 2. 0-RTT packets still use the Chosen Version.
+		require.Equal(t, protocol.Version1, packer.get0RTTVersion(protocol.Version2))
+	})
+
+	for _, greasing := range []bool{true, false} {
+		t.Run(fmt.Sprintf("greasing the QUIC Bit: %t", greasing), func(t *testing.T) {
+			config := &Config{EnableQUICBitGreasing: greasing}
+			require.Equal(t, greasing, newServer(t, config).unpacker.(*packetUnpacker).allowGreasedQUICBit)
+			require.Equal(t, greasing, newClient(t, config).unpacker.(*packetUnpacker).allowGreasedQUICBit)
+		})
+	}
+}
+
+// Both endpoints send the grease_quic_bit transport parameter if it is enabled in the Config.
+func TestConnectionSendsGreaseQUICBitTransportParameter(t *testing.T) {
+	for _, tc := range []struct{ client, server bool }{{true, false}, {false, true}} {
+		t.Run(fmt.Sprintf("client: %t, server: %t", tc.client, tc.server), func(t *testing.T) {
+			conn, sconn := dialLocalhost(t, &Config{EnableQUICBitGreasing: tc.client}, &Config{EnableQUICBitGreasing: tc.server})
+			require.Equal(t, tc.server, conn.ConnectionState().SupportsQUICBitGreasing.Remote)
+			require.Equal(t, tc.client, sconn.ConnectionState().SupportsQUICBitGreasing.Remote)
+		})
+	}
+}
+
+// The server only switches to another version if the application configured the versions (and their order).
+func TestConnectionServerPreferredVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		client   []Version
+		server   []Version
+		expected Version
+	}{
+		{name: "version 2 preferred", client: []Version{Version1, Version2}, server: []Version{Version2, Version1}, expected: Version2},
+		{name: "not configured, chosen version 1", client: []Version{Version1, Version2}, expected: Version1},
+		{name: "not configured, chosen version 2", client: []Version{Version2, Version1}, expected: Version2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, sconn := dialLocalhost(t, &Config{Versions: tc.client}, &Config{Versions: tc.server})
+			require.Equal(t, tc.expected, conn.ConnectionState().Version)
+			require.Equal(t, tc.expected, sconn.ConnectionState().Version)
+		})
+	}
+}
+
+// dialLocalhost returns both sides of a connection on the loopback interface.
+func dialLocalhost(t *testing.T, clientConf, serverConf *Config) (client, server *Conn) {
+	t.Helper()
+	newTransport := func() *Transport {
+		udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		require.NoError(t, err)
+		tr := &Transport{Conn: udpConn}
+		t.Cleanup(func() {
+			tr.Close()
+			udpConn.Close()
+		})
+		return tr
+	}
+	ln, err := newTransport().Listen(generateTLSConfig(), serverConf)
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err = newTransport().Dial(ctx, ln.Addr(), generateTLSConfigWithServerName("localhost"), clientConf)
+	require.NoError(t, err)
+	t.Cleanup(func() { client.CloseWithError(0, "") })
+	server, err = ln.Accept(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { server.CloseWithError(0, "") })
+	return client, server
+}
