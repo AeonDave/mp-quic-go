@@ -199,6 +199,8 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 	ecnCounts := map[key]*[3]uint64{}
 
 	gens := map[protocol.PathID]*generator{}
+	// Path 0 can be addressed by the methods of SentPacketHandler as well as by those that take a path ID.
+	noPathID := func(id protocol.PathID) bool { return id == 0 && extra.IntN(2) == 0 }
 	setSkip := func(id protocol.PathID) {
 		oldh.SetPacketsUntilSkip(o, id, gens[id].untilSkip)
 		newh.SetPacketsUntilSkip(n, id, gens[id].untilSkip)
@@ -259,6 +261,8 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			require.Equal(t, c[0], c[1], "%s connection stat %d", op, i)
 		}
 		require.Equal(t, o.MaxPTO(true), n.MaxPTO(true), op)
+		require.Equal(t, o.ECNMode(false), n.ECNMode(false), op)
+		require.Equal(t, o.ECNMode(true), n.ECNMode(true), op)
 		require.Equal(t, o.MaxPTO(false), n.MaxPTO(false), op)
 		for _, id := range paths {
 			c1, f1, ok1 := o.PathCongestionState(id)
@@ -340,7 +344,15 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		peek2, len2 := n.PeekPacketNumberForPath(id, sp)
 		require.Equal(t, peek1, peek2)
 		require.Equal(t, len1, len2)
-		p1, p2 := o.PopPacketNumberForPath(id, sp), n.PopPacketNumberForPath(id, sp)
+		var p1, p2 protocol.PacketNumber
+		if noPathID(id) {
+			peek2, len2 = n.PeekPacketNumber(sp)
+			require.Equal(t, peek1, peek2)
+			require.Equal(t, len1, len2)
+			p1, p2 = o.PopPacketNumber(sp), n.PopPacketNumber(sp)
+		} else {
+			p1, p2 = o.PopPacketNumberForPath(id, sp), n.PopPacketNumberForPath(id, sp)
+		}
 		require.Equal(t, p1, p2)
 		require.Equal(t, peek1, p1)
 		// Only application data packet numbers are skipped.
@@ -396,8 +408,13 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			ecn = o.ECNModeForPath(id)
 			n.ECNModeForPath(id)
 		}
-		o.SentPacketForPath(now, p1, la, sf1, f1, lvl, ecn, size, mtu, probe, id, a1...)
-		n.SentPacketForPath(now, p1, la, sf2, f2, lvl, ecn, size, mtu, probe, id, a2...)
+		if len(a1) == 0 && noPathID(id) {
+			o.SentPacket(now, p1, la, sf1, f1, lvl, ecn, size, mtu, probe)
+			n.SentPacket(now, p1, la, sf2, f2, lvl, ecn, size, mtu, probe)
+		} else {
+			o.SentPacketForPath(now, p1, la, sf1, f1, lvl, ecn, size, mtu, probe, id, a1...)
+			n.SentPacketForPath(now, p1, la, sf2, f2, lvl, ecn, size, mtu, probe, id, a2...)
+		}
 		k := key{id, lvl}
 		sent[k] = append(sent[k], p1)
 		if r.IntN(10) < 6 {
@@ -604,7 +621,12 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 					if !ok || r.IntN(8) == 0 {
 						break
 					}
-					require.Equal(t, o.QueueProbePacketForPath(id), n.QueueProbePacketForPath(id))
+					// QueueProbePacket chooses the path itself, and it has to be the one that needs to send a probe packet.
+					if extra.IntN(2) == 0 {
+						require.Equal(t, o.QueueProbePacket(protocol.PacketNumberSpaceAppData), n.QueueProbePacket(protocol.PacketNumberSpaceAppData))
+					} else {
+						require.Equal(t, o.QueueProbePacketForPath(id), n.QueueProbePacketForPath(id))
+					}
 					send(id, protocol.Encryption1RTT, true, false, false)
 				}
 			}
@@ -629,8 +651,13 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 				break
 			}
 			if o.SendModeForPath(id, now) != oldh.SendAny {
-				o.ReceivedBytesForPath(id, 1200, now)
-				n.ReceivedBytesForPath(id, 1200, now)
+				if noPathID(id) {
+					o.ReceivedBytes(1200, now)
+					n.ReceivedBytes(1200, now)
+				} else {
+					o.ReceivedBytesForPath(id, 1200, now)
+					n.ReceivedBytesForPath(id, 1200, now)
+				}
 				break
 			}
 			oneRTT := lvl == protocol.Encryption1RTT && !hs
@@ -663,7 +690,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			}
 		case op == 88:
 			size := protocol.ByteCount(1200 + r.IntN(300))
-			if multipath {
+			if multipath && !noPathID(id) {
 				o.SetMaxDatagramSizeForPath(id, size)
 				n.SetMaxDatagramSizeForPath(id, size)
 			} else {
@@ -674,7 +701,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			o.SetPrimaryPath(id)
 			n.SetPrimaryPath(id)
 		case op == 90 && !hs && r.IntN(3) == 0:
-			if !enabled && r.IntN(2) == 0 {
+			if noPathID(id) {
 				ecnEnabled := r.IntN(2) == 0
 				o.MigratedPath(now, 1200, ecnEnabled)
 				n.MigratedPath(now, 1200, ecnEnabled)
