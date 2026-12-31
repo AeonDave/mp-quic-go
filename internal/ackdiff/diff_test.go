@@ -162,7 +162,7 @@ type generator struct {
 type stats struct {
 	runs, fails, minWindow, skips, skippedAcked, abandoned, retries, ecnCapable int
 
-	zeroRTTAccepted, zeroRTTRejected, factories int
+	zeroRTTAccepted, zeroRTTRejected, factories, removedAcked, path0Removed int
 }
 
 func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handshake bool, st *stats) {
@@ -491,6 +491,9 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			}
 			f.ECT0, f.ECT1, f.ECNCE = c[0], c[1], c[2]
 		}
+		if !slices.Contains(paths, k.path) {
+			st.removedAcked++
+		}
 		x1, e1 := o.ReceivedAck(f, k.lvl, now)
 		x2, e2 := n.ReceivedAck(f, k.lvl, now)
 		require.Equal(t, e1, e2)
@@ -566,6 +569,7 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 		}
 		cmp("0-RTT")
 	}
+	var removed []protocol.PathID
 	var acked bool
 	for i := range steps {
 		if zeroRTT && i == zeroRTTDecidedAt {
@@ -673,7 +677,12 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 				ks = append(ks, key{0, protocol.EncryptionHandshake})
 			}
 			acked = true
-			if ack(ks[r.IntN(len(ks))]) {
+			k := ks[r.IntN(len(ks))]
+			// PATH_ACK frames for removed paths are ignored.
+			if len(removed) > 0 && extra.IntN(10) == 0 {
+				k = key{removed[extra.IntN(len(removed))], protocol.Encryption1RTT}
+			}
+			if ack(k) {
 				cmp(fmt.Sprintf("step %d error", i))
 				return
 			}
@@ -719,6 +728,13 @@ func run(t *testing.T, seed uint64, pers protocol.Perspective, multipath, handsh
 			o.RemovePath(id, now)
 			n.RemovePath(id, now)
 			paths = slices.DeleteFunc(paths, func(p protocol.PathID) bool { return p == id })
+			removed = append(removed, id)
+		case op == 95 && enabled && id == 0 && extra.IntN(8) == 0:
+			// The state of path 0 is kept.
+			o.RemovePath(0, now)
+			n.RemovePath(0, now)
+			abandoned[0] = true
+			st.path0Removed++
 		case op == 94 && enabled && r.IntN(4) == 0:
 			o.AbandonPath(id, now)
 			n.AbandonPath(id, now)
@@ -743,13 +759,16 @@ func TestDiff(t *testing.T) {
 						}
 					}
 					t.Logf("limit=%q spurious=%q: %d of %d runs equal; path steps at the minimum window %d, with ECN marking %d; "+
-						"skipped packet numbers %d, ACKs of them %d; abandoned paths %d, retries %d; 0-RTT accepted %d, rejected %d; congestion controller factories %d",
+						"skipped packet numbers %d, ACKs of them %d; abandoned paths %d, retries %d; 0-RTT accepted %d, rejected %d; congestion controller factories %d; "+
+						"ACKs for removed paths %d, path 0 removed %d",
 						os.Getenv("LIMIT"), os.Getenv("SPURIOUS"), st.runs-st.fails, st.runs,
 						st.minWindow, st.ecnCapable, st.skips, st.skippedAcked, st.abandoned, st.retries,
-						st.zeroRTTAccepted, st.zeroRTTRejected, st.factories)
+						st.zeroRTTAccepted, st.zeroRTTRejected, st.factories, st.removedAcked, st.path0Removed)
 					require.NotZero(t, st.skips, "packet number skipping was not exercised")
 					if mp {
 						require.NotZero(t, st.factories, "the congestion controller factory was not exercised")
+						require.NotZero(t, st.removedAcked, "ACKs for removed paths were not exercised")
+						require.NotZero(t, st.path0Removed, "the removal of path 0 was not exercised")
 					}
 					if hs && pers == protocol.PerspectiveClient {
 						require.NotZero(t, st.zeroRTTAccepted, "accepted 0-RTT was not exercised")
