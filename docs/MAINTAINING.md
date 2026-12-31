@@ -175,17 +175,23 @@ Other files:
 
 - `packet.go`: `PathID`, the PATH_ACK frames contained in a packet (`AckPathID`, `extraAcks`), `PathAck`,
   `PacketEvent` and `PacketObserver`.
-- `received_packet_handler.go`: `appDataPackets` is path 0, `paths` and `pathIDs` hold the trackers of the other
-  paths, `closedPaths` the removed paths. `ReceivedPacket`, `GetAckFrame`, `IsPotentiallyDuplicate` and
-  `HandleImmediateAckFrame` pass 1-RTT packets to their `ForPath` variant with path 0.
-  `received_packet_handler_fork.go` has those variants, `EnableMultipath`, `IgnorePacketsBelowForPath`,
-  `AckDuePaths`, `AbandonPath` and `RemovePath`.
-- `received_packet_tracker.go`: an abandoned path acknowledges every packet right away (`Abandon`, `abandoned`), and
-  `ackDue`.
+- `received_packet_handler.go` is the same as in quic-go. `MultipathReceivedPacketHandler`
+  (`multipath_received_packet_handler.go`) embeds quic-go's `ReceivedPacketHandler`, which tracks the packets of path
+  0, and has one of quic-go's trackers for every other path (`paths`, with their IDs in `pathIDs`). `closedPaths` are
+  the removed paths, whose packets are ignored. An abandoned path acknowledges every packet right away
+  (`receivedPath.abandoned`).
+  The wrapper redefines the methods of quic-go that need to know about paths, even if they are called for path 0:
+  `ReceivedPacket` and `IsPotentiallyDuplicate` (abandoned and removed paths), `GetAckFrame` (PATH_ACK frames),
+  `GetAlarmTimeout` and `HandleAckFrequencyFrame` (all paths). When quic-go adds a method to its handler or changes
+  one, check whether the wrapper needs to redefine it. Nothing fails to compile if it is missing: the method of the
+  embedded handler is used, and only sees path 0.
+- `received_packet_tracker.go`: the only changes are those to `GetAckFrame` and `IgnoreBelow`, which fix ACK frames
+  without ACK ranges (see [Changes for standards compliance](#changes-for-standards-compliance)).
 - ACK frequency (not enabled yet in quic-go, see `enableAckFrequency`): ACK_FREQUENCY frames don't name a path. The
-  `ReceivedPacketHandler` applies them to the trackers of all paths, and new trackers start with the values of path 0
-  (`newTracker`). `HandleImmediateAckFrameForPath` takes the path ID that the frame was received on. `GetAckFrequencyFrame`
-  requests the smallest `AckElicitingThreshold` of all paths.
+  `MultipathReceivedPacketHandler` applies them to the trackers of all paths, and new trackers start with the values of
+  path 0 (`newTracker`, which copies every field that quic-go's `HandleAckFrequencyFrame` sets).
+  `HandleImmediateAckFrameForPath` takes the path ID that the frame was received on. `GetAckFrequencyFrame` requests
+  the smallest `AckElicitingThreshold` of all paths.
 - `ecn.go`: every path has its own `ecnTracker`. quic-go's `MigratedPath` starts ECN validation again after the path
   migrated, once the old network path drained.
 - `ack_eliciting.go`: PATH_ACK frames are not ack-eliciting, and frames that implement `AckEliciting() bool` (the raw
@@ -194,8 +200,8 @@ Other files:
   those of quic-go, except for the changes for persistent congestion (see below).
 
 The tests of quic-go keep their calls and mock expectations. Most tests added by this module are in
-`*_multipath_test.go`; the tests of the additions to `ack_eliciting.go`, and of the path probes in
-`MigratedPath`, are next to the tests of quic-go.
+`*_multipath_test.go` and `multipath_*_test.go`; the tests of the additions to `ack_eliciting.go`, and of the path
+probes in `MigratedPath`, are next to the tests of quic-go.
 
 ### Packer and unpacker
 
@@ -360,7 +366,9 @@ replace them with quic-go's code if quic-go fixes the same problem:
   `ZeroRTTReplayCache` (`zero_rtt_replay.go`) passed to `NewCryptoSetupServer` (RFC 9001, section 9.2). `transport.go`
   (`createServer`) creates the default cache, `server.go` passes it on to the configs returned by `GetConfigForClient`.
 - `internal/ackhandler/received_packet_tracker.go`: no ACK frame is generated when all packets were removed from the
-  history (`GetAckFrame`, `IgnoreBelow`); quic-go v0.63.0 panics in `AckFrame.Length`.
+  history (`GetAckFrame`, `IgnoreBelow`); quic-go v0.63.0 panics in `AckFrame.Length`. This also affects connections
+  that don't use multipath, so both changes are candidates for a pull request to quic-go
+  (test: `TestAppDataReceivedPacketTrackerIgnoreBelowReorderedPacket`).
 - `closed_conn.go`: the CONNECTION_CLOSE packets of a closed connection are limited to 3 times the bytes received,
   per address (section 10.2.1). `ReplaceWithClosed` passes the packet size.
 - `stateless_reset.go` and `transport.go`: the Transport stores the stateless reset tokens as HMAC values
@@ -453,6 +461,8 @@ For a release, check that the commit in `scripts/upstream-commit` is the one tha
      still break the multipath code, so read the quic-go release notes and the diff of the core files
      (`connection.go`, `packet_packer.go`, `framer.go`, `send_queue.go`, `send_conn.go`,
      `internal/ackhandler`, `internal/wire`).
+   - If `internal/ackhandler/received_packet_handler.go` changed, check that `MultipathReceivedPacketHandler` still
+     redefines every method that needs to know about paths (see [internal/ackhandler](#internalackhandler)).
    - If `packet_packer.go` changed, check that every function that packs a 1-RTT packet for a `...ForPath` method still
      requests the 1-RTT sealer before it peeks the packet number, and before it asks for the connection ID and the ACK
      frame, and that long header packets are built before that request. The adapters of the packer rely on this order
