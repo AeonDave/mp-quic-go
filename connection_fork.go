@@ -206,6 +206,15 @@ func (c *Conn) multipathActive() bool {
 	return c.mp != nil && c.mp.active
 }
 
+// lastReceivedPathID returns the path that the last 1-RTT packet was received on, path 0 without IETF Multipath QUIC.
+// It must only be called on the run loop.
+func (c *Conn) lastReceivedPathID() protocol.PathID {
+	if c.mp == nil {
+		return 0
+	}
+	return c.mp.lastRcvdPathID
+}
+
 // ackTime returns the time that the ACK Delay of the acknowledgment of a packet received at rcvTime is measured from.
 // Only delays that the endpoint controls are included (section 13.2.5 of RFC 9000). The time that the packet spent
 // in the queue of received packets, before the connection started processing it, is part of the path's RTT.
@@ -581,6 +590,177 @@ func (c *Conn) destroyOnInvalidRetry(hdr *wire.Header) bool {
 		ErrorCode:    qerr.ProtocolViolation,
 		ErrorMessage: "Retry with a zero-length connection ID, but multipath was advertised",
 	})
+	return true
+}
+
+// handleUnknownFrame passes a frame that the frame parser doesn't know to the ExtensionFrameHandler.
+// These frames are ack-eliciting and non-probing. data starts after the frame type, n is the length of the frame.
+// handled is false for all other frames. An error is returned if the peer must not send the frame.
+func (c *Conn) handleUnknownFrame(frameType wire.FrameType, data []byte, encLevel protocol.EncryptionLevel) (n int, handled bool, _ error) {
+	if c.frameParser.IsKnownFrameType(frameType) {
+		// The frame parser knows the frames of the multipath extension once we advertise the extension.
+		// The peer must not send them unless it advertised the extension as well (section 2 of draft-ietf-quic-multipath).
+		if frameType.IsMultipathFrameType() && c.mp == nil {
+			return 0, false, &qerr.TransportError{
+				ErrorCode:    qerr.ProtocolViolation,
+				FrameType:    uint64(frameType),
+				ErrorMessage: "multipath extension not negotiated",
+			}
+		}
+		return 0, false, nil
+	}
+	if c.extensionFrameHandler == nil {
+		return 0, false, &qerr.TransportError{
+			ErrorCode:    qerr.FrameEncodingError,
+			FrameType:    uint64(frameType),
+			ErrorMessage: "unknown frame type",
+		}
+	}
+	n, err := c.extensionFrameHandler.HandleFrame(ExtensionFrameContext{
+		FrameType:       uint64(frameType),
+		EncryptionLevel: encLevel,
+		Version:         c.version,
+		Data:            data,
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	if n <= 0 || n > len(data) {
+		return 0, false, &qerr.TransportError{
+			ErrorCode:    qerr.FrameEncodingError,
+			FrameType:    uint64(frameType),
+			ErrorMessage: "invalid custom frame length",
+		}
+	}
+	return n, true, nil
+}
+
+// handleExtensionFrame handles the frames of IETF Multipath QUIC, the address advertisement extension and
+// QUIC Address Discovery.
+func (c *Conn) handleExtensionFrame(
+	f wire.Frame,
+	encLevel protocol.EncryptionLevel,
+	destConnID protocol.ConnectionID,
+	rcvTime monotime.Time,
+) error {
+	switch frame := f.(type) {
+	case *wire.AddAddressFrame:
+		return c.handleAddAddressFrame(frame)
+	case *wire.ObservedAddressFrame:
+		// The path of a 0-RTT packet is path 0.
+		var pathID protocol.PathID
+		if encLevel == protocol.Encryption1RTT {
+			pathID = c.lastReceivedPathID()
+		}
+		return c.handleObservedAddressFrame(frame, pathID)
+	default:
+		if c.mp == nil {
+			return &qerr.TransportError{
+				ErrorCode:    qerr.ProtocolViolation,
+				ErrorMessage: "multipath extension not negotiated",
+			}
+		}
+		return c.handleMultipathFrame(f, destConnID, rcvTime)
+	}
+}
+
+// receivedCryptoFrame is called for every CRYPTO frame, before it is handled.
+// A CRYPTO frame sent by the server in an Initial packet indicates the Negotiated Version
+// (section 4.1 of RFC 9369): the server only sends CRYPTO frames using the Negotiated Version.
+func (c *Conn) receivedCryptoFrame(encLevel protocol.EncryptionLevel) {
+	if c.perspective == protocol.PerspectiveClient && encLevel == protocol.EncryptionInitial {
+		c.knowsNegotiatedVersion = true
+	}
+}
+
+// queuePathResponses queues a PATH_RESPONSE frame for every PATH_CHALLENGE frame received in a packet
+// (section 8.2.2 of RFC 9000), up to maxPathResponsesPerPacket.
+// They are sent in a single packet: the datagram is expanded to 1200 bytes, so sending a datagram for every
+// PATH_CHALLENGE frame would allow the peer to make us send many times the number of bytes it sent.
+// With IETF Multipath QUIC, they are sent on the path that the packet was received on.
+func (c *Conn) queuePathResponses(pathID protocol.PathID, pathChallenges []*wire.PathChallengeFrame) {
+	if len(pathChallenges) == 0 {
+		return
+	}
+	pathChallenges = pathChallenges[:min(len(pathChallenges), maxPathResponsesPerPacket)]
+	if !c.multipathActive() {
+		responses := make([]*wire.PathResponseFrame, 0, len(pathChallenges))
+		for _, f := range pathChallenges {
+			responses = append(responses, &wire.PathResponseFrame{Data: f.Data})
+		}
+		c.framer.QueuePathResponse(responses...)
+	} else {
+		responses := make([]ackhandler.Frame, 0, len(pathChallenges))
+		for _, f := range pathChallenges {
+			responses = append(responses, ackhandler.Frame{Frame: &wire.PathResponseFrame{Data: f.Data}})
+		}
+		c.mp.queuePathFrame(pathID, responses...)
+	}
+	c.scheduleSending()
+}
+
+// handlePathResponse handles a PATH_RESPONSE frame that validates the preferred address, or a path or 4-tuple of
+// IETF Multipath QUIC. If it returns false, the frame is handled by the path managers of RFC 9000 connection migration.
+func (c *Conn) handlePathResponse(f *wire.PathResponseFrame, rcvTime monotime.Time) (handled bool, _ error) {
+	if c.perspective == protocol.PerspectiveClient && c.handlePreferredAddrPathResponse(f, rcvTime) {
+		return true, nil
+	}
+	if c.mp != nil {
+		if ok, err := c.handlePathValidationResponse(f, rcvTime); ok || err != nil {
+			return ok, err
+		}
+		if c.mp.active {
+			// The server validates the other 4-tuples of a path (section 3.1.2 of draft-ietf-quic-multipath-21).
+			for _, id := range c.mp.pathIDs {
+				if pm := c.mp.paths[id].migration; pm != nil {
+					pm.HandlePathResponseFrame(f)
+				}
+			}
+		}
+		// This might be the response to a PATH_CHALLENGE sent to validate a path or a 4-tuple of a path,
+		// received after the validation succeeded (or failed).
+		if (c.mp.active || c.mp.sentPathChallenge) &&
+			((c.perspective == protocol.PerspectiveClient && c.pathManagerOutgoing.Load() == nil) ||
+				(c.perspective == protocol.PerspectiveServer && c.pathManager == nil)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkAckedPath checks the path of an ACK or PATH_ACK frame. ignored says that the frame is not processed.
+func (c *Conn) checkAckedPath(frame *wire.AckFrame, frameType wire.FrameType, encLevel protocol.EncryptionLevel) (ignored bool, _ error) {
+	if frame.HasPathID {
+		if err := c.mp.checkPathID(frame.PathID, frameType); err != nil {
+			return false, err
+		}
+		// Until the extension is active, only path 0 is used.
+		if !c.mp.active && frame.PathID != 0 && !c.mp.isAbandoned(frame.PathID) {
+			return false, &qerr.TransportError{
+				ErrorCode:    qerr.ProtocolViolation,
+				FrameType:    uint64(frameType),
+				ErrorMessage: fmt.Sprintf("received PATH_ACK for path %d, which didn't send any packets", frame.PathID),
+			}
+		}
+	}
+	// PATH_ACK frames for abandoned paths are ignored (section 3.4.3 of draft-ietf-quic-multipath-21).
+	// So are ACK frames, which acknowledge packets sent on path 0, once path 0 was abandoned.
+	if c.mp != nil && encLevel == protocol.Encryption1RTT && c.mp.isAbandoned(frame.PathID) {
+		return true, nil
+	}
+	return false, nil
+}
+
+// ackedOnMultipath updates the path that an ACK or PATH_ACK frame acknowledged packets on, including its Path MTU.
+// It returns false if IETF Multipath QUIC is not active.
+func (c *Conn) ackedOnMultipath(id protocol.PathID) bool {
+	if !c.multipathActive() {
+		return false
+	}
+	if path, ok := c.mp.paths[id]; ok {
+		c.maybeUpdatePathMTU(path)
+		c.multipathAckReceived(path)
+	}
 	return true
 }
 
