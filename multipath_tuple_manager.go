@@ -318,6 +318,15 @@ func (m *tupleManager) PopDueChallenge(now monotime.Time) (_ protocol.Connection
 	return protocol.ConnectionID{}, nil, udp.PacketInfo{}, ackhandler.Frame{}, false
 }
 
+// ForgetNonProbing is called when a non-probing packet with a higher packet number than all those before was received
+// on the path, from any 4-tuple. The path doesn't switch to a 4-tuple because of the non-probing packets received from
+// it before.
+func (m *tupleManager) ForgetNonProbing() {
+	for _, tu := range m.tuples {
+		tu.rcvdNonProbing = false
+	}
+}
+
 // SwitchToTuple is called when the path switches to a 4-tuple, see HandlePacketOnTuple.
 // The connection IDs of all other 4-tuples are retired.
 // It returns the ID of that 4-tuple, which identifies the connection ID used for it.

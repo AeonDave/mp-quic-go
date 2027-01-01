@@ -96,6 +96,8 @@ type mpPath struct {
 	// The path only migrates to another 4-tuple in response to the highest-numbered non-probing packet
 	// (section 9.3 of RFC 9000).
 	largestRcvdPN protocol.PacketNumber
+	// the largest packet number of the non-probing packets received on the path
+	largestRcvdNonProbing protocol.PacketNumber
 	// Migration of the path to other 4-tuples of the client (server only), see section 3.1.2 of
 	// draft-ietf-quic-multipath-21. Created when a packet is received from another 4-tuple.
 	// Every 4-tuple uses its own connection ID of the path.
@@ -1343,6 +1345,12 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 	if path.state == mpPathAbandoned {
 		return nil
 	}
+	if isNonProbing && pn > path.largestRcvdNonProbing {
+		path.largestRcvdNonProbing = pn
+		if path.migration != nil {
+			path.migration.ForgetNonProbing()
+		}
+	}
 	conn := c.pathSendConn(path)
 	if pathUsesAddrs(conn, p.remoteAddr, p.info) {
 		if c.perspective == protocol.PerspectiveServer {
@@ -1367,6 +1375,8 @@ func (c *Conn) handleMultipathPacketOnPath(path *mpPath, p receivedPacket, pn pr
 	if pm.AddrValidated(p.remoteAddr, localAddr) {
 		budget = max(budget, protocol.MinInitialPacketSize)
 	}
+	// A reordered non-probing packet can't migrate the path. The tupleManager must not remember it, see probeClientPath.
+	isNonProbing = isNonProbing && pn == path.largestRcvdNonProbing
 	var shouldSwitch bool
 	for i := 0; i == 0 || i < len(challenges); i++ {
 		var challenge *wire.PathChallengeFrame

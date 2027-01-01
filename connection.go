@@ -1388,7 +1388,7 @@ func (c *Conn) handleShortHeaderPacket(
 		c.queuePathResponses(mpPathID, pathChallenges)
 		return true, nil
 	}
-	shouldSwitchPath, err := c.probeClientPath(p, local, isNonProbing, pathChallenges, datagramPayloadChecksum)
+	shouldSwitchPath, err := c.probeClientPath(p, pn, local, isNonProbing, pathChallenges, datagramPayloadChecksum)
 	if err != nil {
 		return true, err
 	}

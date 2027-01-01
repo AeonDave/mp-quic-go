@@ -30,9 +30,9 @@ When the server receives a packet from a new client address:
   PATH_CHALLENGE, at the earliest one PTO after the previous one, with exponential backoff
   (section 8.2.1). A PATH_RESPONSE to any of them validates the path. Without this, a lost PATH_RESPONSE would leave
   the path unvalidated, and after a NAT rebinding the server would keep sending to the old address.
-- The server switches to the path when it receives the packet with the largest packet number so far on the validated
-  path, if that packet is a non-probing packet (section 9.3). It then uses the connection ID it used to validate the
-  path, which wasn't used towards any other address (section 9.5).
+- The server switches to the path once it is validated, if the non-probing packet with the largest packet number so far
+  was received on it (section 9.3). Non-probing packets that are received late don't count. It then uses the
+  connection ID it used to validate the path, which wasn't used towards any other address (section 9.5).
 - After switching, it validates the previously active path (section 9.3.3), using the connection ID used on that path
   so far if the client provided a stateless reset token for it, and a new one otherwise. If the validation succeeds,
   a non-probing packet received on the previous path with the largest packet number so far switches the connection

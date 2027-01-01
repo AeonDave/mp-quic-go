@@ -428,6 +428,7 @@ func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 
 		// A reordered non-probing packet from the probed address doesn't migrate the path either:
 		// it is not the highest-numbered packet received on the path.
+		tc.nextPN[1]++
 		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		tc.nextPN[1] -= 2
@@ -435,11 +436,44 @@ func TestMultipathServerPathMigrationProbingAndReordering(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 
-		// a non-probing packet from the probed address with the highest packet number migrates the path
+		// The reordered packet doesn't count when a probing packet is received from the probed address afterwards.
 		tc.nextPN[1] += 2
+		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{2}})
+		require.NoError(t, err)
+		require.Equal(t, clientAddr, pathConn.RemoteAddr())
+
+		// a non-probing packet from the probed address with the highest packet number migrates the path
 		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
 		require.NoError(t, err)
 		require.Equal(t, probingAddr, pathConn.RemoteAddr())
+
+		// The client sends a non-probing packet from its previous address, but returns before that address is validated.
+		// The highest-numbered non-probing packet is received from the current address, so the path doesn't migrate.
+		tc.probes = nil
+		pathConn.EXPECT().WriteTo(gomock.Any(), clientAddr, udp.PacketInfo{}).AnyTimes()
+		require.NoError(t, c.triggerSending(monotime.Now()))
+		challenges, _ = sentProbeFrames(tc.probes, 1)
+		require.Len(t, challenges, 1)
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		_, err = tc.receivePacket(t, 1, probingAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathResponseFrame{Data: challenges[0].Data})
+		require.NoError(t, err)
+		require.Equal(t, probingAddr, pathConn.RemoteAddr())
+
+		// A probing packet can overtake the non-probing packet sent before it, which still is the highest-numbered one.
+		tc.nextPN[1]++
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{3}})
+		require.NoError(t, err)
+		tc.nextPN[1] -= 2
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PingFrame{})
+		require.NoError(t, err)
+		require.Equal(t, probingAddr, pathConn.RemoteAddr())
+		tc.nextPN[1]++
+		_, err = tc.receivePacket(t, 1, clientAddr, udp.PacketInfo{}, 1200, &wire.PathChallengeFrame{Data: [8]byte{4}})
+		require.NoError(t, err)
+		require.Equal(t, clientAddr, pathConn.RemoteAddr())
 	})
 }
 

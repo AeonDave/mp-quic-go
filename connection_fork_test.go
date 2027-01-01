@@ -1325,6 +1325,10 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// the client sent this packet before migrating, but it is received later
+	rcvPN++
+	reorderedPN := rcvPN
+
 	// the client migrates to a new address
 	newRemoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: 1234}
 	receive(newRemoteAddr, &wire.PingFrame{})
@@ -1342,8 +1346,17 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 	require.Len(t, probes[1].frames, 1)
 	require.Equal(t, []net.Addr{newRemoteAddr, tc.remoteAddr}, sendQueue.sent)
 
-	// The previous path is validated. A non-probing packet received on it switches the connection back.
+	// The reordered packet is not the highest-numbered non-probing packet (section 9.3 of RFC 9000):
+	// the connection doesn't switch back, neither now nor when the previous path is validated.
+	largestPN := rcvPN
+	rcvPN = reorderedPN - 1
+	receive(tc.remoteAddr, &wire.PingFrame{})
+	rcvPN = largestPN
+	require.Equal(t, newRemoteAddr, c.RemoteAddr())
 	receive(tc.remoteAddr, &wire.PathResponseFrame{Data: challengeData(probes[1])})
+	require.Equal(t, newRemoteAddr, c.RemoteAddr())
+
+	// A non-probing packet received on the previous path switches the connection back.
 	receive(tc.remoteAddr, &wire.PingFrame{})
 	require.Equal(t, tc.remoteAddr, c.RemoteAddr())
 	require.Equal(t, connIDs[1], c.connIDManager.Get())
@@ -1354,6 +1367,28 @@ func TestConnectionServerMigrationValidatesPreviousPath(t *testing.T) {
 	require.Len(t, probes, 3)
 	require.Equal(t, connIDs[0], probes[2].connID)
 	require.Equal(t, []net.Addr{newRemoteAddr, tc.remoteAddr, newRemoteAddr}, sendQueue.sent)
+
+	// The client sends a non-probing packet from the other address, but returns before that path is validated.
+	// The highest-numbered non-probing packet is received on the current path: the PATH_RESPONSE doesn't switch the path.
+	receive(newRemoteAddr, &wire.PingFrame{})
+	receive(tc.remoteAddr, &wire.PingFrame{})
+	receive(newRemoteAddr, &wire.PathResponseFrame{Data: challengeData(probes[2])})
+	require.Equal(t, tc.remoteAddr, c.RemoteAddr())
+	receive(newRemoteAddr, &wire.PingFrame{})
+	require.Equal(t, newRemoteAddr, c.RemoteAddr())
+
+	// A probing packet can overtake the non-probing packet sent before it, which still is the highest-numbered one.
+	require.NoError(t, c.sendDuePathChallenges(monotime.Now()))
+	require.Len(t, probes, 4)
+	rcvPN++
+	receive(tc.remoteAddr, &wire.PathChallengeFrame{Data: [8]byte{1}})
+	largestPN = rcvPN
+	rcvPN -= 2
+	receive(tc.remoteAddr, &wire.PingFrame{})
+	rcvPN = largestPN
+	require.Equal(t, newRemoteAddr, c.RemoteAddr())
+	receive(tc.remoteAddr, &wire.PathResponseFrame{Data: challengeData(probes[3])})
+	require.Equal(t, tc.remoteAddr, c.RemoteAddr())
 }
 
 // A PATH_CHALLENGE received on a path that the client probes is answered on that path (section 8.2.2 of RFC 9000):

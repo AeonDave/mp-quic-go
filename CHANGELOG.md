@@ -176,6 +176,9 @@ Other fixes:
 
 - A client that dials an unspecified IP address (`0.0.0.0` or `::`) uses the loopback address on Windows, macOS,
   FreeBSD, OpenBSD and AIX, where packets can't be sent to an unspecified address.
+- After a client migrated, the server could switch back to the previous address, if packets sent before the migration
+  were received late. It could also switch to an address that the client had already left again. Both applied to paths
+  of IETF Multipath QUIC as well.
 - Calling `Conn.ConnectionState` while IETF Multipath QUIC was negotiated was a data race.
 
 ### Internal restructuring

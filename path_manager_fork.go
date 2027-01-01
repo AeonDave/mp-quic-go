@@ -114,6 +114,14 @@ func (pm *pathManager) AddPreviousPath(addr net.Addr, local netip.Addr, info udp
 	return p.id
 }
 
+// ForgetNonProbing is called when a non-probing packet with a higher packet number than all those before was received,
+// on any path. The connection doesn't switch to a path because of the non-probing packets received on it before.
+func (pm *pathManager) ForgetNonProbing() {
+	for _, p := range pm.paths {
+		p.rcvdNonProbing = false
+	}
+}
+
 // PopDueChallenge returns a PATH_CHALLENGE frame that needs to be sent on a path whose peer address was validated,
 // together with the connection ID, the remote address and the packet info used for that path:
 // the second PATH_CHALLENGE that validates the path MTU (see ChallengeNotExpanded), or the PATH_CHALLENGE that

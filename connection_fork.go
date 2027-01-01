@@ -98,6 +98,10 @@ type connExtension struct {
 	// The client migrated to the server's preferred address.
 	migratedToPreferredAddr atomic.Bool
 
+	// The largest packet number of the non-probing 1-RTT packets received (RFC 9000 connection migration, server only),
+	// see probeClientPath.
+	largestRcvdNonProbing protocol.PacketNumber
+
 	// connection IDs provided by the peer for all paths, path 0 is the connIDManager
 	peerConnIDs *pathConnIDManagers
 	// registers the peer's stateless reset tokens with the Transports that the connection receives packets on
@@ -449,6 +453,12 @@ func (c *Conn) handledOnPath(
 		c.queuePathResponses(id, pathChallenges)
 		return true, nil
 	}
+	if isNonProbing && pn > c.largestRcvdNonProbing {
+		c.largestRcvdNonProbing = pn
+		if c.pathManager != nil {
+			c.pathManager.ForgetNonProbing()
+		}
+	}
 	return false, nil
 }
 
@@ -457,11 +467,16 @@ func (c *Conn) handledOnPath(
 // It says if the packet makes the server switch to the path.
 func (c *Conn) probeClientPath(
 	p receivedPacket,
+	pn protocol.PacketNumber,
 	local netip.Addr,
 	isNonProbing bool,
 	pathChallenges []*wire.PathChallengeFrame,
 	datagramPayloadChecksum qlog.DatagramPayloadChecksum, // only for logging
 ) (shouldSwitchPath bool, _ error) {
+	// The client uses the path that the highest-numbered non-probing packet was received on (section 9.3 of RFC 9000).
+	// The path manager must not remember a reordered one: a probing packet received later, e.g. the PATH_RESPONSE that
+	// validates the previous path, would switch the connection back.
+	isNonProbing = isNonProbing && pn == c.largestRcvdNonProbing
 	// The PATH_RESPONSE frames are sent in probe packets right away.
 	// The anti-amplification limit applies until the client's address is validated (section 8 of RFC 9000):
 	// the packets sent in response to this datagram share 3 times its size.
