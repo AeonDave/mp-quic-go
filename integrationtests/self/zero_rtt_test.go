@@ -1185,6 +1185,11 @@ func Test0RTTDatagrams(t *testing.T) {
 		sconn, err := ln.Accept(ctx)
 		require.NoError(t, err)
 		rcvdMsg, err := sconn.ReceiveDatagram(ctx)
+		if err != nil {
+			// This rarely happens on CI. The DATAGRAM frame isn't retransmitted: find out where it was lost.
+			t.Logf("sent %d 0-RTT packets, received %v, used 0-RTT: %t",
+				router.Num0RTTPackets(), counter.getRcvd0RTTPacketNumbers(), sconn.ConnectionState().Used0RTT)
+		}
 		require.NoError(t, err)
 		require.True(t, sconn.ConnectionState().Used0RTT)
 		require.Equal(t, msg, rcvdMsg)
