@@ -4,10 +4,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go/internal/monotime"
-	"github.com/quic-go/quic-go/internal/protocol"
-	"github.com/quic-go/quic-go/internal/udp"
-	"github.com/quic-go/quic-go/internal/utils/ringbuffer"
+	"github.com/AeonDave/mp-quic-go/internal/monotime"
+	"github.com/AeonDave/mp-quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
+	"github.com/AeonDave/mp-quic-go/internal/utils/ringbuffer"
 )
 
 // maxConnUnprocessedPackets is the maximum number of packets in each queue of the receivedPacketQueue.
