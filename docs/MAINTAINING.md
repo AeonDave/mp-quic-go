@@ -154,6 +154,7 @@ The parent of a sync's mechanical commit is the merge base of the next sync:
 | v0.67.0         | a5535ff8                                | cd506cb6          |
 | master 20b2c26e | 20b2c26e                                | 38756a9a          |
 | master 479ebeee | 479ebeee                                | 5371e20f          |
+| master f3988fff | f3988fff                                | 17e6924d          |
 
 v0.63.0 was merged in Relihan Myburgh's fork, and is in this repository as the single commit 8de27086.
 

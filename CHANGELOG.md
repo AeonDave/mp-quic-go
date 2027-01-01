@@ -3,7 +3,7 @@
 ## Unreleased
 
 This version is based on the master branch of quic-go at
-[479ebeee](https://github.com/quic-go/quic-go/commit/479ebeee) (2026-12-31), after
+[f3988fff](https://github.com/quic-go/quic-go/commit/f3988fff) (2027-01-01), after
 [v0.67.0](https://github.com/quic-go/quic-go/releases/tag/v0.67.0). The IETF Multipath QUIC implementation is by
 Relihan Myburgh ([qoke](https://github.com/qoke)).
 
@@ -109,7 +109,7 @@ Incompatible changes from quic-go:
 
 ### Changes from quic-go after v0.67.0
 
-Merged from the quic-go master branch up to 479ebeee:
+Merged from the quic-go master branch up to f3988fff:
 
 - ACK Frequency: quic-go added the code that sends ACK_FREQUENCY and IMMEDIATE_ACK frames, and applies the values of
   received ones. The extension is disabled by default. As in quic-go, setting the environment variable
@@ -129,6 +129,8 @@ Merged from the quic-go master branch up to 479ebeee:
 - The limit of the received packet queue depends on the size of the socket's receive buffer.
 - Using an error code or an HTTP/3 setting larger than 2^62-1 panics.
 - `OOBCapablePacketConn` doesn't require `ReadMsgUDP` anymore.
+- Small writes (less than 128 bytes of queued data) don't occupy a packet-sized buffer until they are acknowledged
+  anymore. They use less memory, but allocate.
 - HTTP/3: `Server.Close` doesn't hang if the connection context is canceled, a stream is reset if sending the response
   trailers fails, and responses to HEAD requests without a body don't have `Content-Length: 0`.
 
