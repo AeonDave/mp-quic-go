@@ -185,8 +185,9 @@ versions of quic-go easier, and doesn't change the exported API or the multipath
 [docs/MAINTAINING.md](docs/MAINTAINING.md) describes the structure, and compares the number of conflicts.
 
 - Each path now uses its own instance of quic-go's `sentPacketHandler`, which only has 6 additional lines. Randomized
-  tests compared it with the previous implementation, and found no difference. They were removed afterwards: commit
-  8c75708c is the last one that contains them.
+  tests compared it with the previous implementation. The only difference in behavior: if the path probe timer and the
+  PTO or loss timer of a path expire at the same time, the path probe timer now goes first, as in quic-go. The tests
+  were removed afterwards: commit 8c75708c is the last one that contains them.
 - The connection doesn't allocate memory for every packet anymore to check if connection IDs have to be retired.
 - New scripts merge a version of quic-go (`scripts/sync-upstream.sh`) and measure the changes to quic-go's files
   (`scripts/footprint.sh`). A weekly workflow reports what the next merge would look like.
