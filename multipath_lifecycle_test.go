@@ -434,6 +434,26 @@ func TestMultipathAbandonedPathReordering(t *testing.T) {
 	})
 }
 
+// firstPacketSizeFrom returns the size of the first packet received from an address that a path migrated to.
+func firstPacketSizeFrom(t *testing.T, r *events.Recorder, addr *net.UDPAddr) int {
+	t.Helper()
+	tuples := make(map[string]struct{})
+	for _, ev := range r.Events(qlog.TupleAssigned{}, qlog.PacketReceived{}) {
+		switch ev := ev.(type) {
+		case qlog.TupleAssigned:
+			if ev.Remote.IPv4.String() == addr.String() {
+				tuples[ev.TupleID] = struct{}{}
+			}
+		case qlog.PacketReceived:
+			if _, ok := tuples[ev.Tuple]; ok {
+				return ev.Raw.Length
+			}
+		}
+	}
+	t.Fatalf("no packet received from %s", addr)
+	return 0
+}
+
 // A NAT rebinding changes the client's address on path 1. The server validates the new address using a
 // connection ID of path 1, and migrates path 1 to it (section 3.1.2 of draft-ietf-quic-multipath-21).
 // Path 0 is not affected.
@@ -474,20 +494,30 @@ func TestMultipathNATRebindingEndToEnd(t *testing.T) {
 		// that wasn't used before. After migrating, it validated the previous address, using a connection ID
 		// it used there (section 9.3.3 of RFC 9000). That validation failed, since the old mapping is gone.
 		var numValidatedNew, numValidatedPrev int
+		var limited bool
 		clientPath1ConnIDs := issuedConnIDs(p.clientEvents, 1)
 		for _, ps := range sentPathPackets(p.serverEvents, 1)[numServerPackets:] {
 			require.Contains(t, clientPath1ConnIDs, ps.Header.DestConnectionID)
 			if !hasFrame[*qlog.PathChallengeFrame](ps) {
 				continue
 			}
-			if slices.Contains(path1ConnIDsBefore, ps.Header.DestConnectionID) {
+			switch {
+			case slices.Contains(path1ConnIDsBefore, ps.Header.DestConnectionID):
 				numValidatedPrev++
-			} else {
+			case ps.Raw.Length < protocol.MinInitialPacketSize:
+				require.False(t, limited)
+				require.Zero(t, numValidatedNew)
+				limited = true
+			default:
 				numValidatedNew++
 			}
 		}
 		require.Equal(t, 1, numValidatedNew)
 		require.Equal(t, 1, numValidatedPrev)
+		// If the first packet received from the new address is small, e.g. because it only contains an ACK, the
+		// anti-amplification limit doesn't allow sending a PATH_CHALLENGE in a datagram of 1200 bytes.
+		// Another one then validates the path MTU (section 8.2.1 of RFC 9000).
+		require.Equal(t, 3*firstPacketSizeFrom(t, p.serverEvents, natAddr) < protocol.MinInitialPacketSize, limited)
 		// the server sent a token that is valid for the new address
 		tokens, _ := sentFrames[*qlog.NewTokenFrame](p.serverEvents)
 		require.Len(t, tokens, 2)
