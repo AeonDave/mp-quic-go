@@ -8,7 +8,7 @@ time to time. This document describes:
 - [which files carry hooks](#files-and-hooks), and where the code behind them lives
 - [the changes to quic-go that are not about multipath](#changes-that-are-not-about-multipath), and when they can be
   dropped
-- [the checks](#checks) and the [conformance tests](#conformance-tests)
+- [the checks](#checks), the [conformance tests](#conformance-tests) and [how to release a version](#releases)
 
 The rule behind all of it: quic-go's files stay as close to quic-go as possible. They contain one-line calls (hooks),
 and the code behind them is in files that only exist in this module.
@@ -109,7 +109,8 @@ For files that are not code:
 - All other workflows are quic-go's, with these changes: `clusterfuzz-lite-pr.yml` runs without corpus storage,
   `build-interop-docker.yml` doesn't log in or push, and `integration.yml` also runs the tests with multipath.
   `footprint.yml` and `upstream-sync.yml` belong to this module.
-- `go.mod`: use quic-go's Go version and dependency versions, unless this module needs a newer one.
+- `go.mod`: use quic-go's Go version and dependency versions, unless this module needs a newer one. Keep the
+  `retract` directive.
 - `integrationtests/upstream` runs this module against the quic-go release that it is based on. Update the version of
   `github.com/quic-go/quic-go` in its `go.mod` after merging a release. After merging the master branch, it stays at the
   last release.
@@ -699,8 +700,8 @@ both paths (`Conn.Paths`), that `PATH_STATUS_BACKUP` moves the data to the other
 is answered.
 
 Mixed versions: run a transfer between a client and a server built from this version and from the previous release
-(in both roles). Peers of v0.2.x don't negotiate multipath with this version, and the connection must work on a
-single path.
+(in both roles). Peers of v0.1.1 to v0.1.3 and of v0.2.x don't negotiate multipath with this version, and the connection
+must work on a single path.
 
 ### Fuzzing
 
@@ -715,3 +716,16 @@ and `FuzzClientHelloTransportParameters` (`internal/handshake`), `FuzzFrameParse
 `FuzzCheckFieldSection` and `FuzzParsePriority` (`http3`), `FuzzFrameSorter` and `FuzzFindSNI` (root package), and
 `FuzzEncoder` (`qlogwriter/jsontext`). Commit the inputs of crashes found as regression tests (`testdata/fuzz`).
 [FUZZING.md](../FUZZING.md) describes the ClusterFuzzLite setup.
+
+## Releases
+
+The version numbers are those of this module, not of quic-go. Go only accepts versions with three elements
+(`vMAJOR.MINOR.PATCH`): a tag like `v0.1.4.1` is not a version, and `@latest` ignores it. A release continues the
+numbers of this module's tags. v0.2.0 to v0.3.0 are releases of Relihan Myburgh's fork, and have no tags here.
+
+1. Run the [checks](#checks) and the [conformance tests](#conformance-tests).
+2. In `CHANGELOG.md`, replace the heading "Unreleased" by the version and the date. Update the status in `README.md`.
+3. Push the commit, and wait for CI to pass. The module proxy keeps the first commit it saw for a version forever, so a
+   tag must never be moved: fix mistakes in another release, and retract the broken one in its `go.mod`.
+4. Tag the commit, and push only this tag (`git push origin refs/tags/vX.Y.Z`). Never use `--tags`: a clone that
+   fetched quic-go's tags would publish them as versions of this module. Then create the release on GitHub.

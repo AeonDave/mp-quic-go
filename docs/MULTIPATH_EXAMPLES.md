@@ -8,8 +8,8 @@ uploads data on both paths. [MP_QUIC_README.md](MP_QUIC_README.md) describes the
 ## Enabling Multipath
 
 Both endpoints configure a multipath controller. If one of them doesn't, the connection uses a single path and
-behaves like a quic-go connection. Peers running v0.2.x of this module (or v0.1.x) use an older multipath protocol,
-which this version doesn't speak: connections with them use a single path as well.
+behaves like a quic-go connection. Peers running v0.1.1 to v0.1.3, or v0.2.x of Relihan Myburgh's fork, use an older
+multipath protocol, which this version doesn't speak: connections with them use a single path as well.
 
 ### Client
 

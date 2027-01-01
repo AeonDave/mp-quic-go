@@ -139,11 +139,11 @@ negotiation with a HelloRetryRequest (6b0063f5, 2bb49663), and the client's conn
 
 ## Conformance tests
 
-All dates are in UTC. The final runs used the code of commit 2c2d2e7b, the last code change described in this
-document. (They were built before a lint fix in that commit series, which changed `s.datagramStream.CancelWrite` to
-`s.CancelWrite` in `http3.Stream.Close`: the same method, called through the embedded field.) Earlier runs are
-listed with their commits. [MAINTAINING.md](MAINTAINING.md#conformance-tests) describes
-how to run the tests.
+All dates are in UTC. The runs before the release of v0.1.4 (January 2027) used commit 2c081470. The final runs of
+October 2026 used the code of commit 2c2d2e7b, the last code change described in this document. (They were built
+before a lint fix in that commit series, which changed `s.datagramStream.CancelWrite` to `s.CancelWrite` in
+`http3.Stream.Close`: the same method, called through the embedded field.) Earlier runs are listed with their commits.
+[MAINTAINING.md](MAINTAINING.md#conformance-tests) describes how to run the tests.
 
 ### QUIC interop runner
 
@@ -171,7 +171,7 @@ and rebinding are approximations of the ns-3 scenarios. The measurements (goodpu
 
 **Final runs** (2026-10-06, 12:59 to 14:28, image built from commit 2c2d2e7b as described above, one run of each test
 case and pair). ✓ passed, ✕ failed, ? not supported by one of the endpoints (its interop endpoint exits with code 127
-for the test case).
+for the test case). These runs were not repeated for v0.1.4.
 
 All 22 test cases, with mp-quic-go on both sides and with upstream quic-go:
 
@@ -266,6 +266,7 @@ against the server of `example/` and against an `http3.Server` that accepts 0-RT
 |---|---|---|---|
 | `example/` server | 2026-10-06 | 3 | 76 of 77 examples pass in every run |
 | `http3.Server` accepting 0-RTT | 2026-10-06 | 2 | 76 of 77 examples pass in every run |
+| `example/` server (commit 2c081470) | 2027-01-01 | 3 | 76 of 77 examples pass in every run |
 
 History: the first run (commit e0aef15a, 2026-10-06) had 12 failures in the HTTP/3 section, all of them shared with
 upstream quic-go v0.63.0 and its master branch (17 failures; the 5 others are QUIC transport and QPACK checks that
@@ -321,6 +322,9 @@ from version 1), a NAT rebinding of the client and an RFC 9000 migration of the 
 sent by the server. The migration test found a panic of the client after switching to a path whose connection can't
 set the ECN bits, fixed in commit eed19534.
 
+The suite was repeated before the release of v0.1.4 (2027-01-01, commit 2c081470, the same picoquic commit): all 23
+tests passed in 4 of 4 runs.
+
 **Public server** (test.privateoctopus.com:4433, picoquic, 2026-10-06, commit 2c2d2e7b, IPv4): multipath negotiated,
 data on two paths with a key update, PATH_STATUS (no data on the backup path), and PATH_ABANDON of paths 1 and 0 with
 the transfer continuing on path 2 all passed. The first request after the handshake took 195 to 197 ms, about one round trip. Before
@@ -333,6 +337,10 @@ A client and a server built from commit 2c2d2e7b and from v0.2.3, both configure
 transferred 20 MB in all four combinations (2026-10-06). Between two endpoints of the same version, multipath was
 negotiated. Between this version and v0.2.3 (in both roles), neither endpoint negotiated multipath, and the transfer
 completed on a single path.
+
+Before the release of v0.1.4, the same was tested with v0.1.3 (2027-01-01, commit 2c081470, 20 MB in each direction, 3
+runs of all four combinations): all transfers completed, and multipath was only negotiated between two endpoints of this
+version.
 
 ### Fuzzing
 

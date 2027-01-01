@@ -48,7 +48,7 @@ output.
 
 ## Results
 
-picoquic commit `01e124ebdf9fc50df307e01e71f2744471ddc470` (2026-10-07): all 23 tests pass.
+picoquic commit `01e124ebdf9fc50df307e01e71f2744471ddc470` (2026-10-07 and 2027-01-01): all 23 tests pass.
 
 Observations on picoquic (not caused by mp-quic-go):
 

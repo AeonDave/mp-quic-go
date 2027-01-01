@@ -278,7 +278,7 @@ func TestMultipathNegotiation(t *testing.T) {
 	}
 }
 
-// Versions of this module before IETF Multipath QUIC was implemented (v0.1.x and v0.2.0) negotiated their own
+// Versions of this module before IETF Multipath QUIC was implemented (up to v0.1.3, and v0.2.0) negotiated their own
 // multipath protocol, using a transport parameter from the private use range.
 // A peer that only advertises this transport parameter doesn't support IETF Multipath QUIC,
 // so the connection uses a single path (section 2 of draft-ietf-quic-multipath-21).

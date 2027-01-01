@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.4 (2027-01-01)
 
 This version is based on the master branch of quic-go at
 [2793464a](https://github.com/quic-go/quic-go/commit/2793464a) (2027-01-01), after
@@ -8,12 +8,15 @@ This version is based on the master branch of quic-go at
 Relihan Myburgh ([qoke](https://github.com/qoke)).
 
 - The module path is `github.com/AeonDave/mp-quic-go`. The entries of v0.2.0 to v0.3.0 describe releases of Relihan
-  Myburgh's fork, which used the module path `github.com/qoke/mp-quic-go`: replace the import paths.
+  Myburgh's fork, which used the module path `github.com/qoke/mp-quic-go`: replace the import paths. This version
+  continues the version numbers of this module, and contains these releases, although its number is lower. Where their
+  entries mention v0.1.x, they mean v0.1.1 to v0.1.3.
 - IETF Multipath QUIC was published as [RFC 10069](https://datatracker.ietf.org/doc/html/rfc10069), which matches
   draft-ietf-quic-multipath-21 on the wire.
-- [Migrating from v0.1.x](#migrating-from-v01x) explains why v0.1.x must not be used with multipath, and how to upgrade.
+- v0.1.1 to v0.1.3 are retracted. [Migrating from v0.1.3](#migrating-from-v013) explains why they must not be used with
+  multipath, and how to upgrade.
 
-### Migrating from v0.1.x
+### Migrating from v0.1.3
 
 Don't use v0.1.1 to v0.1.3 (the last one is commit 4dfa0883, the previous state of the master branch) with a
 `MultipathController`. These versions reuse AEAD nonces: every path numbers its packets from 0, while all paths use the
@@ -23,12 +26,12 @@ two packets with the same key and nonce can learn about their content, and forge
 `MultipathController` use a single sequence of packet numbers for these keys, and are not affected.
 
 Upgrade both endpoints. The multipath protocol is a different one: a connection between an old and a new endpoint works,
-but uses a single path. Session tickets and address validation tokens issued by v0.1.x are not accepted, so clients do a
+but uses a single path. Session tickets and address validation tokens issued by v0.1.3 are not accepted, so clients do a
 full handshake once. Go 1.26 or later is required.
 
 The module path is the same. These parts of the API changed:
 
-| v0.1.x | Now |
+| v0.1.3 | v0.1.4 |
 |---|---|
 | `AddPath` and `ValidatePath` of a controller | The client calls `Conn.AddPath` or `Conn.AddPathFromAddr`, and then `Path.Probe`. Servers don't open paths |
 | One `Config.MultipathController` for all connections of a server | `Config.MultipathControllerFactory`, which creates a controller per connection |

@@ -9,23 +9,24 @@ the same time and uses the bandwidth of all of them. If a path fails, the connec
   quic-go, extended with multipath configuration and types. HTTP/3 is in the package `http3`, as in quic-go.
 - **Opt-in**: multipath is used if both endpoints configure a multipath controller. Otherwise, a connection is a
   standard single-path QUIC connection, and works with other QUIC implementations.
-- **Status**: no release of this module contains this implementation yet, and its multipath performance was only
+- **Status**: v0.1.4 is the first release of this module with this implementation. Its multipath performance was only
   measured on a simulated network. Read the [known limits](#known-limits) before you use it.
 
 > [!WARNING]
 > Don't use v0.1.1 to v0.1.3 with a `MultipathController`: these versions encrypt different packets with the same key
-> and nonce, so an attacker on the network can learn about the data and forge packets. The
-> [migration notes](CHANGELOG.md#migrating-from-v01x) describe the upgrade.
+> and nonce, so an attacker on the network can learn about the data and forge packets. They are retracted. The
+> [migration notes](CHANGELOG.md#migrating-from-v013) describe the upgrade.
 
 ## Installation
 
 Go 1.26 or later is required.
 
 ```bash
-go get github.com/AeonDave/mp-quic-go@master
+go get github.com/AeonDave/mp-quic-go@latest
 ```
 
-Use `@master` until a release after v0.1.3 is tagged: `@latest` selects v0.1.3, which the warning above is about.
+The version numbers are those of this module, not of quic-go. The [changelog](CHANGELOG.md) names the version of quic-go
+that a release is based on. Before v1.0.0, every release can change the API.
 
 To switch from quic-go, replace the import paths. The last element of the module path is not the package name, so name
 the import:
@@ -199,9 +200,10 @@ continued on the other path.
 
 ## Known Limits
 
-- **Interoperability**: multipath was last tested with another implementation,
-  [picoquic](https://github.com/private-octopus/picoquic), in October 2026. quic-go v0.64.1 and everything after it was
-  merged later. [docs/COMPLIANCE.md](docs/COMPLIANCE.md#multipath-interoperability-with-picoquic) has the results.
+- **Interoperability**: multipath was only tested with one other implementation,
+  [picoquic](https://github.com/private-octopus/picoquic), last in January 2027. The QUIC interop runner, which tests
+  connections with a single path against several implementations, was last run in October 2026, before quic-go v0.64.1
+  and everything after it was merged. [docs/COMPLIANCE.md](docs/COMPLIANCE.md#conformance-tests) has the results.
 - **Recovery of a path**: a path that works again after an outage can stay unused for up to about the length of the
   outage, since it is probed with exponential backoff. In the failover runs above, it took up to 29 seconds after an
   outage of 35 seconds.
@@ -221,7 +223,7 @@ no nonce is used twice. Report vulnerabilities as described in [SECURITY.md](SEC
 
 [docs/COMPLIANCE.md](docs/COMPLIANCE.md) lists the MUST statements of the implemented RFCs and drafts with the code and
 the tests that cover them, the SHOULD and MAY statements that are not followed, and the results of the conformance
-tests. The recorded conformance runs also date from October 2026.
+tests. h3spec and the picoquic tests were last run in January 2027, and the QUIC interop runner in October 2026.
 
 Besides multipath, this module adds to quic-go:
 
@@ -273,7 +275,7 @@ go test -tags picoquic -count=1 ./interop/multipath/...
 ## Credits
 
 - The IETF Multipath QUIC implementation is by Relihan Myburgh ([qoke](https://github.com/qoke)). It replaced the
-  multipath protocol that AeonDave had added to quic-go in v0.1.x.
+  multipath protocol that AeonDave had added to quic-go in v0.1.1 to v0.1.3.
 - The QUIC and HTTP/3 implementation is by the [quic-go](https://github.com/quic-go/quic-go) authors.
 
 ## License

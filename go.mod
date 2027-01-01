@@ -21,6 +21,9 @@ require (
 	golang.org/x/tools v0.52.0 // indirect
 )
 
+// These versions reuse AEAD nonces if a MultipathController is configured. See CHANGELOG.md.
+retract [v0.1.1, v0.1.3]
+
 tool (
 	github.com/jordanlewis/gcassert/cmd/gcassert
 	go.uber.org/mock/mockgen

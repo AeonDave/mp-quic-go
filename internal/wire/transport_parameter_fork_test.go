@@ -449,7 +449,7 @@ func TestAddAddressTransportParameter(t *testing.T) {
 	})
 }
 
-// Versions of this module before IETF Multipath QUIC was implemented (v0.1.x and v0.2.0) negotiated their own
+// Versions of this module before IETF Multipath QUIC was implemented (up to v0.1.3, and v0.2.0) negotiated their own
 // multipath protocol, using a transport parameter from the private use range. Peers sending it are treated like
 // peers that don't support multipath: the parameter is ignored, like any other unknown transport parameter
 // (section 18.1 of RFC 9000). Session tickets that remembered it are not used for 0-RTT.
@@ -574,7 +574,7 @@ func TestAddressDiscoveryTransportParameterFor0RTT(t *testing.T) {
 }
 
 func TestRemovedMultipathTransportParameter(t *testing.T) {
-	// the transport parameter IDs used by v0.1.x and by v0.2.0
+	// the transport parameter IDs used by v0.1.3 and by v0.2.0
 	for _, id := range []uint64{133405871402, 133405871403} {
 		t.Run(fmt.Sprintf("%#x", id), func(t *testing.T) {
 			b := quicvarint.Append(nil, id)

@@ -42,8 +42,8 @@ quic-go connection.
   every connection.
 - The frames of the extension are only accepted in 1-RTT packets, and only if both endpoints advertised the
   extension. They are only sent after the handshake completed.
-- Versions of this module before IETF Multipath QUIC was implemented (v0.1.x and v0.2.x, up to v0.2.3) used an
-  incompatible multipath protocol of their own (transport parameter `0x1f0f9c0d2b`, or `0x1f0f9c0d2a` for v0.1.x).
+- Versions before IETF Multipath QUIC was implemented (v0.1.1 to v0.1.3, and v0.2.0 to v0.2.3 of Relihan Myburgh's
+  fork) used an incompatible multipath protocol of their own (transport parameter `0x1f0f9c0d2a` or `0x1f0f9c0d2b`).
   This version ignores that transport parameter, and these versions ignore `initial_max_path_id`, so connections
   between them fall back to a single path, using standard QUIC (see the [changelog](../CHANGELOG.md)).
 
