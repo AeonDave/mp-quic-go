@@ -5,7 +5,7 @@
 the same time and uses the bandwidth of all of them. If a path fails, the connection continues on the others.
 
 - **Base**: the master branch of quic-go at
-  [2793464a](https://github.com/quic-go/quic-go/commit/2793464a) (2027-01-01), after v0.67.0. The API is that of
+  [16bb361e](https://github.com/quic-go/quic-go/commit/16bb361e) (2027-01-01), after v0.67.0. The API is that of
   quic-go, extended with multipath configuration and types. HTTP/3 is in the package `http3`, as in quic-go.
 - **Opt-in**: multipath is used if both endpoints configure a multipath controller. Otherwise, a connection is a
   standard single-path QUIC connection, and works with other QUIC implementations.

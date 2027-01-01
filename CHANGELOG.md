@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Merged from the quic-go master branch up to
+[16bb361e](https://github.com/quic-go/quic-go/commit/16bb361e) (2027-01-01):
+
+- The maximum congestion window is 50,000 packets instead of 10,000. This also raises the number of sent packets that are
+  tracked to 125,000. With IETF Multipath QUIC, both limits apply to every path, and OLIA uses the same maximum window.
+- Up to 8192 gaps in the received data of a stream are allowed, instead of 4096.
+
 ## v0.1.4 (2027-01-01)
 
 This version is based on the master branch of quic-go at
