@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/quic-go/quic-go/internal/israce"
-	"github.com/quic-go/quic-go/internal/monotime"
-	"github.com/quic-go/quic-go/internal/udp"
+	"github.com/AeonDave/mp-quic-go/internal/israce"
+	"github.com/AeonDave/mp-quic-go/internal/monotime"
+	"github.com/AeonDave/mp-quic-go/internal/udp"
 
 	"github.com/stretchr/testify/require"
 )
