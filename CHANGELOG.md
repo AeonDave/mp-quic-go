@@ -174,8 +174,8 @@ IETF Multipath QUIC:
 
 Other fixes:
 
-- A client that dials an unspecified IP address (`0.0.0.0` or `::`) uses the loopback address on Windows, FreeBSD,
-  OpenBSD and AIX, where packets can't be sent to an unspecified address.
+- A client that dials an unspecified IP address (`0.0.0.0` or `::`) uses the loopback address on Windows, macOS,
+  FreeBSD, OpenBSD and AIX, where packets can't be sent to an unspecified address.
 - Calling `Conn.ConnectionState` while IETF Multipath QUIC was negotiated was a data race.
 
 ### Internal restructuring

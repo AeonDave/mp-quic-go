@@ -72,12 +72,11 @@ limit of the handshake doesn't allow sending a datagram of 1200 bytes (section 8
 - The client discards packets from server addresses other than the one it dialed and, once it started validating it,
   the server's preferred address (section 9). If the client dialed an unspecified IP address (e.g. the address of a
   listener on `0.0.0.0` or `::`), the operating system chooses the address the packets go to, usually a loopback
-  address. On Windows, FreeBSD, OpenBSD and AIX, packets can't be sent to an unspecified address: there, the client
-  uses the loopback address of the same address family, as the net package does. On the other platforms, the client
-  accepts packets from the dialed port until it processed the first packet, and from then on only packets from the
-  address that packet came from. A server with multiple IP addresses has to answer from the address the client sent its
-  packets to, which requires a socket that sets the source address of packets (packet info), or listening on a specific
-  IP address.
+  address. On Windows, macOS, FreeBSD, OpenBSD and AIX, packets can't be sent to an unspecified address: there, the
+  client uses the loopback address of the same address family. On the other platforms, the client accepts packets from
+  the dialed port until it processed the first packet, and from then on only packets from the address that packet came
+  from. A server with multiple IP addresses has to answer from the address the client sent its packets to, which
+  requires a socket that sets the source address of packets (packet info), or listening on a specific IP address.
 
 ### Wrapped connections
 

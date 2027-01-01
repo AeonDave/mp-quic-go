@@ -33,11 +33,12 @@ func (t *Transport) handleGreasedShortHeaderPacket(p receivedPacket) bool {
 }
 
 // remoteAddrForDial maps an unspecified IP address (0.0.0.0 or ::) to the loopback address of the same address family,
-// on the platforms where packets can't be sent to an unspecified address. This is what the net package does when dialing
-// (see internetSocket in net/ipsock_posix.go). Other platforms send these packets to the local host.
+// on the platforms where packets can't be sent to an unspecified address. The net package does the same when dialing (see
+// internetSocket in net/ipsock_posix.go), except on macOS, where sendmsg fails with EHOSTUNREACH. Other platforms send
+// these packets to the local host.
 func remoteAddrForDial(goos string, addr net.Addr) net.Addr {
 	switch goos {
-	case "aix", "freebsd", "windows", "openbsd", "js", "wasip1":
+	case "aix", "darwin", "ios", "freebsd", "windows", "openbsd", "js", "wasip1":
 	default:
 		return addr
 	}

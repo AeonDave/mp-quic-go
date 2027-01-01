@@ -133,10 +133,8 @@ func TestRemoteAddrForDial(t *testing.T) {
 		{name: "not a UDP address", addr: &net.UnixAddr{Name: "foobar"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, goos := range []string{"linux", "darwin"} {
-				require.Same(t, tt.addr, remoteAddrForDial(goos, tt.addr))
-			}
-			for _, goos := range []string{"windows", "freebsd", "openbsd"} {
+			require.Same(t, tt.addr, remoteAddrForDial("linux", tt.addr))
+			for _, goos := range []string{"windows", "darwin", "freebsd", "openbsd"} {
 				if tt.expected == nil {
 					require.Same(t, tt.addr, remoteAddrForDial(goos, tt.addr))
 					continue
