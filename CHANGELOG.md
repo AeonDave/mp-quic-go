@@ -3,7 +3,7 @@
 ## Unreleased
 
 This version is based on the master branch of quic-go at
-[f3988fff](https://github.com/quic-go/quic-go/commit/f3988fff) (2027-01-01), after
+[2793464a](https://github.com/quic-go/quic-go/commit/2793464a) (2027-01-01), after
 [v0.67.0](https://github.com/quic-go/quic-go/releases/tag/v0.67.0). The IETF Multipath QUIC implementation is by
 Relihan Myburgh ([qoke](https://github.com/qoke)).
 
@@ -109,7 +109,7 @@ Incompatible changes from quic-go:
 
 ### Changes from quic-go after v0.67.0
 
-Merged from the quic-go master branch up to f3988fff:
+Merged from the quic-go master branch up to 2793464a:
 
 - ACK Frequency: quic-go added the code that sends ACK_FREQUENCY and IMMEDIATE_ACK frames, and applies the values of
   received ones. The extension is disabled by default. As in quic-go, setting the environment variable
@@ -119,6 +119,8 @@ Merged from the quic-go master branch up to f3988fff:
   so that they don't overflow.
 - Without an RTT sample, the PTO includes max_ack_delay. Anti-deadlock probes are also sent while 0-RTT packets are in
   flight. Reporting ECN-CE marks received on ACK-only packets isn't delayed anymore.
+- A client also keeps sending probes if the server only acknowledged 0-RTT packets. Before, the connection could stall
+  until the idle timeout if the client was congestion limited, and hadn't sent its last handshake message yet.
 - Streams that were received completely are delivered after the connection was closed or the stream was reset.
 - No RESET_STREAM frame is sent for 0-RTT streams after 0-RTT was rejected.
 - A CONNECTION_CLOSE frame is sent if a TLS callback returns a QUIC error of the peer. Errors of

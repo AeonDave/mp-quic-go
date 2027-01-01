@@ -26,7 +26,8 @@ type congestionControlFactory = func(pathID protocol.PathID, rttStats *utils.RTT
 // These rules apply to state that isn't specific to a path:
 //   - Initial, Handshake and 0-RTT packets are only sent on path 0, and only path 0 handles a Retry.
 //   - Handshake confirmation is copied from path 0 to all other paths, when it happens and when a path is created.
-//   - On a client, a 1-RTT ACK for any path means that the server completed the address validation.
+//   - On a client, an ACK for a path other than path 0 means that the server completed the address validation,
+//     like an ACK for a Handshake packet.
 //   - The peer's max_ack_delay is copied when a path is created.
 //   - The bytes in flight of the connection are the sum over all paths.
 //   - The connection has a single alarm: the earliest of the alarms of all paths.
@@ -485,7 +486,8 @@ func (m *multipathSentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel pr
 		m.reportCongestionWindow()
 		return false, err
 	}
-	// The server completes the address validation when it receives a protected packet, no matter on which path.
+	// The server completes the address validation when it receives a Handshake packet, and only processes 1-RTT packets
+	// after that. An ACK for path 0 might only acknowledge 0-RTT packets, but these are never sent on another path.
 	if r != m.path0 {
 		m.path0.peerCompletedAddressValidation = true
 	}

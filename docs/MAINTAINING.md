@@ -155,6 +155,7 @@ The parent of a sync's mechanical commit is the merge base of the next sync:
 | master 20b2c26e | 20b2c26e                                | 38756a9a          |
 | master 479ebeee | 479ebeee                                | 5371e20f          |
 | master f3988fff | f3988fff                                | 17e6924d          |
+| master 2793464a | 2793464a                                | 027680cd          |
 
 v0.63.0 was merged in Relihan Myburgh's fork, and is in this repository as the single commit 8de27086.
 
@@ -432,7 +433,7 @@ The `multipathSentPacketHandler` is responsible for the state that quic-go keeps
 | State | Rule |
 |---|---|
 | `handshakeConfirmed` | set on path 0 by `DropPackets`, and copied to all paths then, and to every path created later |
-| `peerCompletedAddressValidation` | belongs to path 0. On a client, a 1-RTT ACK for any path sets it |
+| `peerCompletedAddressValidation` | belongs to path 0. On a client, an ACK for a Handshake packet or for any other path sets it, but not an ACK for path 0, which might only acknowledge 0-RTT packets |
 | `peerAddressValidated`, `bytesReceived`, `bytesSent` | the anti-amplification limit applies per path. On path 0, it is the limit of the handshake |
 | `alarm` | every path has its own. `updateAlarm` recomputes all of them and selects the earliest; `OnLossDetectionTimeout` handles the path it belongs to. After a packet was sent or acknowledged on a path, `updateAlarmAfter` uses the alarm that the path's `sentPacketHandler` just set |
 | `ackedPackets` | a buffer, only used while an ACK is processed. All paths use the one of the `multipathSentPacketHandler` (`receivedAckWithBuffer`) |

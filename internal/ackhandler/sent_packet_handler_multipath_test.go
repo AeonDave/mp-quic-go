@@ -2774,17 +2774,26 @@ func TestSentPacketHandlerMultipathHandshakeConfirmation(t *testing.T) {
 	})
 }
 
-// A 1-RTT ACK shows the client that the server validated its address, no matter which path it acknowledges.
+// An ACK for 1-RTT packets sent on another path than path 0 shows the client that the server validated its address.
+// An ACK for path 0 doesn't, since it might only acknowledge 0-RTT packets.
 func TestSentPacketHandlerMultipathAddressValidationByACK(t *testing.T) {
 	sph := newMultipathSentPacketHandler(protocol.PerspectiveClient, false, nil)
 	now := monotime.Now()
+	pn0RTT := sph.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+	sph.SentPacket(now, pn0RTT, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption0RTT, protocol.ECNNon, 999, false, false)
 	sph.DropPackets(protocol.EncryptionInitial, now)
 	sph.AddPath(1, true)
 	pn := sendPathPacket(sph, newPathPacketTracker(), 1, now, 1000)
 	// the anti-deadlock PTO of path 0
 	require.Equal(t, protocol.EncryptionHandshake, handlerAlarm(sph).EncryptionLevel)
 
-	_, err := sph.ReceivedAck(pathAck(1, pn), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+	_, err := sph.ReceivedAck(pathAck(0, pn0RTT), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
+	require.NoError(t, err)
+	require.Zero(t, pathBytesInFlight(sph, 0))
+	require.Equal(t, protocol.EncryptionHandshake, handlerAlarm(sph).EncryptionLevel)
+	require.Zero(t, alarmPath(sph))
+
+	_, err = sph.ReceivedAck(pathAck(1, pn), protocol.Encryption1RTT, now.Add(10*time.Millisecond))
 	require.NoError(t, err)
 	require.Zero(t, sph.GetLossDetectionTimeout())
 }
