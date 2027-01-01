@@ -74,7 +74,7 @@ func findPath(paths []quic.PathInfo, id quic.PathID) (quic.PathInfo, bool) {
 // Path 0 is used from 127.0.0.1, path 1 from 127.0.0.2. Data is transferred in both directions, while 5% of the
 // packets are lost on every path in each direction.
 func TestMultipathTwoAddressesTransferWithLoss(t *testing.T) {
-	testMultipathTransferWithLoss(t, secondLocalIP, 4<<20)
+	testMultipathTransferWithLoss(t, secondLocalIP, 16<<20)
 }
 
 // More than 100k packets are transferred in each direction, using the default key update interval.

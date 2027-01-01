@@ -47,7 +47,8 @@ const (
 	// (section 2.5 of draft-ietf-quic-multipath-21), so the transfer only takes long enough for one key update.
 	// The installation of the 1-RTT keys is counted as well.
 	minMultipathKeyUpdates = 2
-	transferSize           = 512 * 1024
+	// Large enough that both paths carry a similar share, even if one of them starts slowly on a busy machine.
+	transferSize = 4 * 1024 * 1024
 )
 
 type clientResult struct {

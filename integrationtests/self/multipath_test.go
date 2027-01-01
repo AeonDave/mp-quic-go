@@ -472,6 +472,7 @@ func requireNoConnectionError(t *testing.T, r *multipathRecorder) {
 
 // testMultipathTransferWithLoss transfers data in both directions, using path 0 from 127.0.0.1 and path 1 from
 // path1IP. On both paths, every 20th packet (5%) is dropped in each direction.
+// The size should be large enough for the shares of the paths to even out: a path can start slowly on a busy machine.
 func testMultipathTransferWithLoss(t *testing.T, path1IP net.IP, size int) {
 	ln, serverEvents := listenMultipath(t, newUDPConnLocalhost(t))
 	conn0 := newLossyConn(t, net.IPv4(127, 0, 0, 1), 20)
@@ -500,7 +501,7 @@ func testMultipathTransferWithLoss(t *testing.T, path1IP net.IP, size int) {
 // Two paths from two sockets on 127.0.0.1 transfer data in both directions, while 5% of the packets are lost
 // on every path in each direction.
 func TestMultipathTransferWithLoss(t *testing.T) {
-	testMultipathTransferWithLoss(t, net.IPv4(127, 0, 0, 1), 4<<20)
+	testMultipathTransferWithLoss(t, net.IPv4(127, 0, 0, 1), 16<<20)
 }
 
 // With the ACK frequency extension, the ACK_FREQUENCY frames apply to the packets of all paths.
