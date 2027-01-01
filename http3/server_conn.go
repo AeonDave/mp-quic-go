@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/qlogwriter"
+	quic "github.com/AeonDave/mp-quic-go"
+	"github.com/AeonDave/mp-quic-go/qlogwriter"
 )
 
 // RawServerConn is an HTTP/3 server connection.

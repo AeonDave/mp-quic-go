@@ -3,7 +3,7 @@ package wire
 import (
 	"sync"
 
-	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/AeonDave/mp-quic-go/internal/protocol"
 )
 
 // MinStreamFrameBufferSize is the minimum size for which GetStreamFrame uses a pooled buffer.

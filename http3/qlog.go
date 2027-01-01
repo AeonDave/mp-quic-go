@@ -4,9 +4,9 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3/qlog"
-	"github.com/quic-go/quic-go/qlogwriter"
+	quic "github.com/AeonDave/mp-quic-go"
+	"github.com/AeonDave/mp-quic-go/http3/qlog"
+	"github.com/AeonDave/mp-quic-go/qlogwriter"
 
 	"github.com/quic-go/qpack"
 )
