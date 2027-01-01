@@ -11,6 +11,40 @@ Relihan Myburgh ([qoke](https://github.com/qoke)).
   Myburgh's fork, which used the module path `github.com/qoke/mp-quic-go`: replace the import paths.
 - IETF Multipath QUIC was published as [RFC 10069](https://datatracker.ietf.org/doc/html/rfc10069), which matches
   draft-ietf-quic-multipath-21 on the wire.
+- [Migrating from v0.1.x](#migrating-from-v01x) explains why v0.1.x must not be used with multipath, and how to upgrade.
+
+### Migrating from v0.1.x
+
+Don't use v0.1.1 to v0.1.3 (the last one is commit 4dfa0883, the previous state of the master branch) with a
+`MultipathController`. These versions reuse AEAD nonces: every path numbers its packets from 0, while all paths use the
+same keys, and the nonce only depends on the packet number. The packets sent with these keys before multipath is enabled
+have another sequence of packet numbers, so this also happens on a connection with a single path. An attacker who sees
+two packets with the same key and nonce can learn about their content, and forge packets. Connections without a
+`MultipathController` use a single sequence of packet numbers for these keys, and are not affected.
+
+Upgrade both endpoints. The multipath protocol is a different one: a connection between an old and a new endpoint works,
+but uses a single path. Session tickets and address validation tokens issued by v0.1.x are not accepted, so clients do a
+full handshake once. Go 1.26 or later is required.
+
+The module path is the same. These parts of the API changed:
+
+| v0.1.x | Now |
+|---|---|
+| `AddPath` and `ValidatePath` of a controller | The client calls `Conn.AddPath` or `Conn.AddPathFromAddr`, and then `Path.Probe`. Servers don't open paths |
+| One `Config.MultipathController` for all connections of a server | `Config.MultipathControllerFactory`, which creates a controller per connection |
+| `MultipathController.PathIDForPacket` | Removed: the connection identifies the path of a packet |
+| `SelectPath` of a custom controller selects one of its own paths | It selects one of `PathSelectionContext.Paths` |
+| `MultipathPathManager` and `GetAvailablePaths` | `Conn.Paths` |
+| `NewMultipathScheduler(pm, policy)` | `NewMultipathScheduler(policy)` |
+| `EnablePacketDuplication`, `SetDuplicationParameters` and `ShouldDuplicatePacket` | `Config.MultipathDuplicationPolicy` |
+| `Config.MultipathAutoPaths` and `Config.MultipathAutoAdvertise` on both endpoints | `MultipathAutoPaths` only works on clients. `MultipathAutoAdvertise` only works on servers, and needs `Config.EnableAddressAdvertisement` on both endpoints |
+| `Config.MaxPaths` limits the paths that are probed | It limits the paths used at the same time, including the path of the handshake |
+| `ConnectionState.SupportsDatagrams` and `ConnectionState.SupportsStreamResetPartialDelivery` are of type `bool` | They are structs with the fields `Remote` and `Local` |
+
+The sections "Incompatible changes" of [v0.3.0](#v030-2026-10-08) and [v0.2.0](#v020-2026-10-05) contain the details, and
+the changes that quic-go made since v0.58.0.
+
+### Changes from quic-go up to v0.67.0
 
 The quic-go release notes for v0.64.0 to v0.67.0 list the upstream changes up to v0.67.0. How they apply to the
 features of this module:
@@ -129,7 +163,8 @@ IETF Multipath QUIC:
   acknowledgments for the other paths. Every path now sends a PING frame after 19 packets that only contain
   acknowledgments, so that its failure is detected.
 - Controllers learn the RTT of a path when it becomes active, also those created by `NewMultipathScheduler`. Before,
-  `LowLatencyScheduler` and `MinRTTScheduler` might never have used a path, even if it had a much lower RTT.
+  `LowLatencyScheduler` and `MinRTTScheduler` might never have used a path, even if it had a much lower RTT. New API:
+  `PathSchedulerWrapper.UpdatePathState`, which the connection calls.
 - The CONNECTION_CLOSE frame is sent on every path that can be used. Before, the peer didn't receive it if the path
   that the last packet was received on had failed.
 - A `MultipathController` without any fields can be used by several connections. Before, multipath was disabled for all
@@ -142,6 +177,19 @@ Other fixes:
 - A client that dials an unspecified IP address (`0.0.0.0` or `::`) uses the loopback address on Windows, FreeBSD,
   OpenBSD and AIX, where packets can't be sent to an unspecified address.
 - Calling `Conn.ConnectionState` while IETF Multipath QUIC was negotiated was a data race.
+
+### Internal restructuring
+
+Most of this module's code was moved out of quic-go's files, which now call it in single lines. This makes merging new
+versions of quic-go easier, and doesn't change the exported API or the multipath protocol.
+[docs/MAINTAINING.md](docs/MAINTAINING.md) describes the structure, and compares the number of conflicts.
+
+- Each path now uses its own instance of quic-go's `sentPacketHandler`, which only has 6 additional lines. Randomized
+  tests compared it with the previous implementation, and found no difference. They were removed afterwards: commit
+  8c75708c is the last one that contains them.
+- The connection doesn't allocate memory for every packet anymore to check if connection IDs have to be retired.
+- New scripts merge a version of quic-go (`scripts/sync-upstream.sh`) and measure the changes to quic-go's files
+  (`scripts/footprint.sh`). A weekly workflow reports what the next merge would look like.
 
 ## v0.3.0 (2026-10-08)
 
