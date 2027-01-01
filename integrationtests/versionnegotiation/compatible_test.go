@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	quic "github.com/AeonDave/mp-quic-go"
@@ -287,100 +288,108 @@ func TestCompatibleVersionNegotiationWithRetry(t *testing.T) {
 	require.True(t, checkedInitial)
 }
 
+// The network is simulated, so that the handshake can't complete before the 0-RTT data is written.
 func TestCompatibleVersionNegotiationWith0RTT(t *testing.T) {
-	tlsConf := getTLSConfig().Clone()
-	var mx sync.Mutex
-	serverVersions := []quic.Version{quic.Version1, quic.Version2}
-	ln, err := quic.ListenAddrEarly("localhost:0", tlsConf, maybeAddQLOGTracer(&quic.Config{
-		Allow0RTT: true,
-		GetConfigForClient: func(*quic.ClientInfo) (*quic.Config, error) {
-			mx.Lock()
-			defer mx.Unlock()
-			return maybeAddQLOGTracer(&quic.Config{Allow0RTT: true, Versions: serverVersions}), nil
-		},
-	}))
-	require.NoError(t, err)
-	defer ln.Close()
-	track := closeConnsOnCleanup(t)
-	serverConns := make(chan *quic.Conn, 2)
-	acceptDone := make(chan struct{})
-	t.Cleanup(func() {
-		ln.Close()
-		<-acceptDone
-	})
-	go func() {
-		defer close(acceptDone)
-		for {
-			conn, err := ln.Accept(context.Background())
-			if err != nil {
-				return
+	synctest.Test(t, func(t *testing.T) {
+		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
+		t.Cleanup(func() { closeFn(t) })
+		tr := &quic.Transport{Conn: clientPacketConn}
+		t.Cleanup(func() { tr.Close() })
+
+		tlsConf := getTLSConfig().Clone()
+		var mx sync.Mutex
+		serverVersions := []quic.Version{quic.Version1, quic.Version2}
+		ln, err := quic.ListenEarly(serverPacketConn, tlsConf, maybeAddQLOGTracer(&quic.Config{
+			Allow0RTT: true,
+			GetConfigForClient: func(*quic.ClientInfo) (*quic.Config, error) {
+				mx.Lock()
+				defer mx.Unlock()
+				return maybeAddQLOGTracer(&quic.Config{Allow0RTT: true, Versions: serverVersions}), nil
+			},
+		}))
+		require.NoError(t, err)
+		defer ln.Close()
+		track := closeConnsOnCleanup(t)
+		serverConns := make(chan *quic.Conn, 2)
+		acceptDone := make(chan struct{})
+		t.Cleanup(func() {
+			ln.Close()
+			<-acceptDone
+		})
+		go func() {
+			defer close(acceptDone)
+			for {
+				conn, err := ln.Accept(context.Background())
+				if err != nil {
+					return
+				}
+				track(conn)
+				serverConns <- conn
 			}
-			track(conn)
-			serverConns <- conn
+		}()
+
+		clientTLSConf := getTLSClientConfig().Clone()
+		sessionCache := newNotifyingSessionCache()
+		clientTLSConf.ClientSessionCache = sessionCache
+		clientConf := &quic.Config{Versions: []quic.Version{quic.Version1, quic.Version2}}
+
+		// The first connection uses version 1, and obtains a session ticket.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, err := tr.Dial(ctx, ln.Addr(), clientTLSConf, maybeAddQLOGTracer(clientConf))
+		require.NoError(t, err)
+		require.Equal(t, quic.Version1, conn.ConnectionState().Version)
+		<-serverConns
+		// wait for the session ticket to arrive
+		select {
+		case <-sessionCache.puts:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout waiting for the session ticket")
 		}
-	}()
+		require.NoError(t, conn.CloseWithError(0, ""))
 
-	clientTLSConf := getTLSClientConfig().Clone()
-	sessionCache := newNotifyingSessionCache()
-	clientTLSConf.ClientSessionCache = sessionCache
-	clientConf := &quic.Config{Versions: []quic.Version{quic.Version1, quic.Version2}}
+		// The second connection resumes the session, sends 0-RTT data, and is switched to version 2.
+		mx.Lock()
+		serverVersions = []quic.Version{quic.Version2, quic.Version1}
+		mx.Unlock()
+		var clientEvents events.Recorder
+		conf := clientConf.Clone()
+		conf.Tracer = tracerFor(&clientEvents)
+		conn, err = tr.DialEarly(ctx, ln.Addr(), clientTLSConf, maybeAddQLOGTracer(conf))
+		require.NoError(t, err)
+		defer conn.CloseWithError(0, "")
+		str, err := conn.OpenUniStream()
+		require.NoError(t, err)
+		_, err = str.Write([]byte("0-RTT data"))
+		require.NoError(t, err)
+		require.NoError(t, str.Close())
 
-	// The first connection uses version 1, and obtains a session ticket.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, err := quic.DialAddr(ctx, ln.Addr().String(), clientTLSConf, maybeAddQLOGTracer(clientConf))
-	require.NoError(t, err)
-	require.Equal(t, quic.Version1, conn.ConnectionState().Version)
-	<-serverConns
-	// wait for the session ticket to arrive
-	select {
-	case <-sessionCache.puts:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for the session ticket")
-	}
-	require.NoError(t, conn.CloseWithError(0, ""))
-
-	// The second connection resumes the session, sends 0-RTT data, and is switched to version 2.
-	mx.Lock()
-	serverVersions = []quic.Version{quic.Version2, quic.Version1}
-	mx.Unlock()
-	var clientEvents events.Recorder
-	conf := clientConf.Clone()
-	conf.Tracer = tracerFor(&clientEvents)
-	conn, err = quic.DialAddrEarly(ctx, ln.Addr().String(), clientTLSConf, maybeAddQLOGTracer(conf))
-	require.NoError(t, err)
-	defer conn.CloseWithError(0, "")
-	str, err := conn.OpenUniStream()
-	require.NoError(t, err)
-	_, err = str.Write([]byte("0-RTT data"))
-	require.NoError(t, err)
-	require.NoError(t, str.Close())
-
-	sconn := <-serverConns
-	sstr, err := sconn.AcceptUniStream(ctx)
-	require.NoError(t, err)
-	data, err := io.ReadAll(sstr)
-	require.NoError(t, err)
-	require.Equal(t, []byte("0-RTT data"), data)
-	select {
-	case <-conn.HandshakeComplete():
-	case <-time.After(time.Second):
-		t.Fatal("timeout")
-	}
-	require.True(t, conn.ConnectionState().Used0RTT)
-	require.True(t, sconn.ConnectionState().Used0RTT)
-	require.Equal(t, quic.Version2, conn.ConnectionState().Version)
-	require.Equal(t, quic.Version2, sconn.ConnectionState().Version)
-
-	// 0-RTT packets are always sent using the Chosen Version (section 4.1 of RFC 9369).
-	var num0RTT int
-	for _, p := range sentLongHeaderPackets(&clientEvents) {
-		if p.Type == qlog.PacketType0RTT {
-			num0RTT++
-			require.Equal(t, quic.Version1, p.Version)
+		sconn := <-serverConns
+		sstr, err := sconn.AcceptUniStream(ctx)
+		require.NoError(t, err)
+		data, err := io.ReadAll(sstr)
+		require.NoError(t, err)
+		require.Equal(t, []byte("0-RTT data"), data)
+		select {
+		case <-conn.HandshakeComplete():
+		case <-time.After(time.Second):
+			t.Fatal("timeout")
 		}
-	}
-	require.NotZero(t, num0RTT)
+		require.True(t, conn.ConnectionState().Used0RTT)
+		require.True(t, sconn.ConnectionState().Used0RTT)
+		require.Equal(t, quic.Version2, conn.ConnectionState().Version)
+		require.Equal(t, quic.Version2, sconn.ConnectionState().Version)
+
+		// 0-RTT packets are always sent using the Chosen Version (section 4.1 of RFC 9369).
+		var num0RTT int
+		for _, p := range sentLongHeaderPackets(&clientEvents) {
+			if p.Type == qlog.PacketType0RTT {
+				num0RTT++
+				require.Equal(t, quic.Version1, p.Version)
+			}
+		}
+		require.NotZero(t, num0RTT)
+	})
 }
 
 type notifyingSessionCache struct {
